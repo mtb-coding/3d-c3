@@ -1,0 +1,6 @@
+{
+  "name": "AURELIA — Roman City Builder & Imperial Strategy",
+  "description": "A modern 3D Roman city-builder inspired by Caesar 3 featuring composite 3D architecture, citizen walker AI, multi-tier supply chains, Mediterranean trade networks, imperial advisors, and military campaigns.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

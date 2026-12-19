@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { TileData } from '../game/types';
+import {
+  WATER_BED_ELEVATION,
+  paintBlendedTerrainPixels,
+  prepareTerrainGridBuffers,
+  sampleBlendedElevation,
+} from './terrainBlending';
+
+function makeTestGrid(gridSize: number): Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>[] {
+  const tiles: Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>[] = [];
+  for (let z = 0; z < gridSize; z++) {
+    for (let x = 0; x < gridSize; x++) {
+      let terrain: TileData['terrain'] = 'grass';
+      let elevation = 0.05;
+      if (z >= gridSize - 2) {
+        terrain = 'water';
+        elevation = -0.35;
+      } else if (x < gridSize / 2 && z < gridSize / 2) {
+        terrain = 'fertile';
+        elevation = 0.04;
+      } else if (x === Math.floor(gridSize * 0.75) && z === Math.floor(gridSize * 0.25)) {
+        terrain = 'forest';
+        elevation = 0.06;
+      }
+      tiles.push({
+        terrain,
+        elevation,
+        buildingId: null,
+      });
+    }
+  }
+  return tiles;
+}
+
+test('sampleBlendedElevation stays dry on land and slopes smoothly into riverbed', () => {
+  const gs = 12;
+  const tiles = makeTestGrid(gs);
+  const buffers = prepareTerrainGridBuffers(tiles, gs, 'mediterranean');
+
+  // Inland dry tile center
+  const dryElev = sampleBlendedElevation(buffers, 3.5, 3.5);
+  assert.ok(dryElev >= 0.03 && dryElev <= 0.07, `Expected dry land elevation, got ${dryElev}`);
+
+  // Deep water row near south edge
+  const waterElev = sampleBlendedElevation(buffers, 6.0, 11.5);
+  assert.equal(waterElev, WATER_BED_ELEVATION);
+
+  // Mid-shore transition should lie strictly between dry land and riverbed
+  const shoreElev = sampleBlendedElevation(buffers, 6.0, 9.95);
+  assert.ok(
+    shoreElev > WATER_BED_ELEVATION && shoreElev < dryElev,
+    `Expected sloped bank between ${WATER_BED_ELEVATION} and ${dryElev}, got ${shoreElev}`,
+  );
+});
+
+test('paintBlendedTerrainPixels blends fertile-to-grass seams smoothly without hard step discontinuity', () => {
+  const gs = 12;
+  const tiles = makeTestGrid(gs);
+  const buffers = prepareTerrainGridBuffers(tiles, gs, 'mediterranean');
+  const texSize = 120; // 10 px per tile
+  const pixels = new Uint8ClampedArray(texSize * texSize * 4);
+  paintBlendedTerrainPixels(buffers, 'mediterranean', texSize, pixels);
+
+  // Measure max adjacent pixel RGB jump across the fertile/grass border at x=6 (px=55..65, py=30)
+  const py = 30;
+  let maxStepDelta = 0;
+  for (let px = 55; px < 65; px++) {
+    const i1 = (py * texSize + px) * 4;
+    const i2 = (py * texSize + px + 1) * 4;
+    const d =
+      Math.abs(pixels[i2] - pixels[i1]) +
+      Math.abs(pixels[i2 + 1] - pixels[i1 + 1]) +
+      Math.abs(pixels[i2 + 2] - pixels[i1 + 2]);
+    if (d > maxStepDelta) maxStepDelta = d;
+  }
+  assert.ok(maxStepDelta < 28, `Expected smooth feathered transition across biome seam, max step was ${maxStepDelta}`);
+
+  // Verify north-to-south orientation: py=115 (south) is water teal, py=20 (north-west) is fertile green
+  const southIdx = (115 * texSize + 60) * 4;
+  assert.ok(
+    pixels[southIdx + 2] > pixels[southIdx],
+    `Expected south water pixel to be blue-dominant, got RGB(${pixels[southIdx]},${pixels[southIdx + 1]},${pixels[southIdx + 2]})`,
+  );
+  const northIdx = (20 * texSize + 20) * 4;
+  assert.ok(
+    pixels[northIdx + 1] > pixels[northIdx + 2] + 25,
+    `Expected north fertile pixel to be green-dominant, got RGB(${pixels[northIdx]},${pixels[northIdx + 1]},${pixels[northIdx + 2]})`,
+  );
+});
+
+test('cleared forest tile under a building blends as natural grass', () => {
+  const gs = 12;
+  const tiles = makeTestGrid(gs);
+  const forestIdx = Math.floor(gs * 0.25) * gs + Math.floor(gs * 0.75);
+  tiles[forestIdx].buildingId = 'b_house_1';
+  const buffers = prepareTerrainGridBuffers(tiles, gs, 'mediterranean');
+  assert.equal(buffers.forest[forestIdx], 0);
+});

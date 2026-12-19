@@ -1,0 +1,197 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --roman-obsidian: #15120e;
+    --roman-bronze-panel: rgba(24, 20, 15, 0.94);
+    --roman-bronze-elevated: rgba(34, 28, 21, 0.96);
+    --roman-travertine: #f3ece1;
+    --roman-parchment: #d7cab4;
+    --roman-gold: #c89d4a;
+    --roman-gold-bright: #e4bc69;
+    --roman-crimson: #a32a29;
+    --roman-azure: #2f759c;
+    --roman-olive: #567a4c;
+
+    /* Classic Caesar 3 carved stone & bronze HUD tokens */
+    --c3-stone-bg: #c6b698;
+    --c3-stone-mid: #b2a07f;
+    --c3-stone-dark: #857356;
+    --c3-stone-hi: #e5d9c3;
+    --c3-stone-ink: #1e1710;
+    --c3-well: #1b1611;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: var(--roman-obsidian);
+    color: var(--roman-travertine);
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Authentic Caesar 3 carved travertine stone chrome */
+.c3-stone-bar {
+  background: linear-gradient(180deg, #d3c5ab 0%, #bfb092 52%, #ab9a7b 100%);
+  color: var(--c3-stone-ink);
+  border-color: #6b5b43;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 234, 0.65),
+    inset 0 -1px 0 rgba(74, 58, 38, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.c3-stone-sidebar {
+  background: linear-gradient(90deg, #cbbba0 0%, #bca989 55%, #aa9675 100%);
+  color: var(--c3-stone-ink);
+  border-left: 2px solid #5c4c36;
+  box-shadow:
+    inset 1px 0 0 rgba(255, 248, 234, 0.6),
+    -4px 0 18px rgba(0, 0, 0, 0.48);
+}
+
+.c3-stone-btn {
+  background: linear-gradient(180deg, #ded1b9 0%, #c6b595 60%, #b09d7c 100%);
+  color: #211810;
+  border: 1px solid #6e5c42;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 250, 238, 0.72),
+    inset -1px -1px 0 rgba(74, 58, 36, 0.52);
+}
+
+.c3-stone-btn:hover {
+  background: linear-gradient(180deg, #eadfc9 0%, #d4c3a4 60%, #bda988 100%);
+}
+
+.c3-stone-btn-active {
+  background: linear-gradient(180deg, #8e2424 0%, #6d1818 100%);
+  color: #f7ebd4;
+  border: 1px solid #e4bc69;
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(228, 188, 105, 0.35);
+}
+
+.c3-recess {
+  background-color: #1c1610;
+  color: #f2e5ce;
+  border: 1px solid #594832;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.72);
+}
+
+/* Classic Caesar 3 Carved Travertine Advisor Tablet */
+.c3-stone-tablet {
+  background: linear-gradient(180deg, #d7c9ae 0%, #c6b595 48%, #b3a07e 100%);
+  color: #1f170f;
+  border: 3px solid #574630;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 250, 236, 0.65),
+    inset -2px -2px 0 rgba(70, 54, 34, 0.58),
+    0 22px 54px rgba(0, 0, 0, 0.72);
+}
+
+.c3-stone-inset {
+  background: linear-gradient(180deg, #ded2ba 0%, #cec0a2 100%);
+  color: #211810;
+  border: 1px solid #756246;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 250, 238, 0.6),
+    inset -1px -1px 0 rgba(79, 63, 40, 0.38);
+}
+
+.c3-stone-ledger {
+  background-color: #221b13;
+  color: #f1e6d2;
+  border: 2px solid #6b5940;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.65),
+    0 1px 0 rgba(255, 248, 232, 0.45);
+}
+
+.c3-stone-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.c3-stone-scroll::-webkit-scrollbar-track {
+  background: #a59272;
+  border-left: 1px solid #6e5c42;
+}
+
+.c3-stone-scroll::-webkit-scrollbar-thumb {
+  background: #6c593e;
+  border: 1px solid #c6b595;
+}
+
+.c3-stone-scroll::-webkit-scrollbar-thumb:hover {
+  background: #55442d;
+}
+
+.roman-panel {
+  background-color: var(--roman-bronze-panel);
+  border: 1px solid rgba(200, 157, 74, 0.38);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(243, 236, 225, 0.08);
+}
+
+.roman-panel-elevated {
+  background-color: var(--roman-bronze-elevated);
+  border: 1px solid rgba(200, 157, 74, 0.52);
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(243, 236, 225, 0.12);
+}
+
+.roman-hairline {
+  border-color: rgba(200, 157, 74, 0.22);
+}
+
+.roman-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.roman-scroll::-webkit-scrollbar-track {
+  background: rgba(20, 16, 12, 0.6);
+}
+
+.roman-scroll::-webkit-scrollbar-thumb {
+  background: rgba(200, 157, 74, 0.42);
+  border-radius: 3px;
+}
+
+.roman-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(200, 157, 74, 0.68);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

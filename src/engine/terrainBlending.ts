@@ -1,0 +1,443 @@
+import type { ProvinceBiome, TerrainType, TileData } from '../game/types';
+
+export interface TerrainGridBuffers {
+  gridSize: number;
+  r: Float32Array;
+  g: Float32Array;
+  b: Float32Array;
+  elev: Float32Array;
+  water: Float32Array;
+  fertile: Float32Array;
+  forest: Float32Array;
+  rock: Float32Array;
+  coast: Float32Array;
+  cliff: Float32Array;
+  ramp: Float32Array;
+}
+
+export const WATER_BED_ELEVATION = -0.23;
+
+export function smoothstep01(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  return t * t * (3 - 2 * t);
+}
+
+/** Fast deterministic 2D integer hash in [0, 1). */
+export function hash2D(ix: number, iz: number): number {
+  let h = Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Smooth cubic-interpolated 2D value noise in [0, 1). */
+export function valueNoise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const u = fx * fx * (3 - 2 * fx);
+  const v = fz * fz * (3 - 2 * fz);
+
+  const n00 = hash2D(ix, iz);
+  const n10 = hash2D(ix + 1, iz);
+  const n01 = hash2D(ix, iz + 1);
+  const n11 = hash2D(ix + 1, iz + 1);
+
+  const nx0 = n00 + (n10 - n00) * u;
+  const nx1 = n01 + (n11 - n01) * u;
+  return nx0 + (nx1 - nx0) * v;
+}
+
+/** Biome-authentic base RGB (0..255) for each terrain type, with unmistakable golden Caesar 3 farmland & cliff stone. */
+export function getBiomeTerrainRgb(terrain: TerrainType, biome: ProvinceBiome): [number, number, number] {
+  if (biome === 'arid') {
+    switch (terrain) {
+      case 'fertile':
+        return [108, 146, 52]; // Lush Nile floodplain farmland
+      case 'coast':
+        return [220, 188, 126];
+      case 'water':
+        return [20, 102, 122];
+      case 'cliff':
+        return [134, 90, 56];
+      case 'ramp':
+        return [196, 166, 114];
+      case 'rock':
+        return [154, 112, 74];
+      case 'forest':
+        return [122, 134, 68];
+      default:
+        return [204, 166, 106];
+    }
+  }
+  if (biome === 'northern') {
+    switch (terrain) {
+      case 'fertile':
+        return [144, 138, 56]; // Golden barley farmland meadow
+      case 'coast':
+        return [148, 143, 128];
+      case 'water':
+        return [24, 72, 98];
+      case 'cliff':
+        return [86, 92, 100];
+      case 'ramp':
+        return [156, 150, 136];
+      case 'rock':
+        return [108, 115, 122];
+      case 'forest':
+        return [58, 86, 52];
+      default:
+        return [84, 112, 66];
+    }
+  }
+  // Mediterranean (classic Caesar 3 Tuscan/Italian palette with sunlit golden wheat farmland!)
+  switch (terrain) {
+    case 'fertile':
+      return [164, 150, 60]; // Warm golden-ochre farmland meadow (unmistakable from green grass!)
+    case 'coast':
+      return [198, 174, 126];
+    case 'water':
+      return [24, 78, 102];
+    case 'cliff':
+      return [98, 90, 78];
+    case 'ramp':
+      return [184, 168, 136];
+    case 'rock':
+      return [116, 107, 94];
+    case 'forest':
+      return [72, 98, 48];
+    default:
+      return [102, 130, 66];
+  }
+}
+
+function getShoreBankRgb(biome: ProvinceBiome): [number, number, number] {
+  if (biome === 'arid') return [214, 180, 116];
+  if (biome === 'northern') return [136, 130, 114];
+  return [184, 162, 118];
+}
+
+/** Pre-pack tile terrain attributes into flat typed arrays for fast bilinear sampling. */
+export function prepareTerrainGridBuffers(
+  tiles: readonly Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>[],
+  gridSize: number,
+  biome: ProvinceBiome,
+): TerrainGridBuffers {
+  const count = gridSize * gridSize;
+  const r = new Float32Array(count);
+  const g = new Float32Array(count);
+  const b = new Float32Array(count);
+  const elev = new Float32Array(count);
+  const water = new Float32Array(count);
+  const fertile = new Float32Array(count);
+  const forest = new Float32Array(count);
+  const rock = new Float32Array(count);
+  const coast = new Float32Array(count);
+  const cliff = new Float32Array(count);
+  const ramp = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const t = tiles[i];
+    // Cleared forest tiles under buildings/roads render as natural grass ground
+    const visualTerrain: TerrainType = t.buildingId && t.terrain === 'forest' ? 'grass' : t.terrain;
+    const [cr, cg, cb] = getBiomeTerrainRgb(visualTerrain, biome);
+    r[i] = cr;
+    g[i] = cg;
+    b[i] = cb;
+
+    const isWater = t.terrain === 'water';
+    elev[i] = isWater ? WATER_BED_ELEVATION : Math.max(0.02, t.elevation);
+    water[i] = isWater ? 1 : 0;
+    fertile[i] = visualTerrain === 'fertile' ? 1 : 0;
+    forest[i] = visualTerrain === 'forest' ? 1 : 0;
+    rock[i] = visualTerrain === 'rock' && !t.buildingId ? 1 : 0;
+    coast[i] = visualTerrain === 'coast' ? 1 : 0;
+    cliff[i] = visualTerrain === 'cliff' ? 1 : 0;
+    ramp[i] = visualTerrain === 'ramp' ? 1 : 0;
+  }
+
+  return { gridSize, r, g, b, elev, water, fertile, forest, rock, coast, cliff, ramp };
+}
+
+/** Shared gentle shoreline domain warp so 3D water edge and painted sandy riverbank match 1:1. */
+export function computeShoreWarp(fx: number, fz: number): [number, number] {
+  const wx = (valueNoise2D(fx * 0.58 + 11.3, fz * 0.58 + 3.7) - 0.5) * 0.42;
+  const wz = (valueNoise2D(fx * 0.58 + 47.1, fz * 0.58 + 29.4) - 0.5) * 0.42;
+  return [wx, wz];
+}
+
+/**
+ * Sample smoothly blended terrain height at continuous grid coordinates (fx, fz) in [0, gridSize].
+ * Keeps lowlands & plateau hilltops level for buildings, curves riverbanks smoothly, and slopes natural ramps cleanly.
+ */
+export function sampleBlendedElevation(
+  buffers: TerrainGridBuffers,
+  fx: number,
+  fz: number,
+): number {
+  const gs = buffers.gridSize;
+  const maxIdx = gs - 1;
+
+  // Check nearby cliff/ramp/plateau presence so hill escarpments & staircases stay geometrically crisp
+  const gxNear = Math.max(0, Math.min(maxIdx, Math.floor(fx)));
+  const gzNear = Math.max(0, Math.min(maxIdx, Math.floor(fz)));
+  const nearIdx = gzNear * gs + gxNear;
+  const isHillZone =
+    buffers.cliff[nearIdx] > 0 || buffers.ramp[nearIdx] > 0 || buffers.elev[nearIdx] > 0.35;
+
+  const [swx, swz] = isHillZone ? [0, 0] : computeShoreWarp(fx, fz);
+  const cx = fx + swx - 0.5;
+  const cz = fz + swz - 0.5;
+
+  const ix0 = Math.floor(cx);
+  const iz0 = Math.floor(cz);
+  const tx = smoothstep01(cx - ix0);
+  const tz = smoothstep01(cz - iz0);
+
+  const x0 = ix0 < 0 ? 0 : ix0 > maxIdx ? maxIdx : ix0;
+  const x1 = ix0 + 1 < 0 ? 0 : ix0 + 1 > maxIdx ? maxIdx : ix0 + 1;
+  const z0 = iz0 < 0 ? 0 : iz0 > maxIdx ? maxIdx : iz0;
+  const z1 = iz0 + 1 < 0 ? 0 : iz0 + 1 > maxIdx ? maxIdx : iz0 + 1;
+
+  const i00 = z0 * gs + x0;
+  const i10 = z0 * gs + x1;
+  const i01 = z1 * gs + x0;
+  const i11 = z1 * gs + x1;
+
+  const w00 = (1 - tx) * (1 - tz);
+  const w10 = tx * (1 - tz);
+  const w01 = (1 - tx) * tz;
+  const w11 = tx * tz;
+
+  const waterW =
+    buffers.water[i00] * w00 +
+    buffers.water[i10] * w10 +
+    buffers.water[i01] * w01 +
+    buffers.water[i11] * w11;
+
+  const landElev =
+    Math.max(0.02, buffers.elev[i00]) * w00 +
+    Math.max(0.02, buffers.elev[i10]) * w10 +
+    Math.max(0.02, buffers.elev[i01]) * w01 +
+    Math.max(0.02, buffers.elev[i11]) * w11;
+
+  if (waterW <= 0.08) return landElev;
+  if (waterW >= 0.88) return WATER_BED_ELEVATION;
+  const bankT = smoothstep01((waterW - 0.08) / 0.8);
+  return landElev + (WATER_BED_ELEVATION - landElev) * bankT;
+}
+
+/**
+ * Synthesize a seamless, domain-warped, painterly blended RGBA terrain texture
+ * where pixel (px, py) maps 1:1 to grid (fx, fz) in [0, gridSize] (py=0 -> north fz=0).
+ */
+export function paintBlendedTerrainPixels(
+  buffers: TerrainGridBuffers,
+  biome: ProvinceBiome,
+  texSize: number,
+  outPixels: Uint8ClampedArray,
+): void {
+  const gs = buffers.gridSize;
+  const maxIdx = gs - 1;
+  const invTex = gs / texSize;
+
+  const rBuf = buffers.r;
+  const gBuf = buffers.g;
+  const bBuf = buffers.b;
+  const waterBuf = buffers.water;
+  const fertileBuf = buffers.fertile;
+  const forestBuf = buffers.forest;
+  const rockBuf = buffers.rock;
+  const coastBuf = buffers.coast;
+  const cliffBuf = buffers.cliff;
+  const rampBuf = buffers.ramp;
+
+  const [bankR, bankG, bankB] = getShoreBankRgb(biome);
+  const [bedR, bedG, bedB] = getBiomeTerrainRgb('water', biome);
+
+  let ptr = 0;
+  for (let py = 0; py < texSize; py++) {
+    const fz = (py + 0.5) * invTex;
+    for (let px = 0; px < texSize; px++) {
+      const fx = (px + 0.5) * invTex;
+
+      // 1. Shoreline-locked water weight (matches 3D sloped riverbanks 1:1)
+      const [swx, swz] = computeShoreWarp(fx, fz);
+      const wcx = fx + swx - 0.5;
+      const wcz = fz + swz - 0.5;
+      const wix0 = Math.floor(wcx);
+      const wiz0 = Math.floor(wcz);
+      const wtx = smoothstep01(wcx - wix0);
+      const wtz = smoothstep01(wcz - wiz0);
+
+      const wx0 = wix0 < 0 ? 0 : wix0 > maxIdx ? maxIdx : wix0;
+      const wx1 = wix0 + 1 < 0 ? 0 : wix0 + 1 > maxIdx ? maxIdx : wix0 + 1;
+      const wz0 = wiz0 < 0 ? 0 : wiz0 > maxIdx ? maxIdx : wiz0;
+      const wz1 = wiz0 + 1 < 0 ? 0 : wiz0 + 1 > maxIdx ? maxIdx : wiz0 + 1;
+
+      const wi00 = wz0 * gs + wx0;
+      const wi10 = wz0 * gs + wx1;
+      const wi01 = wz1 * gs + wx0;
+      const wi11 = wz1 * gs + wx1;
+
+      const ww00 = (1 - wtx) * (1 - wtz);
+      const ww10 = wtx * (1 - wtz);
+      const ww01 = (1 - wtx) * wtz;
+      const ww11 = wtx * wtz;
+
+      const shoreWaterW =
+        waterBuf[wi00] * ww00 +
+        waterBuf[wi10] * ww10 +
+        waterBuf[wi01] * ww01 +
+        waterBuf[wi11] * ww11;
+
+      const nearCliffOrRamp =
+        cliffBuf[wi00] * ww00 +
+        cliffBuf[wi10] * ww10 +
+        cliffBuf[wi01] * ww01 +
+        cliffBuf[wi11] * ww11 +
+        rampBuf[wi00] * ww00 +
+        rampBuf[wi10] * ww10 +
+        rampBuf[wi01] * ww01 +
+        rampBuf[wi11] * ww11;
+
+      // 2. Rich 2-octave domain warp for organic inland biome transitions (grass/fertile/forest/rock)
+      // Damped smoothly near water, cliff walls, and stone stairs so structural geometry stays aligned
+      const damp = Math.min(1, shoreWaterW * 1.4 + nearCliffOrRamp * 1.1);
+      const inlandFactor = 1 - smoothstep01(damp);
+      const macroX = (valueNoise2D(fx * 0.52 + 7.2, fz * 0.52 + 19.8) - 0.5) * 0.88;
+      const macroZ = (valueNoise2D(fx * 0.52 + 63.4, fz * 0.52 + 41.1) - 0.5) * 0.88;
+      const mesoX = (valueNoise2D(fx * 1.55 + 101.7, fz * 1.55 + 13.5) - 0.5) * 0.34;
+      const mesoZ = (valueNoise2D(fx * 1.55 + 27.9, fz * 1.55 + 88.2) - 0.5) * 0.34;
+
+      const sx = fx + swx * (1 - inlandFactor) * (1 - Math.min(1, nearCliffOrRamp)) + (macroX + mesoX) * inlandFactor;
+      const sz = fz + swz * (1 - inlandFactor) * (1 - Math.min(1, nearCliffOrRamp)) + (macroZ + mesoZ) * inlandFactor;
+
+      const cx = sx - 0.5;
+      const cz = sz - 0.5;
+      const ix0 = Math.floor(cx);
+      const iz0 = Math.floor(cz);
+      const tx = smoothstep01(cx - ix0);
+      const tz = smoothstep01(cz - iz0);
+
+      const x0 = ix0 < 0 ? 0 : ix0 > maxIdx ? maxIdx : ix0;
+      const x1 = ix0 + 1 < 0 ? 0 : ix0 + 1 > maxIdx ? maxIdx : ix0 + 1;
+      const z0 = iz0 < 0 ? 0 : iz0 > maxIdx ? maxIdx : iz0;
+      const z1 = iz0 + 1 < 0 ? 0 : iz0 + 1 > maxIdx ? maxIdx : iz0 + 1;
+
+      const i00 = z0 * gs + x0;
+      const i10 = z0 * gs + x1;
+      const i01 = z1 * gs + x0;
+      const i11 = z1 * gs + x1;
+
+      const w00 = (1 - tx) * (1 - tz);
+      const w10 = tx * (1 - tz);
+      const w01 = (1 - tx) * tz;
+      const w11 = tx * tz;
+
+      const lw00 = w00 * (1 - waterBuf[i00]);
+      const lw10 = w10 * (1 - waterBuf[i10]);
+      const lw01 = w01 * (1 - waterBuf[i01]);
+      const lw11 = w11 * (1 - waterBuf[i11]);
+      const landSum = lw00 + lw10 + lw01 + lw11;
+
+      let cr: number;
+      let cg: number;
+      let cb: number;
+      let fertileW = 0;
+      let forestW = 0;
+      let rockW = 0;
+      let coastW = 0;
+      let cliffW = 0;
+
+      if (landSum > 0.001) {
+        const invLand = 1 / landSum;
+        cr = (rBuf[i00] * lw00 + rBuf[i10] * lw10 + rBuf[i01] * lw01 + rBuf[i11] * lw11) * invLand;
+        cg = (gBuf[i00] * lw00 + gBuf[i10] * lw10 + gBuf[i01] * lw01 + gBuf[i11] * lw11) * invLand;
+        cb = (bBuf[i00] * lw00 + bBuf[i10] * lw10 + bBuf[i01] * lw01 + bBuf[i11] * lw11) * invLand;
+
+        fertileW =
+          (fertileBuf[i00] * lw00 + fertileBuf[i10] * lw10 + fertileBuf[i01] * lw01 + fertileBuf[i11] * lw11) *
+          invLand;
+        forestW =
+          (forestBuf[i00] * lw00 + forestBuf[i10] * lw10 + forestBuf[i01] * lw01 + forestBuf[i11] * lw11) *
+          invLand;
+        rockW =
+          (rockBuf[i00] * lw00 + rockBuf[i10] * lw10 + rockBuf[i01] * lw01 + rockBuf[i11] * lw11) * invLand;
+        coastW =
+          (coastBuf[i00] * lw00 + coastBuf[i10] * lw10 + coastBuf[i01] * lw01 + coastBuf[i11] * lw11) * invLand;
+        cliffW =
+          (cliffBuf[i00] * lw00 + cliffBuf[i10] * lw10 + cliffBuf[i01] * lw01 + cliffBuf[i11] * lw11) * invLand;
+      } else {
+        cr = bedR;
+        cg = bedG;
+        cb = bedB;
+      }
+
+      // 3. Natural painterly macro rolling meadow variation (crisp micro-grain added in GPU detail shader)
+      const macroRoll = (valueNoise2D(fx * 0.22 + 5.1, fz * 0.22 + 8.3) - 0.5) * 16;
+      const midRoll = (valueNoise2D(fx * 0.85 + 17.4, fz * 0.85 + 31.2) - 0.5) * 10;
+
+      cr += macroRoll * 0.9 + midRoll * 0.8;
+      cg += macroRoll * 1.05 + midRoll * 0.95;
+      cb += macroRoll * 0.58 + midRoll * 0.52;
+
+      // Golden wild-grain farmland sunlit rolling warmth
+      if (fertileW > 0.02) {
+        const meadowWave = (valueNoise2D(fx * 1.55 + 13.7, fz * 1.55 + 77.3) - 0.42) * fertileW;
+        cr += 16 * meadowWave;
+        cg += 12 * meadowWave;
+        cb -= 8 * meadowWave;
+      }
+
+      // Woodland floor subtle dappled canopy moss shade
+      if (forestW > 0.02) {
+        const canopy = (valueNoise2D(fx * 1.8 + 52.3, fz * 1.8 + 18.9) - 0.55) * 14 * forestW;
+        cr += canopy * 0.9;
+        cg += canopy * 0.85;
+        cb += canopy * 0.55;
+      }
+
+      // Rocky scree & cliff limestone strata shading
+      if (rockW > 0.02 || cliffW > 0.02) {
+        const w = Math.min(1, rockW + cliffW);
+        const strata = (valueNoise2D(fx * 3.1 + 33.1, fz * 3.1 + 61.9) - 0.5) * 24 * w;
+        cr += strata;
+        cg += strata * 0.95;
+        cb += strata * 0.9;
+      }
+
+      // Soft warm coastal sand ripples
+      if (coastW > 0.02) {
+        const ripple = (valueNoise2D(fx * 2.4 + 4.4, fz * 1.1 + 22.1) - 0.5) * 10 * coastW;
+        cr += ripple;
+        cg += ripple * 0.9;
+        cb += ripple * 0.7;
+      }
+
+      // 4. Visible sandy/silty riverbank & wet shoreline transition hugging the 3D water edge
+      if (shoreWaterW > 0.015) {
+        const bankNoise = (valueNoise2D(fx * 2.8 + 14.2, fz * 2.8 + 9.7) - 0.5) * 0.06;
+        const sw = shoreWaterW + bankNoise;
+        if (sw > 0.02) {
+          const sandMix = smoothstep01((sw - 0.02) / 0.24) * 0.82;
+          cr = cr + (bankR - cr) * sandMix;
+          cg = cg + (bankG - cg) * sandMix;
+          cb = cb + (bankB - cb) * sandMix;
+        }
+        if (sw > 0.24) {
+          const wetMix = smoothstep01((sw - 0.24) / 0.44);
+          cr = cr + (bedR - cr) * wetMix;
+          cg = cg + (bedG - cg) * wetMix;
+          cb = cb + (bedB - cb) * wetMix;
+        }
+      }
+
+      outPixels[ptr++] = cr < 0 ? 0 : cr > 255 ? 255 : cr;
+      outPixels[ptr++] = cg < 0 ? 0 : cg > 255 ? 255 : cg;
+      outPixels[ptr++] = cb < 0 ? 0 : cb > 255 ? 255 : cb;
+      outPixels[ptr++] = 255;
+    }
+  }
+}

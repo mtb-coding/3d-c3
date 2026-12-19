@@ -1,0 +1,601 @@
+export type GameScreen = 'title' | 'playing' | 'paused' | 'victory' | 'defeat';
+
+export type TerrainType = 'grass' | 'fertile' | 'water' | 'coast' | 'rock' | 'forest' | 'cliff' | 'ramp';
+
+export type LightingMood = 'noon' | 'golden' | 'dusk';
+
+export type ProvinceBiome = 'mediterranean' | 'northern' | 'arid';
+
+export type WeatherType = 'clear' | 'rain' | 'snow' | 'sandstorm';
+
+export type ResourceId =
+  | 'wheat'
+  | 'fruit'
+  | 'fish'
+  | 'meat'
+  | 'olives'
+  | 'grapes'
+  | 'clay'
+  | 'iron'
+  | 'marble'
+  | 'timber'
+  | 'bread'
+  | 'olive_oil'
+  | 'wine'
+  | 'pottery'
+  | 'furniture'
+  | 'weapons';
+
+export type BuildingCategory =
+  | 'civic'
+  | 'agriculture'
+  | 'industry'
+  | 'logistics'
+  | 'services'
+  | 'culture'
+  | 'military';
+
+export type BuildingType =
+  | 'road'
+  | 'plaza'
+  | 'roadblock'
+  | 'bridge'
+  | 'garden'
+  | 'house'
+  | 'reservoir'
+  | 'aqueduct'
+  | 'fountain'
+  | 'well'
+  | 'wheat_farm'
+  | 'fruit_orchard'
+  | 'pig_farm'
+  | 'fishing_wharf'
+  | 'olive_grove'
+  | 'vineyard'
+  | 'clay_pit'
+  | 'iron_mine'
+  | 'marble_quarry'
+  | 'timber_yard'
+  | 'bakery'
+  | 'oil_press'
+  | 'winery'
+  | 'pottery_workshop'
+  | 'furniture_workshop'
+  | 'weaponsmith'
+  | 'granary'
+  | 'warehouse'
+  | 'market'
+  | 'harbor'
+  | 'prefecture'
+  | 'engineer_post'
+  | 'barber'
+  | 'clinic'
+  | 'hospital'
+  | 'temple'
+  | 'oracle'
+  | 'bathhouse'
+  | 'school'
+  | 'academy'
+  | 'theater'
+  | 'actor_colony'
+  | 'gladiator_school'
+  | 'lion_house'
+  | 'amphitheater'
+  | 'colosseum'
+  | 'chariot_maker'
+  | 'hippodrome'
+  | 'monument'
+  | 'triumphal_arch'
+  | 'governor_villa'
+  | 'forum'
+  | 'senate'
+  | 'mission_post'
+  | 'native_hut'
+  | 'ruins'
+  | 'wall'
+  | 'gatehouse'
+  | 'barracks'
+  | 'fort'
+  | 'watchtower';
+
+export type OverlayMode = 'none' | 'water' | 'desirability' | 'labor' | 'culture' | 'risk' | 'crime' | 'tax';
+
+export type Season = 'Spring' | 'Summer' | 'Autumn' | 'Winter';
+
+export type GodId = 'jupiter' | 'ceres' | 'mars' | 'mercury' | 'venus';
+
+export type EdictId = 'grain_dole' | 'free_port' | 'vigiles_charter' | 'legion_levy';
+
+export type StorageOrder = 'accept' | 'get' | 'refuse' | 'empty';
+
+export type AdvisorTab =
+  | 'chief'
+  | 'labor'
+  | 'finance'
+  | 'trade'
+  | 'military'
+  | 'health'
+  | 'education'
+  | 'entertainment'
+  | 'religion'
+  | 'population';
+
+export type TradePolicyMode = 'hold' | 'export' | 'import';
+
+export type CohortType = 'hastati' | 'sagittarii' | 'equites';
+
+export type FormationType = 'testudo' | 'wedge' | 'skirmish';
+
+export type CampaignPosture = 'assault' | 'siege' | 'flank';
+
+export interface BuildingDef {
+  type: BuildingType;
+  name: string;
+  latinName: string;
+  category: BuildingCategory;
+  cost: number;
+  upkeep: number;
+  workersRequired: number;
+  desirability: number;
+  desirabilityRadius: number;
+  serviceRadius: number;
+  fireRiskRate: number;
+  collapseRiskRate: number;
+  hotkey?: string;
+  shortDesc: string;
+  requiresTerrain?: TerrainType[];
+  produces?: ResourceId;
+  consumes?: ResourceId;
+  productionRate?: number; // units per 10 sim seconds at 100% staffing
+  storageCapacity?: number;
+  maxHp?: number;
+  footprint?: 1 | 2 | 3 | 4 | 5;
+  buildable?: boolean;
+}
+
+export interface TileData {
+  x: number;
+  z: number;
+  terrain: TerrainType;
+  elevation: number;
+  rampDir?: 'n' | 's' | 'e' | 'w'; // direction climbing UP onto a hill plateau
+  buildingId: string | null;
+  waterCoverage: number; // 0..100
+  aqueductPowered: boolean;
+  hasAqueduct?: boolean; // elevated aqueduct arch spanning over a road/plaza
+  desirability: number; // -30..+60
+  religionCoverage: boolean;
+  bathCoverage: boolean;
+  barberCoverage: boolean;
+  healthCoverage: boolean;
+  hospitalCoverage: boolean;
+  schoolCoverage: boolean;
+  educationCoverage: boolean;
+  entertainmentCoverage: boolean;
+  marketCoverage: boolean;
+  plagueInfected?: boolean;
+  serviceTimers?: {
+    religion?: number;
+    bath?: number;
+    barber?: number;
+    health?: number;
+    hospital?: number;
+    school?: number;
+    education?: number;
+    entertainment?: number;
+    market?: number;
+  };
+}
+
+export interface BuildingEntity {
+  id: string;
+  type: BuildingType;
+  x: number;
+  z: number;
+  size?: number; // 1..5 square footprint (matches Caesar 3 1x1 through 5x5)
+  rotation: number; // 0..3 quarter turns
+  hp: number;
+  maxHp: number;
+  fireRisk: number; // 0..100
+  collapseRisk: number; // 0..100
+  crimeRisk: number; // 0..100
+  onFire: boolean;
+  workers: number;
+  roadConnected?: boolean;
+  hasLaborAccess?: boolean;
+  laborAccessTimer?: number;
+  watered?: boolean; // true for river-fed reservoirs, piped fountains, watered bathhouses
+  feederReady?: boolean; // true when entertainment venue has its required feeder building staffed
+  // Housing-specific
+  houseTier: number; // 0 = Vacant Lot, 1..6 = Small Tent .. Imperial Palace
+  residents: number;
+  foodStock: number; // 0..100
+  foodTypes: ResourceId[]; // distinct food varieties stocked in home
+  potteryStock: number; // 0..100
+  furnitureStock: number; // 0..100
+  oilStock: number; // 0..100
+  wineStock: number; // 0..100
+  happiness: number; // 0..100
+  taxPaidLastCycle: number;
+  plagueSeverity?: number; // 0..100
+  // Production/storage-specific
+  productionProgress: number; // 0..1
+  inputBuffer: number;
+  outputBuffer: number;
+  walkerCooldown: number;
+  localInventory?: Partial<Record<ResourceId, number>>;
+  storageOrders?: Partial<Record<ResourceId, StorageOrder>>;
+  // Temple specific
+  dedicatedGod?: GodId;
+}
+
+export type WalkerRole =
+  | 'immigrant'
+  | 'labor_seeker'
+  | 'market_trader'
+  | 'market_buyer'
+  | 'bath_attendant'
+  | 'cart_pusher'
+  | 'merchant'
+  | 'prefect'
+  | 'engineer'
+  | 'doctor'
+  | 'scholar'
+  | 'actor'
+  | 'gladiator'
+  | 'lion_tamer'
+  | 'missionary'
+  | 'festival_dancer'
+  | 'tax_collector'
+  | 'priest'
+  | 'rioter'
+  | 'legionary'
+  | 'raider'
+  | 'siege_ram'
+  | 'imperial_legion';
+
+export interface WalkerEntity {
+  id: string;
+  role: WalkerRole;
+  x: number; // continuous grid coords
+  z: number;
+  targetX: number;
+  targetZ: number;
+  prevX: number;
+  prevZ: number;
+  homeBuildingId: string | null;
+  speed: number;
+  stepsRemaining: number;
+  carryingResource?: ResourceId;
+  carryingAmount?: number;
+  destX?: number;
+  destZ?: number;
+  destBuildingId?: string;
+  hp: number;
+  maxHp: number;
+  attack: number;
+  attackCooldown: number;
+  cohortId?: string;
+  state: 'roaming' | 'delivering' | 'fighting' | 'returning' | 'rallying';
+  thought?: string;
+  koTimer?: number; // brief KO dissolve timer
+}
+
+export interface MaritimeEntity {
+  id: string;
+  kind: 'galley' | 'fishing_boat' | 'pirate_galley';
+  x: number;
+  z: number;
+  targetX: number;
+  targetZ: number;
+  homeX: number;
+  homeZ: number;
+  heading: number;
+  phase: 'outbound' | 'docked' | 'returning';
+  timer: number;
+  label: string;
+  hp?: number;
+  maxHp?: number;
+}
+
+export interface PopulationDemographics {
+  youthPct: number;
+  workerPct: number;
+  elderPct: number;
+  youthCount: number;
+  workerCount: number;
+  elderCount: number;
+  patricianCount: number;
+}
+
+export type AnimalKind = 'sheep' | 'boar' | 'deer' | 'wolf' | 'gazelle';
+
+export interface WildAnimalEntity {
+  id: string;
+  kind: AnimalKind;
+  x: number;
+  z: number;
+  targetX: number;
+  targetZ: number;
+  facing: number;
+  state: 'graze' | 'walk';
+  timer: number;
+  speed: number;
+}
+
+export interface SandboxConfig {
+  biome: ProvinceBiome;
+  seed: number;
+  startingDenarii: number;
+  threatLevel: 'peaceful' | 'standard' | 'siege';
+  disasters: 'off' | 'standard' | 'frequent';
+  mapSize?: 64 | 80 | 96;
+}
+
+export interface CareerProfile {
+  completedScenarios: string[];
+  triumphs: number;
+  personalWealth: number;
+  highestRankIndex: number;
+  highestRankTitle: string;
+}
+
+export interface ActiveDisaster {
+  type: 'earthquake' | 'plague';
+  title: string;
+  description: string;
+  remainingSec: number;
+}
+
+export interface SaveSlotMeta {
+  slotId: string;
+  label: string;
+  scenarioId: string;
+  scenarioName: string;
+  dateLabel: string;
+  population: number;
+  denarii: number;
+  savedAt: number;
+}
+
+export interface CombatProjectile {
+  id: string;
+  fromX: number;
+  fromZ: number;
+  toX: number;
+  toZ: number;
+  progress: number; // 0..1
+}
+
+export interface TradeCity {
+  id: string;
+  name: string;
+  region: string;
+  mapX: number; // 0..100 SVG map coords
+  mapY: number; // 0..100
+  routeType: 'sea' | 'land';
+  openCost: number;
+  isOpen: boolean;
+  buys: ResourceId[];
+  sells: ResourceId[];
+  priceModifier: number; // dynamic empire demand multiplier
+  tradeVolumeTotal: number;
+  nextCaravanTimer: number; // seconds until next trade visit
+}
+
+export interface TradePolicy {
+  mode: TradePolicyMode;
+  threshold: number; // export above this, import up to this
+}
+
+export interface CohortEntity {
+  id: string;
+  name: string;
+  type: CohortType;
+  formation: FormationType;
+  soldiers: number;
+  maxSoldiers: number;
+  morale: number; // 0..100
+  experience: number; // 0..100
+  fortId: string;
+  status: 'garrison' | 'patrolling' | 'campaign' | 'recovering';
+  campaignId: string | null;
+  targetPos?: { x: number; z: number } | null; // per-cohort battlefield target
+}
+
+export interface MilitaryCampaign {
+  id: string;
+  name: string;
+  region: string;
+  enemyName: string;
+  difficulty: number; // 1..5
+  enemyStrength: number;
+  durationSec: number;
+  progressSec: number;
+  status: 'available' | 'active' | 'conquered';
+  assignedCohortIds: string[];
+  posture: CampaignPosture;
+  rewardDenarii: number;
+  rewardFavor: number;
+  rewardResource?: { id: ResourceId; amount: number };
+  lastReport: string;
+}
+
+export interface EmperorRequest {
+  id: string;
+  title: string;
+  resource: ResourceId;
+  amount: number;
+  daysRemaining: number;
+  rewardFavor: number;
+  penaltyFavor: number;
+  fulfilled: boolean;
+}
+
+export interface GodStatus {
+  id: GodId;
+  name: string;
+  domain: string;
+  mood: number; // 0..100
+  temples: number;
+  blessingText: string;
+  wrathText: string;
+  festivalCooldown: number;
+}
+
+export interface EdictDef {
+  id: EdictId;
+  name: string;
+  latinName: string;
+  benefit: string;
+  tradeoff: string;
+}
+
+export interface MarketShock {
+  id: string;
+  title: string;
+  description: string;
+  resource: ResourceId;
+  priceMultiplier: number; // e.g. 1.45 or 0.75
+  monthsRemaining: number;
+}
+
+export interface DilemmaChoice {
+  id: string;
+  label: string;
+  summary: string;
+}
+
+export interface ProvincialDilemma {
+  id: string;
+  title: string;
+  description: string;
+  choices: DilemmaChoice[];
+}
+
+export interface EconomyLedger {
+  taxIncome: number;
+  exportIncome: number;
+  tributeIncome: number;
+  wageExpense: number;
+  upkeepExpense: number;
+  importExpense: number;
+  netBalance: number;
+  history: number[]; // last 14 months treasury balance
+}
+
+export interface Ratings {
+  population: number;
+  prosperity: number; // 0..100
+  culture: number; // 0..100
+  peace: number; // 0..100
+  favor: number; // 0..100
+}
+
+export interface ScenarioDef {
+  id: string;
+  name: string;
+  subtitle: string;
+  region: string;
+  biome: ProvinceBiome;
+  difficulty: 'Governor' | 'Proconsul' | 'Imperator' | 'Endless';
+  gridSize: number;
+  endless?: boolean;
+  startingDenarii: number;
+  seed: number;
+  targets: Ratings;
+  description: string;
+  raidIntervalSec: number;
+}
+
+export interface ChronicleEvent {
+  id: string;
+  dateLabel: string;
+  category: 'trade' | 'military' | 'civic' | 'imperial' | 'religion';
+  message: string;
+}
+
+export interface SectorPriority {
+  civic: number; // 1..5
+  agriculture: number;
+  industry: number;
+  logistics: number;
+  services: number;
+  culture: number;
+  military: number;
+}
+
+export interface GameState {
+  screen: GameScreen;
+  scenarioId: string;
+  endless?: boolean;
+  biome: ProvinceBiome;
+  gridSize: number;
+  entryPoint: { x: number; z: number };
+  exitPoint: { x: number; z: number };
+  tiles: TileData[]; // length = gridSize * gridSize
+  buildings: BuildingEntity[];
+  walkers: WalkerEntity[];
+  animals: WildAnimalEntity[];
+  maritime: MaritimeEntity[];
+  combatProjectiles: CombatProjectile[];
+  denarii: number;
+  personalDenarii: number;
+  governorSalary: number; // 15 | 30 | 55
+  activeEdicts: EdictId[];
+  diseaseRisk: number; // 0..100
+  cityCrimeRate: number; // 0..100
+  bailoutUsed: boolean;
+  caesarInvasionTriggered: boolean;
+  activeShock: MarketShock | null;
+  activeDilemma: ProvincialDilemma | null;
+  activeDisaster: ActiveDisaster | null;
+  earthquakeShake: number; // 0..1 decaying tremor intensity
+  weather: WeatherType;
+  weatherTimer: number;
+  nativeHarmony: number; // 0..100 frontier diplomacy with native settlements
+  sandboxConfig?: SandboxConfig;
+  triumphalArchesEarned: number;
+  demographics: PopulationDemographics;
+  onboardingDismissed?: boolean;
+  year: number;
+  month: number; // 1..12
+  dayProgress: number; // 0..1
+  season: Season;
+  simTime: number;
+  speed: 0 | 1 | 2 | 4;
+  taxRate: number; // 0..20 (%)
+  wageRate: number; // 10..50 (denarii per worker band)
+  stockpile: Record<ResourceId, number>;
+  marketPrices: Record<ResourceId, number>;
+  tradePolicies: Record<ResourceId, TradePolicy>;
+  tradeCities: TradeCity[];
+  cohorts: CohortEntity[];
+  campaigns: MilitaryCampaign[];
+  rallyPoint: { x: number; z: number } | null;
+  raidTimer: number;
+  raidWarningActive: boolean;
+  raidWaveNumber: number;
+  emperorRequests: EmperorRequest[];
+  gods: Record<GodId, GodStatus>;
+  godInterventionTimer?: number;
+  sectorPriority: SectorPriority;
+  ledger: EconomyLedger;
+  ratings: Ratings;
+  totalPopulation: number;
+  totalWorkforce: number;
+  totalJobsRequired: number;
+  unemploymentRate: number;
+  chronicle: ChronicleEvent[];
+  nextEntitySeq: number;
+  monthsInDebt: number;
+  endSummary?: {
+    won: boolean;
+    reason: string;
+    population: number;
+    denarii: number;
+    favor: number;
+    yearsElapsed: number;
+    campaignsConquered: number;
+  };
+}
