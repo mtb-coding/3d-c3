@@ -98,6 +98,9 @@ const _v3c = new THREE.Vector3();
 const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
 const _seasonColor = new THREE.Color();
+const _cropSproutColor = new THREE.Color(0x5d8c34);
+const _cropGoldColor = new THREE.Color(0xe0b748);
+const _cropDormantColor = new THREE.Color(0x6e7645);
 const _skyTarget = new THREE.Color();
 const _zenithTarget = new THREE.Color();
 const _midSkyTarget = new THREE.Color();
@@ -198,6 +201,7 @@ export class RomanSceneController {
       alertKind: 'none' | 'crime' | 'workers' | 'plague';
     }
   >();
+  private buildingStateMap = new Map<string, BuildingEntity>();
   private walkerMeshes = new Map<string, THREE.Group>();
   private animalMeshes = new Map<string, THREE.Group>();
   private shipMeshes = new Map<string, THREE.Group>();
@@ -1417,6 +1421,7 @@ export class RomanSceneController {
 
       if (needsRebuild) {
         if (existing) {
+          this.disposeGroupResources(existing.group);
           this.scene.remove(existing.group);
         }
         const group = createBuildingMesh(
@@ -1461,6 +1466,7 @@ export class RomanSceneController {
 
     for (const [id, entry] of this.buildingMeshes.entries()) {
       if (!seen.has(id)) {
+        this.disposeGroupResources(entry.group);
         this.scene.remove(entry.group);
         this.buildingMeshes.delete(id);
       }
@@ -1890,8 +1896,10 @@ export class RomanSceneController {
     else if (tool === 'inspect') ringMat.color.setHex(0xf3ece1);
     else ringMat.color.setHex(placeValid ? 0x52c47c : 0xd9483b);
 
-    const serviceRad = isBuildTool ? (BUILDINGS[tool].serviceRadius ?? 0) : 0;
-    if (isBuildTool && !this.isLeftPainting && serviceRad > 0) {
+    const isWalkerOnly =
+      isBuildTool && (tool === 'market' || tool === 'granary' || tool === 'warehouse' || tool === 'harbor');
+    const serviceRad = isBuildTool && !isWalkerOnly ? (BUILDINGS[tool].serviceRadius ?? 0) : 0;
+    if (isBuildTool && !isWalkerOnly && !this.isLeftPainting && serviceRad > 0) {
       const worldRad = serviceRad * TILE_SIZE;
       this.coverageRing.visible = true;
       this.coverageRing.position.set(pos.x, y + 0.03, pos.z);
@@ -2187,6 +2195,14 @@ export class RomanSceneController {
     }
   }
 
+  private disposeGroupResources(group: THREE.Group): void {
+    const cropGroup = group.getObjectByName('cropGrowth');
+    const cropMat = cropGroup?.userData?.cropMat as THREE.Material | undefined;
+    if (cropMat && typeof cropMat.dispose === 'function') {
+      cropMat.dispose();
+    }
+  }
+
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync !== 'function') {
@@ -2233,6 +2249,7 @@ export class RomanSceneController {
       }
       // Clear cached buildings & wildlife so they re-anchor onto new world coordinates cleanly
       for (const entry of this.buildingMeshes.values()) {
+        this.disposeGroupResources(entry.group);
         this.scene.remove(entry.group);
       }
       this.buildingMeshes.clear();
@@ -2254,7 +2271,14 @@ export class RomanSceneController {
       this.terrainBorderUniforms.uBorderCueOpacity.value = isPlacing ? 0.32 : 0.1;
     }
 
-    for (const entry of this.buildingMeshes.values()) {
+    this.buildingStateMap.clear();
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      this.buildingStateMap.set(b.id, b);
+    }
+    const simRunning = state.speed > 0;
+
+    for (const [id, entry] of this.buildingMeshes.entries()) {
       const jet = entry.group.getObjectByName('waterJet');
       if (jet) {
         const pulse = 0.88 + Math.sin(elapsed * 6 + entry.group.position.x) * 0.16;
@@ -2270,6 +2294,64 @@ export class RomanSceneController {
       if (beacon) {
         beacon.position.y = Math.sin(elapsed * 4.2) * 0.16;
         beacon.rotation.y = elapsed * 2.2;
+      }
+
+      const b = this.buildingStateMap.get(id);
+      if (b) {
+        const def = BUILDINGS[b.type];
+        const staffRatio = def.workersRequired > 0 ? b.workers / def.workersRequired : 1;
+        const employed = staffRatio > 0.15 && !b.onFire;
+        const p = Math.min(1, Math.max(0, b.productionProgress));
+
+        const cropGrowth = entry.group.getObjectByName('cropGrowth');
+        if (cropGrowth) {
+          const cropMat = cropGrowth.userData?.cropMat as THREE.MeshStandardMaterial | undefined;
+          if (employed) {
+            if (cropMat) {
+              cropGrowth.scale.y = 0.18 + p * 0.96;
+              cropGrowth.rotation.z = simRunning ? Math.sin(elapsed * 2.1 + b.x * 0.7) * 0.025 * p : 0;
+              cropMat.color.copy(_cropSproutColor).lerp(_cropGoldColor, Math.min(1, p * 1.15));
+            } else {
+              cropGrowth.scale.y = 0.24 + p * 0.86;
+            }
+          } else {
+            cropGrowth.scale.y = cropMat ? 0.16 : 0.22;
+            cropGrowth.rotation.z = 0;
+            if (cropMat) {
+              cropMat.color.copy(_cropDormantColor);
+            }
+          }
+        }
+
+        const cropFruits = entry.group.getObjectByName('cropFruits');
+        if (cropFruits) {
+          const fruitScale = employed ? 0.08 + Math.min(1, Math.max(0, (p - 0.1) / 0.9)) * 1.12 : 0.01;
+          for (let ci = 0; ci < cropFruits.children.length; ci++) {
+            cropFruits.children[ci].scale.setScalar(fruitScale);
+          }
+        }
+
+        const livestock = entry.group.getObjectByName('farmLivestock');
+        if (livestock) {
+          for (let li = 0; li < livestock.children.length; li++) {
+            const pig = livestock.children[li];
+            const baseX = (pig.userData.baseX as number) ?? pig.position.x;
+            const baseZ = (pig.userData.baseZ as number) ?? pig.position.z;
+            const baseRot = (pig.userData.baseRot as number) ?? pig.rotation.y;
+            if (employed && simRunning) {
+              const phase = elapsed * (1.2 + (li % 3) * 0.25) + li * 1.37 + b.x * 0.3;
+              pig.position.x = baseX + Math.sin(phase) * 0.22;
+              pig.position.z = baseZ + Math.cos(phase * 0.78) * 0.18;
+              pig.position.y = 0.24 + Math.abs(Math.sin(phase * 2.2)) * 0.04;
+              pig.rotation.y = baseRot + Math.sin(phase * 0.6) * 0.45;
+            } else if (!employed) {
+              pig.position.x = baseX;
+              pig.position.z = baseZ;
+              pig.position.y = 0.24;
+              pig.rotation.y = baseRot;
+            }
+          }
+        }
       }
     }
 

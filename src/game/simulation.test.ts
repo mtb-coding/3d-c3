@@ -1320,6 +1320,94 @@ test('temporary debt allows building up to credit limit with monthly interest an
   assert.equal(state.screen, 'playing', 'Single month of debt must not immediately trigger defeat');
 });
 
+test('granary, warehouse, market, and harbor use walking routes only with zero placement radius', () => {
+  assert.equal(BUILDINGS.market.serviceRadius, 0, 'Market must not show a circular placement radius');
+  assert.equal(BUILDINGS.granary.serviceRadius, 0, 'Granary must not show a circular placement radius');
+  assert.equal(BUILDINGS.warehouse.serviceRadius, 0, 'Warehouse must not show a circular placement radius');
+  assert.equal(BUILDINGS.harbor.serviceRadius, 0, 'Harbor must not show a circular placement radius');
+
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 25000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 18, rz - 12, 20, 12);
+
+  // Place a Market on the main road with an empty local inventory
+  const mkt = placeBuilding(state, 'market', 20, rz - 2).building!;
+  mkt.localInventory = {};
+  mkt.walkerCooldown = 0;
+  mkt.workers = BUILDINGS.market.workersRequired;
+
+  // Place a Granary completely DISCONNECTED from the main road (gap of open grass at z = rz - 3..rz - 5)
+  const granary = placeBuilding(state, 'granary', 20, rz - 9).building!;
+  granary.localInventory = { wheat: 16 };
+  state.stockpile.wheat = 16;
+
+  // Place an employed Wheat Farm on fertile soil along the main road with finished goods waiting
+  for (let dz = 0; dz < 3; dz++) {
+    for (let dx = 0; dx < 3; dx++) {
+      state.tiles[tileIndex(26 + dx, rz - 3 + dz, state.gridSize)].terrain = 'fertile';
+    }
+  }
+  const farm = placeBuilding(state, 'wheat_farm', 26, rz - 3).building!;
+  farm.workers = BUILDINGS.wheat_farm.workersRequired;
+  farm.outputBuffer = 4;
+  farm.walkerCooldown = 0;
+
+  // Helper housing so workforce stays staffed
+  const h = placeBuilding(state, 'house', 19, rz - 1).building!;
+  h.houseTier = 2;
+  h.residents = 60;
+  recomputeCityFields(state);
+  allocateWorkforce(state);
+  farm.workers = BUILDINGS.wheat_farm.workersRequired;
+  farm.outputBuffer = 4;
+  farm.walkerCooldown = 0;
+  mkt.workers = BUILDINGS.market.workersRequired;
+  mkt.walkerCooldown = 0;
+
+  // Without a road linking the Granary to the Market/Farm, neither buyer nor cart_pusher should target it
+  for (let i = 0; i < 20; i++) {
+    stepSimulation(state, 0.1);
+  }
+  assert.equal(
+    state.walkers.some((w) => w.role === 'market_buyer' && w.homeBuildingId === mkt.id),
+    false,
+    'Market must NOT dispatch a buyer to a Granary with no connecting road',
+  );
+  assert.equal(
+    state.walkers.some((w) => w.role === 'cart_pusher' && w.homeBuildingId === farm.id),
+    false,
+    'Farm must NOT dispatch a cart pusher to a Granary with no connecting road',
+  );
+
+  // Now build a road connecting the main road straight up to the Granary (x=22 touches granary at (22, rz-7) orthogonally)
+  for (let z = rz - 1; z >= rz - 6; z--) {
+    placeBuilding(state, 'road', 22, z);
+  }
+  recomputeCityFields(state);
+  mkt.walkerCooldown = 0;
+  farm.walkerCooldown = 0;
+  farm.outputBuffer = 4;
+  farm.workers = BUILDINGS.wheat_farm.workersRequired;
+  mkt.workers = BUILDINGS.market.workersRequired;
+
+  let sawBuyer = false;
+  let sawCart = false;
+  for (let i = 0; i < 60; i++) {
+    stepSimulation(state, 0.1);
+    if (state.walkers.some((w) => w.role === 'market_buyer' && w.destBuildingId === granary.id)) {
+      sawBuyer = true;
+    }
+    if (state.walkers.some((w) => w.role === 'cart_pusher' && w.destBuildingId === granary.id)) {
+      sawCart = true;
+    }
+    if (sawBuyer && sawCart) break;
+  }
+  assert.equal(sawBuyer, true, 'Market must dispatch a buyer once a road connects to the Granary');
+  assert.equal(sawCart, true, 'Farm must dispatch a cart pusher once a road connects to the Granary');
+});
+
 
 
 

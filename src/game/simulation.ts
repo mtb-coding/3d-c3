@@ -1656,6 +1656,63 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   }
 }
 
+const MAX_LOGISTICS_WALK_STEPS = 56;
+
+function findRoadReachableBuilding(
+  state: GameState,
+  from: BuildingEntity,
+  maxSteps: number,
+  byId: Map<string, BuildingEntity>,
+  predicate: (b: BuildingEntity) => boolean,
+): { building: BuildingEntity; steps: number } | null {
+  const n = state.gridSize;
+  const startRoads = getAdjacentRoadsForBuilding(state, from, false, byId);
+  if (startRoads.length === 0) return null;
+
+  const dist = new Map<number, number>();
+  const queue: number[] = [];
+  for (const r of startRoads) {
+    const idx = tileIndex(r.x, r.z, n);
+    if (!dist.has(idx)) {
+      dist.set(idx, 0);
+      queue.push(idx);
+    }
+  }
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  let head = 0;
+  while (head < queue.length) {
+    const curIdx = queue[head++];
+    const d = dist.get(curIdx) ?? 0;
+    const cx = curIdx % n;
+    const cz = (curIdx - cx) / n;
+
+    for (const [dx, dz] of dirs) {
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (!inBounds(nx, nz, n)) continue;
+      const nIdx = tileIndex(nx, nz, n);
+      const bid = state.tiles[nIdx].buildingId;
+      if (!bid) continue;
+      const nb = byId.get(bid);
+      if (!nb) continue;
+      if (nb.id !== from.id && predicate(nb)) {
+        return { building: nb, steps: d };
+      }
+      if (d < maxSteps && !dist.has(nIdx) && isWalkableRoadType(nb.type)) {
+        dist.set(nIdx, d + 1);
+        queue.push(nIdx);
+      }
+    }
+  }
+  return null;
+}
+
 function stepWalkers(state: GameState, dt: number): void {
   // Advance flying Watchtower ballista projectiles
   for (let i = state.combatProjectiles.length - 1; i >= 0; i--) {
@@ -1689,6 +1746,7 @@ function stepWalkers(state: GameState, dt: number): void {
 
       let role: WalkerRole | null = null;
       let marketDest: BuildingEntity | undefined;
+      let walkStepsOverride: number | undefined;
       if (b.type === 'market') {
         const inv = b.localInventory ?? {};
         const neededGoods = (['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]).filter(
@@ -1696,8 +1754,8 @@ function stepWalkers(state: GameState, dt: number): void {
         );
         const neededFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 4 && state.stockpile[f] >= 1);
         const needsPickup = neededFoods.length > 0 || neededGoods.length > 0;
-        const stockSource = needsPickup
-          ? state.buildings.find((sb) => {
+        const reachableMatch = needsPickup
+          ? findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (sb) => {
               if ((sb.type !== 'granary' && sb.type !== 'warehouse') || sb.onFire) return false;
               const sInv = sb.localInventory;
               if (!sInv) return getWarehouseTotalUnits(sb) > 0;
@@ -1706,17 +1764,23 @@ function stepWalkers(state: GameState, dt: number): void {
                 neededGoods.some((g) => (sInv[g] ?? 0) > 0)
               );
             }) ??
-            state.buildings.find(
+            findRoadReachableBuilding(
+              state,
+              b,
+              MAX_LOGISTICS_WALK_STEPS,
+              byId,
               (sb) =>
                 (sb.type === 'granary' || sb.type === 'warehouse') &&
                 !sb.onFire &&
                 getWarehouseTotalUnits(sb) > 0,
             )
-          : undefined;
+          : null;
+        const stockSource = reachableMatch?.building;
         const buyerOut = state.walkers.some((w) => w.homeBuildingId === b.id && w.role === 'market_buyer' && !w.koTimer);
         if (needsPickup && stockSource && !buyerOut) {
           role = 'market_buyer';
           marketDest = stockSource;
+          walkStepsOverride = Math.max(24, (reachableMatch?.steps ?? 20) + 12);
         } else {
           role = 'market_trader';
         }
@@ -1772,16 +1836,17 @@ function stepWalkers(state: GameState, dt: number): void {
         let destBuildingId: string | undefined;
         if (role === 'cart_pusher' && def.produces) {
           const isFood = RESOURCES[def.produces].isFood;
-          const candidates = state.buildings.filter(
-            (t) => !t.onFire && (isFood ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor'),
+          const reachable = findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (t) =>
+            !t.onFire && (isFood ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor'),
           );
-          candidates.sort((a, c) => Math.hypot(a.x - b.x, a.z - b.z) - Math.hypot(c.x - b.x, c.z - b.z));
-          const destB = candidates[0];
-          if (destB) {
-            destX = destB.x;
-            destZ = destB.z;
-            destBuildingId = destB.id;
+          if (!reachable) {
+            b.walkerCooldown = 5;
+            continue;
           }
+          destX = reachable.building.x;
+          destZ = reachable.building.z;
+          destBuildingId = reachable.building.id;
+          walkStepsOverride = Math.max(24, reachable.steps + 12);
         } else if (role === 'market_buyer' && marketDest) {
           destX = marketDest.x;
           destZ = marketDest.z;
@@ -1794,7 +1859,8 @@ function stepWalkers(state: GameState, dt: number): void {
           destX,
           destZ,
           destBuildingId,
-          stepsRemaining: role === 'cart_pusher' || role === 'market_buyer' ? 64 : 38,
+          stepsRemaining:
+            walkStepsOverride ?? (role === 'cart_pusher' || role === 'market_buyer' ? 64 : 38),
           hp: role === 'prefect' ? 45 : undefined,
           maxHp: role === 'prefect' ? 45 : undefined,
           attack: role === 'prefect' ? 8 : undefined,
@@ -2120,8 +2186,8 @@ function stepWalkers(state: GameState, dt: number): void {
       applyWalkerRoadEffect(state, w);
       w.stepsRemaining -= 1;
       if (w.stepsRemaining <= 0) {
-        // Ensure any cart_pusher that timed out en route still delivers cargo to storage
-        if (w.role === 'cart_pusher' && w.carryingResource && (w.carryingAmount ?? 0) > 0) {
+        // Ensure a cart_pusher dispatched to a road-reachable storage building delivers its cargo if it runs short on steps
+        if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource && (w.carryingAmount ?? 0) > 0) {
           depositToStorage(state, w.carryingResource, w.carryingAmount!);
           w.carryingAmount = 0;
         }
@@ -2135,7 +2201,7 @@ function stepWalkers(state: GameState, dt: number): void {
         w.targetX = next.x;
         w.targetZ = next.z;
       } else {
-        if (w.role === 'cart_pusher' && w.carryingResource && (w.carryingAmount ?? 0) > 0) {
+        if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource && (w.carryingAmount ?? 0) > 0) {
           depositToStorage(state, w.carryingResource, w.carryingAmount!);
           w.carryingAmount = 0;
         }

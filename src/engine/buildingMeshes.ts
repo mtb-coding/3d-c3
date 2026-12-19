@@ -530,27 +530,33 @@ function buildRawBuildingMesh(
     }
 
     case 'wheat_farm': {
-      // Native 3×3 Roman Wheat Farm: corner villa-rustica cottage + expansive furrowed golden wheat rows!
+      // Native 3×3 Roman Wheat Farm: corner villa-rustica cottage + expansive furrowed growing wheat rows!
       const span = S * 2.9;
       g.add(box(span, 0.08, span, mat.clayEarth, 0, 0.04, 0, false));
       // Corner Roman stone farmhouse + wooden grain wain
       g.add(box(1.9, 1.0, 1.65, mat.stuccoWarm, -2.15, 0.56, -2.15));
       g.add(pitchedRoof(2.08, 0.48, 1.8, mat.terracotta, 1.06, -2.15, -2.15));
       g.add(box(0.82, 0.45, 0.56, mat.timber, -0.55, 0.3, -2.4));
-      // Expansive golden wheat rows filling the rest of the 3×3 plot
+      // Animated crop rows anchored at ground level (y = 0.08) so scale.y grows upward from the soil!
+      const wheatMat = mat.wheatGold.clone();
+      const cropGroup = new THREE.Group();
+      cropGroup.name = 'cropGrowth';
+      cropGroup.position.y = 0.08;
+      cropGroup.userData.cropMat = wheatMat;
       for (let r = 0; r < 6; r++) {
         const rz = -0.55 + r * 0.72;
-        g.add(box(span - 0.52, 0.32, 0.44, mat.wheatGold, 0, 0.24, rz));
+        cropGroup.add(box(span - 0.52, 0.56, 0.44, wheatMat, 0, 0.28, rz));
       }
       for (let r = 0; r < 3; r++) {
         const rz = -2.85 + r * 0.72;
-        g.add(box(3.3, 0.32, 0.44, mat.wheatGold, 1.5, 0.24, rz));
+        cropGroup.add(box(3.3, 0.56, 0.44, wheatMat, 1.5, 0.28, rz));
       }
+      g.add(cropGroup);
       return g;
     }
 
     case 'olive_grove': {
-      // Native 3×3 Mediterranean Olive Grove: corner press cottage + 10 gnarled olive trees in neat orchard rows
+      // Native 3×3 Mediterranean Olive Grove: corner press cottage + 10 olive trees with growing fruiting crowns
       const span = S * 2.9;
       g.add(box(span, 0.08, span, mat.clayEarth, 0, 0.04, 0, false));
       g.add(box(1.85, 0.96, 1.55, mat.stuccoCream, -2.15, 0.54, -2.15));
@@ -560,6 +566,8 @@ function buildRawBuildingMesh(
         [-2.2, -0.2], [-0.4, -0.2], [1.4, -0.2], [2.6, 0.3],
         [-2.2, 1.9], [-0.5, 1.9], [1.2, 1.9], [2.5, 2.2],
       ];
+      const oliveFruitGroup = new THREE.Group();
+      oliveFruitGroup.name = 'cropFruits';
       for (const [tx, tz] of treeCoords) {
         g.add(cyl(0.11, 0.15, 0.76, 6, mat.timberDark, tx, 0.42, tz));
         const canopy = new THREE.Mesh(new THREE.DodecahedronGeometry(0.58, 0), mat.foliageOlive);
@@ -567,35 +575,45 @@ function buildRawBuildingMesh(
         canopy.scale.set(1.2, 0.78, 1.2);
         canopy.castShadow = true;
         g.add(canopy);
+        const berry1 = box(0.14, 0.14, 0.14, mat.vinePurple, tx + 0.25, 0.92, tz + 0.2);
+        const berry2 = box(0.13, 0.13, 0.13, mat.foliageCypress, tx - 0.22, 0.98, tz - 0.18);
+        oliveFruitGroup.add(berry1, berry2);
       }
+      g.add(oliveFruitGroup);
       return g;
     }
 
     case 'vineyard': {
-      // Native 3×3 Roman Vineyard: corner vintner villa + 6 trellised vine rows laden with purple grapes
+      // Native 3×3 Roman Vineyard: corner vintner villa + trellised vine rows with growing green foliage & grapes
       const span = S * 2.9;
       g.add(box(span, 0.08, span, mat.clayEarth, 0, 0.04, 0, false));
       g.add(box(1.82, 0.98, 1.6, mat.stuccoWarm, -2.15, 0.55, -2.15));
       g.add(pitchedRoof(2.0, 0.44, 1.76, mat.terracotta, 1.04, -2.15, -2.15));
+      const vineGrowth = new THREE.Group();
+      vineGrowth.name = 'cropGrowth';
+      vineGrowth.position.y = 0.2;
+      const grapeGroup = new THREE.Group();
+      grapeGroup.name = 'cropFruits';
       for (let i = 0; i < 5; i++) {
         const rz = -0.55 + i * 0.88;
         g.add(box(span - 0.56, 0.1, 0.1, mat.timber, 0, 0.76, rz));
-        g.add(box(span - 0.62, 0.46, 0.3, mat.foliageOlive, 0, 0.48, rz));
+        vineGrowth.add(box(span - 0.62, 0.52, 0.3, mat.foliageOlive, 0, 0.26, rz));
         for (const gx of [-2.0, 0, 2.0]) {
-          g.add(box(0.45, 0.24, 0.36, mat.vinePurple, gx + (i % 2) * 0.35, 0.45, rz));
+          grapeGroup.add(box(0.45, 0.26, 0.36, mat.vinePurple, gx + (i % 2) * 0.35, 0.45, rz));
         }
       }
       for (let i = 0; i < 2; i++) {
         const rz = -2.55 + i * 0.92;
         g.add(box(3.2, 0.1, 0.1, mat.timber, 1.5, 0.76, rz));
-        g.add(box(3.15, 0.46, 0.3, mat.foliageOlive, 1.5, 0.48, rz));
-        g.add(box(0.5, 0.24, 0.36, mat.vinePurple, 1.5, 0.45, rz));
+        vineGrowth.add(box(3.15, 0.52, 0.3, mat.foliageOlive, 1.5, 0.26, rz));
+        grapeGroup.add(box(0.5, 0.26, 0.36, mat.vinePurple, 1.5, 0.45, rz));
       }
+      g.add(vineGrowth, grapeGroup);
       return g;
     }
 
     case 'fruit_orchard': {
-      // Native 3×3 Mediterranean Fig & Citrus Orchard
+      // Native 3×3 Mediterranean Fig & Citrus Orchard with blossoming/ripening fruit animation
       const span = S * 2.9;
       g.add(box(span, 0.08, span, mat.clayEarth, 0, 0.04, 0, false));
       g.add(box(1.82, 0.96, 1.56, mat.stuccoWarm, -2.15, 0.54, -2.15));
@@ -605,20 +623,23 @@ function buildRawBuildingMesh(
         [-2.2, -0.1], [-0.4, -0.1], [1.4, -0.1],
         [-2.2, 1.9], [-0.4, 1.9], [1.4, 1.9], [2.5, 1.1],
       ];
+      const fruitGroup = new THREE.Group();
+      fruitGroup.name = 'cropFruits';
       for (const [tx, tz] of fruitTrees) {
         g.add(cyl(0.1, 0.14, 0.72, 6, mat.timberDark, tx, 0.4, tz));
         const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(0.54, 0), mat.foliageOlive);
         crown.position.set(tx, 0.96, tz);
         crown.castShadow = true;
         g.add(crown);
-        g.add(box(0.16, 0.16, 0.16, mat.wheatGold, tx + 0.26, 0.88, tz + 0.22));
-        g.add(box(0.16, 0.16, 0.16, mat.terracotta, tx - 0.24, 0.96, tz + 0.2));
+        fruitGroup.add(box(0.18, 0.18, 0.18, mat.wheatGold, tx + 0.26, 0.88, tz + 0.22));
+        fruitGroup.add(box(0.18, 0.18, 0.18, mat.terracotta, tx - 0.24, 0.96, tz + 0.2));
       }
+      g.add(fruitGroup);
       return g;
     }
 
     case 'pig_farm': {
-      // Native 3×3 Roman Suile Livestock Ranch with timber corral, barn, watering trough & herd of pigs
+      // Native 3×3 Roman Suile Livestock Ranch with timber corral, barn, watering trough & lively animated herd
       const span = S * 2.9;
       const half = span * 0.47;
       g.add(box(span, 0.08, span, mat.clayEarth, 0, 0.04, 0, false));
@@ -633,7 +654,9 @@ function buildRawBuildingMesh(
       // Stone watering trough
       g.add(box(1.3, 0.26, 0.52, mat.stoneDark, 1.5, 0.2, -1.8));
       g.add(box(1.12, 0.12, 0.36, mat.waterPool, 1.5, 0.3, -1.8, false));
-      // Livestock herd grazing across the corral
+      // Livestock herd grazing across the corral (animated while employed!)
+      const livestockGroup = new THREE.Group();
+      livestockGroup.name = 'farmLivestock';
       const pigs: [number, number, number][] = [
         [-1.8, 0.8, 0.4], [-0.4, 0.4, -0.5], [0.9, 0.9, 1.1],
         [-1.1, 2.0, -0.9], [0.5, 2.1, 0.2], [2.0, 1.6, 1.5], [1.8, -0.2, -0.3],
@@ -641,8 +664,12 @@ function buildRawBuildingMesh(
       for (const [px, pz, rot] of pigs) {
         const pig = box(0.46, 0.3, 0.28, mat.stuccoWarm, px, 0.24, pz);
         pig.rotation.y = rot;
-        g.add(pig);
+        pig.userData.baseX = px;
+        pig.userData.baseZ = pz;
+        pig.userData.baseRot = rot;
+        livestockGroup.add(pig);
       }
+      g.add(livestockGroup);
       return g;
     }
 
