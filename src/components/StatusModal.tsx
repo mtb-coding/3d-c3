@@ -17,6 +17,7 @@ interface StatusModalProps {
   onContinueAfterVictory: () => void;
   onAdvanceNextProvince?: () => void;
   savedSlotMessage: string | null;
+  savedSlotIsError?: boolean;
 }
 
 const NAMED_SLOTS: { id: SaveSlotId; title: string }[] = [
@@ -39,6 +40,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   onContinueAfterVictory,
   onAdvanceNextProvince,
   savedSlotMessage,
+  savedSlotIsError,
 }) => {
   if (state.screen !== 'paused' && state.screen !== 'victory' && state.screen !== 'defeat') {
     return null;
@@ -97,7 +99,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
               <span className="font-display font-semibold text-[#e4bc69] tracking-wide">
                 Imperial Charter Archives (3 Slots)
               </span>
-              {savedSlotMessage && <span className="text-[#7ac479] font-medium">{savedSlotMessage}</span>}
+              {savedSlotMessage && (
+                <span className={`font-medium ${savedSlotIsError ? 'text-[#e0665e]' : 'text-[#7ac479]'}`}>
+                  {savedSlotMessage}
+                </span>
+              )}
             </div>
             <div className="flex flex-col gap-1.5">
               {NAMED_SLOTS.map(({ id, title }) => {

@@ -590,6 +590,7 @@ export interface GameState {
   chronicle: ChronicleEvent[];
   nextEntitySeq: number;
   monthsInDebt: number;
+  victoryAchieved?: boolean;
   endSummary?: {
     won: boolean;
     reason: string;

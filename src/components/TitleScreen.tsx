@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, CheckCircle2, Dices } from 'lucide-react';
 import { SANDBOX_GRID_SIZE, SCENARIOS } from '../game/catalog';
 import type { SaveSlotId } from '../game/simulation';
@@ -36,6 +36,42 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [sbThreat, setSbThreat] = useState<SandboxConfig['threatLevel']>('peaceful');
   const [sbDisasters, setSbDisasters] = useState<SandboxConfig['disasters']>('off');
   const [sbMapSize, setSbMapSize] = useState<64 | 80 | 96>(SANDBOX_GRID_SIZE as 64 | 80 | 96);
+
+  const mostRecentSlot = useMemo(() => {
+    if (saveSlots.length === 0) return null;
+    return saveSlots.reduce((latest, cur) => ((cur.savedAt ?? 0) > (latest.savedAt ?? 0) ? cur : latest));
+  }, [saveSlots]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Enter' && e.code !== 'Space') return;
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLButtonElement ||
+        target instanceof HTMLAnchorElement
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (mode === 'sandbox') {
+        onStartSandbox({
+          biome: sbBiome,
+          seed: sbSeed,
+          startingDenarii: sbTreasury,
+          threatLevel: sbThreat,
+          disasters: sbDisasters,
+          mapSize: sbMapSize,
+        });
+      } else {
+        onStart();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, onStart, onStartSandbox, sbBiome, sbDisasters, sbMapSize, sbSeed, sbThreat, sbTreasury]);
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between">
@@ -192,10 +228,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 >
                   Found City
                 </button>
-                {saveSlots.length > 0 && (
+                {mostRecentSlot && (
                   <button
                     type="button"
-                    onClick={() => onLoadSlot(saveSlots[0].slotId as SaveSlotId)}
+                    onClick={() => onLoadSlot(mostRecentSlot.slotId as SaveSlotId)}
                     className="px-5 py-2.5 rounded-sm text-sm font-medium bg-[#241e17] hover:bg-[#31281f] text-[#f3ece1] border border-[#c89d4a]/45 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     Resume

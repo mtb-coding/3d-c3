@@ -29,7 +29,6 @@ import {
   openTradeRoute,
   placeBuilding,
   recomputeCityFields,
-  recordScenarioVictory,
   recruitCohort,
   requestImperialBailout,
   resolveDilemma,
@@ -52,6 +51,7 @@ import type {
   BuildingType,
   CampaignPosture,
   CareerProfile,
+  CohortEntity,
   CohortType,
   EdictId,
   FormationType,
@@ -63,16 +63,22 @@ import type {
   SandboxConfig,
   StorageOrder,
   TradePolicyMode,
+  WalkerEntity,
 } from './game/types';
 import { createInitialGameState, tileIndex } from './game/worldGen';
 
 interface UndoSnapshot {
   label: string;
-  denarii: number;
+  denariiBefore: number;
+  denariiDelta: number;
   buildings: BuildingEntity[];
+  cohorts: CohortEntity[];
+  walkers: WalkerEntity[];
+  stockpile: Record<ResourceId, number>;
   tileBuildingIds: (string | null)[];
   tileHasAqueduct: boolean[];
   nativeHarmony: number;
+  triumphalArchesEarned: number;
 }
 
 const MAX_UNDO_STEPS = 15;
@@ -80,16 +86,24 @@ const MAX_UNDO_STEPS = 15;
 function captureUndoSnapshot(state: GameState, label: string): UndoSnapshot {
   return {
     label,
-    denarii: state.denarii,
+    denariiBefore: state.denarii,
+    denariiDelta: 0,
     buildings: state.buildings.map((b) => ({
       ...b,
       foodTypes: b.foodTypes ? [...b.foodTypes] : [],
       localInventory: b.localInventory ? { ...b.localInventory } : undefined,
       storageOrders: b.storageOrders ? { ...b.storageOrders } : undefined,
     })),
+    cohorts: state.cohorts.map((c) => ({
+      ...c,
+      targetPos: c.targetPos ? { ...c.targetPos } : null,
+    })),
+    walkers: state.walkers.map((w) => ({ ...w })),
+    stockpile: { ...state.stockpile },
     tileBuildingIds: state.tiles.map((t) => t.buildingId),
     tileHasAqueduct: state.tiles.map((t) => Boolean(t.hasAqueduct)),
     nativeHarmony: state.nativeHarmony ?? 55,
+    triumphalArchesEarned: state.triumphalArchesEarned ?? 0,
   };
 }
 
@@ -132,6 +146,7 @@ export default function App() {
   const [muted, setMuted] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [savedSlotMessage, setSavedSlotMessage] = useState<string | null>(null);
+  const [savedSlotIsError, setSavedSlotIsError] = useState(false);
   const [saveSlots, setSaveSlots] = useState(() => listSaveSlots());
   const [careerProfile, setCareerProfile] = useState<CareerProfile>(() => loadCareerProfile());
   const [dragPreview, setDragPreview] = useState<DragPreviewSummary | null>(null);
@@ -157,7 +172,10 @@ export default function App() {
     setHudTick((v) => v + 1);
   }, [syncBodyState]);
 
-  const pushUndo = useCallback((snap: UndoSnapshot) => {
+  const pushUndo = useCallback((snap: UndoSnapshot, currentDenarii?: number) => {
+    if (currentDenarii !== undefined) {
+      snap.denariiDelta = currentDenarii - snap.denariiBefore;
+    }
     undoStackRef.current.push(snap);
     if (undoStackRef.current.length > MAX_UNDO_STEPS) {
       undoStackRef.current.shift();
@@ -175,9 +193,14 @@ export default function App() {
     if (st.screen !== 'playing' || undoStackRef.current.length === 0) return;
     const snap = undoStackRef.current.pop()!;
     setUndoCount(undoStackRef.current.length);
-    st.denarii = snap.denarii;
+    // Reverse only this action's treasury delta so taxes/trade/wages since then are preserved
+    st.denarii -= snap.denariiDelta;
     st.buildings = snap.buildings;
+    st.cohorts = snap.cohorts;
+    st.walkers = snap.walkers;
+    st.stockpile = { ...snap.stockpile };
     st.nativeHarmony = snap.nativeHarmony;
+    st.triumphalArchesEarned = snap.triumphalArchesEarned;
     for (let i = 0; i < st.tiles.length; i++) {
       st.tiles[i].buildingId = snap.tileBuildingIds[i] ?? null;
       st.tiles[i].hasAqueduct = snap.tileHasAqueduct[i] ?? false;
@@ -281,7 +304,7 @@ export default function App() {
         const snap = captureUndoSnapshot(st, 'Clear');
         const res = demolishTile(st, x, z);
         if (res.ok) {
-          pushUndo(snap);
+          pushUndo(snap, st.denarii);
           audioEngine.playDemolish();
           showToast(`Cleared (+${res.refund} Dn)`);
           sceneRef.current?.syncBuildings(st);
@@ -317,7 +340,7 @@ export default function App() {
         tool === 'temple' ? selectedTempleGodRef.current : undefined,
       );
       if (res.ok) {
-        pushUndo(snap);
+        pushUndo(snap, st.denarii);
         audioEngine.playBuild();
         sceneRef.current?.syncBuildings(st);
         refreshHud();
@@ -355,7 +378,7 @@ export default function App() {
         if (res.ok) placed += 1;
       }
       if (placed > 0) {
-        pushUndo(snap);
+        pushUndo(snap, st.denarii);
         audioEngine.playBuild();
         showToast(`${placed}× ${BUILDINGS[tool].name}`);
         sceneRef.current?.syncBuildings(st);
@@ -380,7 +403,7 @@ export default function App() {
         }
       }
       if (cleared > 0) {
-        pushUndo(snap);
+        pushUndo(snap, st.denarii);
         audioEngine.playDemolish();
         showToast(`Cleared ${cleared} (+${totalRefund} Dn)`);
         sceneRef.current?.syncBuildings(st);
@@ -424,8 +447,8 @@ export default function App() {
         if (st.screen !== prevScreen) {
           if (st.screen === 'victory') {
             audioEngine.playFanfare();
-            const updatedProfile = recordScenarioVictory(st);
-            setCareerProfile(updatedProfile);
+            // Victory is already recorded inside stepMonthlyCycle; just refresh the cached profile
+            setCareerProfile(loadCareerProfile());
           }
           refreshHud();
           return;
@@ -492,10 +515,7 @@ export default function App() {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       if (st.screen === 'title') {
-        if (e.code === 'Enter' || e.code === 'Space') {
-          e.preventDefault();
-          startGame();
-        }
+        // Enter/Space on the Title Screen is handled inside TitleScreen so it respects the active tab
         return;
       }
 
@@ -557,7 +577,32 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [advisorsOpen, handleUndo, refreshHud, rotateTool, selectTool, selectedTile, selectedWalkerId, startGame]);
+  }, [advisorsOpen, handleUndo, refreshHud, rotateTool, selectTool, selectedTile, selectedWalkerId]);
+
+  // Periodic Imperial Autosave & unload safeguard (only when player has built a real settlement)
+  useEffect(() => {
+    let warnedQuota = false;
+    const performAutosave = () => {
+      const cur = stateRef.current;
+      if (cur.screen !== 'playing' || cur.simTime < 10) return;
+      if (!cur.buildings.some((b) => b.type !== 'road')) return;
+      const ok = saveGameToSlot(cur, 'autosave', 'Imperial Autosave');
+      if (ok) {
+        setSaveSlots(listSaveSlots());
+      } else if (!warnedQuota) {
+        warnedQuota = true;
+        showToast('Autosave failed — browser storage is full');
+      }
+    };
+    const intervalId = window.setInterval(performAutosave, 45000);
+    window.addEventListener('beforeunload', performAutosave);
+    window.addEventListener('pagehide', performAutosave);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('beforeunload', performAutosave);
+      window.removeEventListener('pagehide', performAutosave);
+    };
+  }, [showToast]);
 
   const st = stateRef.current;
   const nextScenarioId = getNextCareerScenarioId(st.scenarioId);
@@ -665,7 +710,7 @@ export default function App() {
                 const snap = captureUndoSnapshot(st, 'Clear');
                 const res = demolishTile(st, x, z);
                 if (res.ok) {
-                  pushUndo(snap);
+                  pushUndo(snap, st.denarii);
                   audioEngine.playDemolish();
                   setSelectedTile(null);
                   showToast(`Cleared (+${res.refund} Dn)`);
@@ -885,15 +930,22 @@ export default function App() {
             careerProfile={careerProfile}
             nextScenarioName={nextScenarioName}
             savedSlotMessage={savedSlotMessage}
+            savedSlotIsError={savedSlotIsError}
             onResume={() => {
               st.screen = 'playing';
               setSavedSlotMessage(null);
+              setSavedSlotIsError(false);
               refreshHud();
             }}
             onSaveSlot={(slotId: SaveSlotId) => {
               if (saveGameToSlot(st, slotId)) {
                 setSaveSlots(listSaveSlots());
+                setSavedSlotIsError(false);
                 setSavedSlotMessage(`Saved ${slotId.replace('slot_', 'Slot ')}`);
+              } else {
+                setSavedSlotIsError(true);
+                setSavedSlotMessage('Storage full — delete an older save slot');
+                showToast('Save failed: browser storage quota exceeded');
               }
             }}
             onLoadSlot={(slotId: SaveSlotId) => {
@@ -905,14 +957,20 @@ export default function App() {
                 clearUndo();
                 setScenarioId(loaded.scenarioId);
                 setSavedSlotMessage(null);
+                setSavedSlotIsError(false);
                 sceneRef.current?.syncBuildings(loaded);
                 sceneRef.current?.resetCamera();
                 refreshHud();
+              } else {
+                setSavedSlotIsError(true);
+                setSavedSlotMessage('Could not load corrupted save');
+                showToast('Failed to load save slot');
               }
             }}
             onDeleteSlot={(slotId: SaveSlotId) => {
               deleteSaveSlot(slotId);
               setSaveSlots(listSaveSlots());
+              setSavedSlotIsError(false);
               setSavedSlotMessage('Deleted');
             }}
             onRestart={() => resetScenario(scenarioId, true, st.sandboxConfig)}
@@ -921,6 +979,8 @@ export default function App() {
               resetScenario(scenarioId, false);
             }}
             onContinueAfterVictory={() => {
+              st.victoryAchieved = true;
+              st.endSummary = undefined;
               st.screen = 'playing';
               refreshHud();
             }}

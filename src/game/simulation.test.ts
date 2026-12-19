@@ -1408,6 +1408,176 @@ test('granary, warehouse, market, and harbor use walking routes only with zero p
   assert.equal(sawCart, true, 'Farm must dispatch a cart pusher once a road connects to the Granary');
 });
 
+test('victoryAchieved guard, direct service timer preservation, disconnected farm buffer cap, debt limit across actions, and hardened saves', () => {
+  // 1. Victory triggers once and does NOT loop after continuing
+  const v = createInitialGameState('tarraco');
+  v.screen = 'playing';
+  v.denarii = 25000;
+  const vz = v.entryPoint.z;
+  clearGrassPatch(v, 16, vz - 10, 26, 10);
+  // Build qualifying population, culture, prosperity, peace & favor for Tarraco
+  for (let i = 0; i < 6; i++) {
+    const vh = placeBuilding(v, 'house', 17 + i, vz - 1).building!;
+    vh.houseTier = 4;
+    vh.residents = 55;
+    vh.happiness = 95;
+    vh.foodStock = 80;
+    vh.foodTypes = ['wheat', 'bread', 'fish'];
+    vh.potteryStock = 80;
+    vh.furnitureStock = 80;
+    vh.oilStock = 80;
+  }
+  placeBuilding(v, 'theater', 24, vz - 3);
+  placeBuilding(v, 'academy', 27, vz - 3);
+  placeBuilding(v, 'school', 30, vz - 2);
+  placeBuilding(v, 'temple', 32, vz - 2);
+  placeBuilding(v, 'hospital', 35, vz - 3);
+  placeBuilding(v, 'colosseum', 38, vz - 5);
+  v.ratings.favor = 90;
+  v.ratings.peace = 90;
+  recomputeCityFields(v);
+  allocateWorkforce(v);
+  v.dayProgress = 0.999;
+  stepSimulation(v, 0.1);
+  assert.equal(v.screen, 'victory', 'Should trigger victory once targets met');
+  assert.equal(v.victoryAchieved, true, 'victoryAchieved flag must be set');
+  v.screen = 'playing';
+  v.dayProgress = 0.999;
+  stepSimulation(v, 0.1);
+  assert.equal(v.screen, 'playing', 'Continuing after victory must not re-trigger victory on next month');
+
+  // 2. Walker service timer expiry must NOT wipe direct doorstep coverage from a staffed, road-connected temple
+  const svc = createInitialGameState('tarraco');
+  svc.screen = 'playing';
+  svc.denarii = 12000;
+  const sz = svc.entryPoint.z;
+  clearGrassPatch(svc, 20, sz - 5, 8, 5);
+  const h = placeBuilding(svc, 'house', 21, sz - 1).building!;
+  h.houseTier = 1;
+  h.residents = 16;
+  const tpl = placeBuilding(svc, 'temple', 22, sz - 2).building!;
+  tpl.dedicatedGod = 'ceres';
+  recomputeCityFields(svc);
+  allocateWorkforce(svc);
+  tpl.workers = BUILDINGS.temple.workersRequired;
+  recomputeCityFields(svc);
+  const hTile = svc.tiles[tileIndex(h.x, h.z, svc.gridSize)];
+  assert.equal(hTile.religionCoverage, true, 'Temple doorstep should cover adjacent house');
+  hTile.serviceTimers = { religion: 0.05 };
+  stepSimulation(svc, 0.1);
+  assert.equal(hTile.religionCoverage, true, 'Expiring walker timer must not erase active direct temple coverage');
+
+  // 3. Disconnected farm must NOT teleport overflow goods into disconnected granary
+  const fm = createInitialGameState('tarraco');
+  fm.screen = 'playing';
+  fm.denarii = 20000;
+  const fz = fm.entryPoint.z;
+  clearGrassPatch(fm, 18, fz - 12, 16, 12);
+  for (let dz = 0; dz < 3; dz++) {
+    for (let dx = 0; dx < 3; dx++) {
+      fm.tiles[tileIndex(20 + dx, fz - 3 + dz, fm.gridSize)].terrain = 'fertile';
+    }
+  }
+  const farm = placeBuilding(fm, 'wheat_farm', 20, fz - 3).building!;
+  farm.workers = BUILDINGS.wheat_farm.workersRequired;
+  farm.outputBuffer = 10;
+  farm.productionProgress = 0.99;
+  const farGranary = placeBuilding(fm, 'granary', 28, fz - 10).building!;
+  farGranary.localInventory = {};
+  fm.stockpile.wheat = 0;
+  const fh = placeBuilding(fm, 'house', 19, fz - 1).building!;
+  fh.houseTier = 2;
+  fh.residents = 40;
+  recomputeCityFields(fm);
+  allocateWorkforce(fm);
+  farm.workers = BUILDINGS.wheat_farm.workersRequired;
+  farm.outputBuffer = 10;
+  farm.productionProgress = 0.99;
+  stepSimulation(fm, 0.2);
+  assert.equal(fm.stockpile.wheat, 0, 'Farm overflow must not teleport into a road-disconnected granary');
+  assert.equal(farm.outputBuffer, 10, 'Farm outputBuffer should cap cleanly at 10');
+
+  // 4. Debt limit applies consistently to trade routes, recruiting, campaigns, and festivals
+  const db = createInitialGameState('tarraco');
+  db.screen = 'playing';
+  db.denarii = 10;
+  const dz = db.entryPoint.z;
+  clearGrassPatch(db, 20, dz - 6, 8, 6);
+  const fort = placeBuilding(db, 'fort', 20, dz - 4).building!;
+  db.denarii = 10;
+  db.stockpile.weapons = 20;
+  const city = db.tradeCities.find((c) => !c.isOpen)!;
+  assert.equal(openTradeRoute(db, city.id).ok, true, 'Opening trade route should use available debt headroom');
+  db.denarii = -990;
+  assert.equal(holdFestival(db, 'ceres').ok, false, 'Festival past debt limit must be rejected');
+  assert.equal(recruitCohort(db, fort.id, 'hastati').ok, false, 'Recruiting past debt limit must be rejected');
+  const camp = db.campaigns.find((c) => c.status === 'available')!;
+  const gCoh = db.cohorts[0];
+  assert.equal(
+    dispatchCampaign(db, camp.id, [gCoh.id], 'assault').ok,
+    false,
+    'Dispatching campaign past debt limit must be rejected',
+  );
+  db.denarii = 10;
+  assert.equal(holdFestival(db, 'ceres').ok, true, 'Festival within debt limit should succeed');
+
+  // 5. Hardened save hydration rejects mismatched tile counts and defaults missing collections
+  const prevStorage = globalThis.localStorage;
+  const store = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: mockStorage, configurable: true });
+  try {
+    const s1 = createInitialGameState('tarraco');
+    saveGameToSlot(s1, 'slot_1', 'Older');
+    // Force older timestamp on slot_1 and newer on slot_2
+    const m1 = JSON.parse(store.get('aurelia_roman_save_v1_slot_1_meta')!);
+    m1.savedAt = 1000;
+    store.set('aurelia_roman_save_v1_slot_1_meta', JSON.stringify(m1));
+    const s2 = createInitialGameState('lutetia');
+    saveGameToSlot(s2, 'slot_2', 'Newer');
+    const m2 = JSON.parse(store.get('aurelia_roman_save_v1_slot_2_meta')!);
+    m2.savedAt = 5000;
+    store.set('aurelia_roman_save_v1_slot_2_meta', JSON.stringify(m2));
+    assert.equal(listSaveSlots()[0].slotId, 'slot_2', 'listSaveSlots must sort most recently saved first');
+
+    // Corrupt tile count -> loadGameFromSlot returns null
+    const bad = JSON.parse(store.get('aurelia_roman_save_v1_slot_1')!);
+    bad.tiles = bad.tiles.slice(0, 10);
+    store.set('aurelia_roman_save_v1_slot_1', JSON.stringify(bad));
+    assert.equal(loadGameFromSlot('slot_1'), null, 'Mismatched tiles.length must be rejected');
+
+    // Missing optional/legacy arrays & objects -> hydrated safely
+    const legacy = JSON.parse(store.get('aurelia_roman_save_v1_slot_2')!);
+    delete legacy.walkers;
+    delete legacy.cohorts;
+    delete legacy.stockpile;
+    delete legacy.gods;
+    store.set('aurelia_roman_city_save_v1_slot_2', JSON.stringify(legacy));
+    const hydrated = loadGameFromSlot('slot_2');
+    assert.ok(hydrated, 'Legacy save missing collections should hydrate cleanly');
+    assert.deepEqual(hydrated!.walkers, []);
+    assert.deepEqual(hydrated!.cohorts, []);
+    assert.equal(hydrated!.stockpile.wheat, 0);
+    assert.ok(hydrated!.gods.jupiter, 'Missing god entry must be defaulted');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
+  }
+});
+
+
 
 
 

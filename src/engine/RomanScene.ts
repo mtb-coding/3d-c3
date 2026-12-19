@@ -207,6 +207,7 @@ export class RomanSceneController {
   private shipMeshes = new Map<string, THREE.Group>();
   private projectileMeshes = new Map<string, THREE.Mesh>();
   private boltGeo: THREE.CylinderGeometry;
+  private paletteMaterials = new Set<THREE.Material>();
   private boltMat: THREE.MeshBasicMaterial;
   private terrainGroup: THREE.Group;
   private propsGroup: THREE.Group | null = null;
@@ -303,6 +304,9 @@ export class RomanSceneController {
     pmrem.dispose();
 
     this.palette = createMaterialPalette(this.renderer);
+    for (const val of Object.values(this.palette)) {
+      if (val instanceof THREE.Material) this.paletteMaterials.add(val);
+    }
     this.boltGeo = new THREE.CylinderGeometry(0.035, 0.055, 0.95, 5);
     this.boltGeo.rotateX(Math.PI / 2);
     this.boltMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
@@ -1919,7 +1923,10 @@ export class RomanSceneController {
 
     if (isBuildTool && !this.isLeftPainting) {
       if (this.ghostType !== tool) {
-        if (this.ghostGroup) this.scene.remove(this.ghostGroup);
+        if (this.ghostGroup) {
+          this.disposeGroupResources(this.ghostGroup);
+          this.scene.remove(this.ghostGroup);
+        }
         this.ghostGroup = createBuildingMesh(
           tool,
           this.palette,
@@ -2028,6 +2035,7 @@ export class RomanSceneController {
     const state = this.callbacks.getState();
     if (state.screen !== 'playing') return;
     if (e.button === 2 || e.button === 1) {
+      if (e.button === 1) e.preventDefault();
       this.isRightDragging = true;
       this.rightDownX = e.clientX;
       this.rightDownY = e.clientY;
@@ -2073,7 +2081,7 @@ export class RomanSceneController {
   };
 
   private onPointerUp = (e: PointerEvent) => {
-    if (this.isRightDragging && e.button === 2) {
+    if (this.isRightDragging && (e.button === 2 || e.button === 1)) {
       const dist = Math.hypot(e.clientX - this.rightDownX, e.clientY - this.rightDownY);
       if (dist < 6) {
         this.callbacks.onRightClick?.();
@@ -2195,12 +2203,30 @@ export class RomanSceneController {
     }
   }
 
-  private disposeGroupResources(group: THREE.Group): void {
+  private disposeGroupResources(group: THREE.Object3D): void {
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry instanceof THREE.BufferGeometry) {
+        geos.add(mesh.geometry);
+      }
+      if (mesh.material) {
+        const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of list) {
+          if (m instanceof THREE.Material && !this.paletteMaterials.has(m)) {
+            mats.add(m);
+          }
+        }
+      }
+    });
     const cropGroup = group.getObjectByName('cropGrowth');
     const cropMat = cropGroup?.userData?.cropMat as THREE.Material | undefined;
-    if (cropMat && typeof cropMat.dispose === 'function') {
-      cropMat.dispose();
+    if (cropMat && !this.paletteMaterials.has(cropMat)) {
+      mats.add(cropMat);
     }
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
   }
 
   private afterDraw(cb: () => void): void {
@@ -2229,11 +2255,22 @@ export class RomanSceneController {
   private tick = (): void => {
     if (this.disposed) return;
     const now = performance.now();
-    const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastTimeMs) / 1000));
+    const wallDt = Math.max(0.001, (now - this.lastTimeMs) / 1000);
+    const rawDt = Math.min(0.05, wallDt);
     this.lastTimeMs = now;
     const elapsed = now * 0.001;
 
-    this.callbacks.onStep(rawDt);
+    // On software WebGL (where frames take ~220ms+), substep simulation so game time runs near real speed
+    if (this.isSoftwareGl) {
+      let remaining = Math.min(0.35, wallDt);
+      while (remaining > 0.0001) {
+        const step = Math.min(0.05, remaining);
+        this.callbacks.onStep(step);
+        remaining -= step;
+      }
+    } else {
+      this.callbacks.onStep(rawDt);
+    }
     const state = this.callbacks.getState();
 
     // Automatically rebuild 3D terrain & overlay layer when switching scenario, grid size, or sandbox seed
@@ -2531,6 +2568,37 @@ export class RomanSceneController {
     dom.removeEventListener('wheel', this.onWheel);
     dom.removeEventListener('contextmenu', this.onContextMenu);
 
+    for (const entry of this.buildingMeshes.values()) {
+      this.disposeGroupResources(entry.group);
+      this.scene.remove(entry.group);
+    }
+    this.buildingMeshes.clear();
+    if (this.ghostGroup) {
+      this.disposeGroupResources(this.ghostGroup);
+      this.scene.remove(this.ghostGroup);
+      this.ghostGroup = null;
+    }
+    if (this.propsGroup) {
+      this.disposeGroupResources(this.propsGroup);
+    }
+    this.disposeGroupResources(this.rallyBanner);
+    this.hoverRing.geometry.dispose();
+    (this.hoverRing.material as THREE.Material).dispose();
+    this.disposeGroupResources(this.coverageRing);
+    if (this.gridHelper) {
+      this.gridHelper.geometry.dispose();
+      const gm = this.gridHelper.material;
+      if (Array.isArray(gm)) gm.forEach((m) => m.dispose());
+      else gm.dispose();
+    }
+    if (this.seaMesh) {
+      this.seaMesh.geometry.dispose();
+      (this.seaMesh.material as THREE.Material).dispose();
+    }
+    if (this.mapWaterMesh) {
+      this.mapWaterMesh.geometry.dispose();
+      (this.mapWaterMesh.material as THREE.Material).dispose();
+    }
     if (this.terrainMesh) {
       this.terrainMesh.geometry.dispose();
       (this.terrainMesh.material as THREE.Material).dispose();
@@ -2550,6 +2618,10 @@ export class RomanSceneController {
     (this.overlayMesh.material as THREE.Material).dispose();
     this.dragPreviewMesh.geometry.dispose();
     (this.dragPreviewMesh.material as THREE.Material).dispose();
+    if (this.scene.environment) {
+      this.scene.environment.dispose();
+      this.scene.environment = null;
+    }
     this.palette.dispose();
     this.renderer.dispose();
     if (dom.parentElement === this.container) {

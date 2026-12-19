@@ -2,6 +2,8 @@ import {
   BUILDINGS,
   CAESAR_GIFTS,
   COHORT_SPECS,
+  createInitialCampaigns,
+  createInitialTradeCities,
   DILEMMA_TEMPLATES,
   FOOD_RESOURCES,
   GOD_TEMPLATES,
@@ -23,11 +25,13 @@ import type {
   FormationType,
   GameState,
   GodId,
+  GodStatus,
   ResourceId,
   SaveSlotMeta,
   Season,
   StorageOrder,
   TileData,
+  TradePolicy,
   TradePolicyMode,
   WalkerEntity,
   WalkerRole,
@@ -2319,12 +2323,41 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
   }
 
   // Decay walker-driven service coverage timers each tick and sync tile flags immediately on expiry
+  // without wiping direct doorstep coverage provided by staffed, road-connected civic buildings.
+  const hasDirectService = (tx: number, tz: number, key: keyof NonNullable<TileData['serviceTimers']>): boolean => {
+    for (const b of state.buildings) {
+      if (b.onFire) continue;
+      const def = BUILDINGS[b.type];
+      if (!def.serviceRadius) continue;
+      const matches =
+        (key === 'religion' && (b.type === 'temple' || b.type === 'oracle')) ||
+        (key === 'bath' && b.type === 'bathhouse' && b.watered !== false) ||
+        (key === 'barber' && b.type === 'barber') ||
+        (key === 'health' && (b.type === 'clinic' || b.type === 'hospital')) ||
+        (key === 'hospital' && b.type === 'hospital') ||
+        (key === 'school' && (b.type === 'school' || b.type === 'academy')) ||
+        (key === 'education' && b.type === 'academy') ||
+        (key === 'entertainment' &&
+          (b.type === 'theater' || b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') &&
+          b.feederReady !== false);
+      if (!matches) continue;
+      const sz = b.size ?? def.footprint ?? 1;
+      const staffFactor = def.workersRequired > 0 ? Math.min(1, b.workers / def.workersRequired) : 1;
+      if (staffFactor < 0.3) continue;
+      if (tx >= b.x - 3 && tx <= b.x + sz - 1 + 3 && tz >= b.z - 3 && tz <= b.z + sz - 1 + 3) {
+        if (b.roadConnected) return true;
+      }
+    }
+    return false;
+  };
+
   for (const t of state.tiles) {
     if (!t.serviceTimers) continue;
     for (const key of Object.keys(t.serviceTimers) as (keyof NonNullable<TileData['serviceTimers']>)[]) {
       const nextVal = (t.serviceTimers[key] ?? 0) - dt;
       if (nextVal <= 0) {
         delete t.serviceTimers[key];
+        if (hasDirectService(t.x, t.z, key)) continue;
         if (key === 'market') t.marketCoverage = false;
         else if (key === 'religion') t.religionCoverage = false;
         else if (key === 'health') t.healthCoverage = false;
@@ -2341,8 +2374,8 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
   }
 
   let houseChanged = false;
-  const hasFoodStorage = state.buildings.some((sb) => sb.type === 'granary' && !sb.onFire);
-  const hasGoodsStorage = state.buildings.some((sb) => (sb.type === 'warehouse' || sb.type === 'harbor') && !sb.onFire);
+  const prodById = new Map<string, BuildingEntity>();
+  for (const pb of state.buildings) prodById.set(pb.id, pb);
 
   const destroyedQueue: { building: BuildingEntity; reason: 'fire' | 'collapse' }[] = [];
 
@@ -2412,19 +2445,16 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const mult = isAgri ? seasonAgriMult * ceresBonus : 1.0;
       const deltaProgress = (def.productionRate / 10) * staffRatio * mult * dt;
       const isFoodOut = RESOURCES[def.produces].isFood;
-      const usesCartHaulage = isFoodOut ? hasFoodStorage : hasGoodsStorage;
-
       const emitProduct = (qty: number) => {
-        if (usesCartHaulage && b.roadConnected) {
-          if (b.outputBuffer < 10) {
-            b.outputBuffer += qty;
-          } else {
-            depositToStorage(state, def.produces!, qty);
-          }
-        } else {
-          const stored = depositToStorage(state, def.produces!, qty);
-          if (stored > 0) b.outputBuffer = Math.min(4, b.outputBuffer + stored);
-        }
+        // Never teleport overflow into disconnected storage — hold output in buffer (up to 10)
+        // for a road-connected Cart Pusher to haul to a reachable granary/warehouse/harbor.
+        const reachable =
+          b.roadConnected &&
+          findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, prodById, (t) =>
+            !t.onFire && (isFoodOut ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor'),
+          );
+        b.outputBuffer = Math.min(10, b.outputBuffer + qty);
+        if (!reachable) return;
       };
 
       if (def.consumes) {
@@ -3538,7 +3568,8 @@ function stepMonthlyCycle(state: GameState): void {
     return;
   }
 
-  // Victory check
+  // Victory check (only once per charter unless Endless)
+  if (state.victoryAchieved || state.endless) return;
   const scenario = SCENARIOS.find((s) => s.id === state.scenarioId) ?? SCENARIOS[0];
   const t = scenario.targets;
   if (
@@ -3548,6 +3579,7 @@ function stepMonthlyCycle(state: GameState): void {
     state.ratings.peace >= t.peace &&
     state.ratings.favor >= t.favor
   ) {
+    state.victoryAchieved = true;
     state.screen = 'victory';
     state.endSummary = {
       won: true,
@@ -3864,7 +3896,9 @@ export function openTradeRoute(state: GameState, cityId: string): { ok: boolean;
   const city = state.tradeCities.find((c) => c.id === cityId);
   if (!city) return { ok: false, reason: 'City not found' };
   if (city.isOpen) return { ok: false, reason: 'Route already open' };
-  if (state.denarii < city.openCost) return { ok: false, reason: `Need ${city.openCost} Denarii` };
+  if (state.denarii - city.openCost < getDebtLimit(state)) {
+    return { ok: false, reason: `Debt limit (${getDebtLimit(state)} Dn)` };
+  }
 
   state.denarii -= city.openCost;
   city.isOpen = true;
@@ -3897,7 +3931,9 @@ export function recruitCohort(
   if (existingAtFort.length >= 2) return { ok: false, reason: 'Fort garrison is full (max 2 cohorts)' };
 
   const spec = COHORT_SPECS[cohortType];
-  if (state.denarii < spec.costDenarii) return { ok: false, reason: `Need ${spec.costDenarii} Denarii` };
+  if (state.denarii - spec.costDenarii < getDebtLimit(state)) {
+    return { ok: false, reason: `Debt limit (${getDebtLimit(state)} Dn)` };
+  }
   if (state.stockpile.weapons < spec.weaponsCost) {
     return { ok: false, reason: `Need ${spec.weaponsCost} Gladii & Armor` };
   }
@@ -3944,7 +3980,9 @@ export function dispatchCampaign(
   if (validCohorts.length === 0) return { ok: false, reason: 'Select at least one available cohort' };
 
   const supplyCost = validCohorts.length * 60;
-  if (state.denarii < supplyCost) return { ok: false, reason: `Need ${supplyCost} Denarii for supply lines` };
+  if (state.denarii - supplyCost < getDebtLimit(state)) {
+    return { ok: false, reason: `Debt limit (${getDebtLimit(state)} Dn)` };
+  }
   state.denarii -= supplyCost;
 
   camp.status = 'active';
@@ -3981,7 +4019,9 @@ export function holdFestival(state: GameState, godId: GodId): { ok: boolean; rea
   const cost = 160;
   if (!god) return { ok: false, reason: 'Unknown deity' };
   if (god.festivalCooldown > 0) return { ok: false, reason: `Wait ${god.festivalCooldown} month(s)` };
-  if (state.denarii < cost) return { ok: false, reason: `Requires ${cost} Denarii` };
+  if (state.denarii - cost < getDebtLimit(state)) {
+    return { ok: false, reason: `Debt limit (${getDebtLimit(state)} Dn)` };
+  }
 
   state.denarii -= cost;
   god.mood = Math.min(100, god.mood + 26);
@@ -4022,13 +4062,40 @@ function slotStorageKey(slotId: string): string {
 
 function hydrateLoadedState(parsed: GameState): GameState | null {
   if (!parsed || !Array.isArray(parsed.tiles) || !Array.isArray(parsed.buildings)) return null;
+  const gs = parsed.gridSize;
+  if (typeof gs !== 'number' || !Number.isInteger(gs) || gs < 8 || parsed.tiles.length !== gs * gs) {
+    return null;
+  }
   const scen = SCENARIOS.find((s) => s.id === parsed.scenarioId) ?? SCENARIOS[0];
   parsed.biome ??= scen.biome;
   parsed.endless ??= parsed.scenarioId === 'sandbox';
-  parsed.entryPoint ??= { x: 0, z: Math.round((parsed.gridSize ?? 48) * 0.48) };
-  parsed.exitPoint ??= { x: (parsed.gridSize ?? 48) - 1, z: Math.round((parsed.gridSize ?? 48) * 0.48) };
+  parsed.entryPoint ??= { x: 0, z: Math.round(gs * 0.48) };
+  parsed.exitPoint ??= { x: gs - 1, z: Math.round(gs * 0.48) };
+  parsed.walkers = Array.isArray(parsed.walkers) ? parsed.walkers : [];
+  parsed.cohorts = Array.isArray(parsed.cohorts) ? parsed.cohorts : [];
+  parsed.animals = Array.isArray(parsed.animals) ? parsed.animals : [];
+  parsed.campaigns = Array.isArray(parsed.campaigns) ? parsed.campaigns : createInitialCampaigns();
+  parsed.tradeCities = Array.isArray(parsed.tradeCities) ? parsed.tradeCities : createInitialTradeCities();
+  parsed.emperorRequests = Array.isArray(parsed.emperorRequests) ? parsed.emperorRequests : [];
+  parsed.chronicle = Array.isArray(parsed.chronicle) ? parsed.chronicle : [];
   parsed.combatProjectiles ??= [];
   parsed.maritime ??= [];
+  parsed.stockpile ??= {} as Record<ResourceId, number>;
+  parsed.marketPrices ??= {} as Record<ResourceId, number>;
+  parsed.tradePolicies ??= {} as Record<ResourceId, TradePolicy>;
+  parsed.gods ??= {} as Record<GodId, GodStatus>;
+  parsed.ratings ??= { population: 0, prosperity: 20, culture: 10, peace: 70, favor: 55 };
+  parsed.ledger ??= {
+    taxIncome: 0,
+    exportIncome: 0,
+    tributeIncome: 0,
+    wageExpense: 0,
+    upkeepExpense: 0,
+    importExpense: 0,
+    netBalance: 0,
+    history: [],
+  };
+  parsed.totalPopulation ??= 0;
   parsed.personalDenarii ??= 200;
   parsed.governorSalary ??= 30;
   parsed.activeEdicts ??= [];
@@ -4043,8 +4110,11 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
   parsed.weather ??= 'clear';
   parsed.weatherTimer ??= 26;
   parsed.nativeHarmony ??= 55;
-  parsed.triumphalArchesEarned ??= parsed.campaigns?.filter((c) => c.status === 'conquered').length ?? 0;
+  parsed.monthsInDebt ??= 0;
+  parsed.victoryAchieved ??= false;
+  parsed.triumphalArchesEarned ??= parsed.campaigns.filter((c) => c.status === 'conquered').length;
   parsed.onboardingDismissed ??= false;
+  parsed.nextEntitySeq ??= parsed.buildings.length + parsed.cohorts.length + parsed.walkers.length + 100;
   parsed.demographics ??= {
     youthPct: 24,
     workerPct: 62,
@@ -4080,7 +4150,15 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
     t.plagueInfected ??= false;
   }
   for (const id of Object.keys(GOD_TEMPLATES) as GodId[]) {
-    if (parsed.gods[id] && !parsed.gods[id].wrathText) {
+    if (!parsed.gods[id]) {
+      parsed.gods[id] = {
+        id,
+        ...GOD_TEMPLATES[id],
+        mood: 60,
+        temples: 0,
+        festivalCooldown: 0,
+      };
+    } else if (!parsed.gods[id].wrathText) {
       parsed.gods[id].wrathText = GOD_TEMPLATES[id].wrathText;
     }
   }
@@ -4156,6 +4234,7 @@ export function listSaveSlots(): SaveSlotMeta[] {
   } catch {
     return results;
   }
+  results.sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
   return results;
 }
 
