@@ -47,11 +47,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       if (e.code !== 'Enter' && e.code !== 'Space') return;
       const target = e.target;
       if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        target instanceof HTMLButtonElement ||
-        target instanceof HTMLAnchorElement
+        target instanceof Element &&
+        target.closest('input, textarea, select, a, [data-native-enter="true"]')
       ) {
         return;
       }
@@ -223,6 +220,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <button
                   type="button"
                   data-start="true"
+                  data-native-enter="true"
                   onClick={onStart}
                   className="px-7 py-2.5 rounded-sm font-display text-sm font-semibold tracking-wider bg-[#9e2a2b] hover:bg-[#b53233] text-[#f3ece1] border border-[#e4bc69]/70 transition-colors cursor-pointer whitespace-nowrap"
                 >
@@ -231,6 +229,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 {mostRecentSlot && (
                   <button
                     type="button"
+                    data-native-enter="true"
                     onClick={() => onLoadSlot(mostRecentSlot.slotId as SaveSlotId)}
                     className="px-5 py-2.5 rounded-sm text-sm font-medium bg-[#241e17] hover:bg-[#31281f] text-[#f3ece1] border border-[#c89d4a]/45 transition-colors cursor-pointer whitespace-nowrap"
                   >
@@ -305,6 +304,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     />
                     <button
                       type="button"
+                      data-native-enter="true"
                       aria-label="Randomize seed"
                       onClick={() => setSbSeed(Math.floor(1000 + Math.random() * 8999))}
                       className="p-1.5 rounded-sm bg-[#261f17] hover:bg-[#352b20] border border-[#c89d4a]/35 text-[#e4bc69] cursor-pointer"
@@ -380,6 +380,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <button
                 type="button"
                 data-testid="launch-sandbox-btn"
+                data-native-enter="true"
                 onClick={() =>
                   onStartSandbox({
                     biome: sbBiome,
@@ -406,6 +407,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <button
                   key={slot.slotId}
                   type="button"
+                  data-native-enter="true"
                   onClick={() => onLoadSlot(slot.slotId as SaveSlotId)}
                   className="w-full text-left px-2.5 py-1.5 rounded-sm bg-[#221c15] hover:bg-[#31281e] text-[11px] font-mono-num flex items-center justify-between gap-2 text-[#d7cab4] cursor-pointer"
                 >

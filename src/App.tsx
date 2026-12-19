@@ -47,11 +47,9 @@ import {
 import type {
   AdvisorTab,
   BuildingCategory,
-  BuildingEntity,
   BuildingType,
   CampaignPosture,
   CareerProfile,
-  CohortEntity,
   CohortType,
   EdictId,
   FormationType,
@@ -63,49 +61,16 @@ import type {
   SandboxConfig,
   StorageOrder,
   TradePolicyMode,
-  WalkerEntity,
 } from './game/types';
+import {
+  applyUndoSnapshot,
+  captureUndoSnapshot,
+  finalizeUndoSnapshot,
+  type UndoSnapshot,
+} from './game/undo';
 import { createInitialGameState, tileIndex } from './game/worldGen';
 
-interface UndoSnapshot {
-  label: string;
-  denariiBefore: number;
-  denariiDelta: number;
-  buildings: BuildingEntity[];
-  cohorts: CohortEntity[];
-  walkers: WalkerEntity[];
-  stockpile: Record<ResourceId, number>;
-  tileBuildingIds: (string | null)[];
-  tileHasAqueduct: boolean[];
-  nativeHarmony: number;
-  triumphalArchesEarned: number;
-}
-
 const MAX_UNDO_STEPS = 15;
-
-function captureUndoSnapshot(state: GameState, label: string): UndoSnapshot {
-  return {
-    label,
-    denariiBefore: state.denarii,
-    denariiDelta: 0,
-    buildings: state.buildings.map((b) => ({
-      ...b,
-      foodTypes: b.foodTypes ? [...b.foodTypes] : [],
-      localInventory: b.localInventory ? { ...b.localInventory } : undefined,
-      storageOrders: b.storageOrders ? { ...b.storageOrders } : undefined,
-    })),
-    cohorts: state.cohorts.map((c) => ({
-      ...c,
-      targetPos: c.targetPos ? { ...c.targetPos } : null,
-    })),
-    walkers: state.walkers.map((w) => ({ ...w })),
-    stockpile: { ...state.stockpile },
-    tileBuildingIds: state.tiles.map((t) => t.buildingId),
-    tileHasAqueduct: state.tiles.map((t) => Boolean(t.hasAqueduct)),
-    nativeHarmony: state.nativeHarmony ?? 55,
-    triumphalArchesEarned: state.triumphalArchesEarned ?? 0,
-  };
-}
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -172,10 +137,8 @@ export default function App() {
     setHudTick((v) => v + 1);
   }, [syncBodyState]);
 
-  const pushUndo = useCallback((snap: UndoSnapshot, currentDenarii?: number) => {
-    if (currentDenarii !== undefined) {
-      snap.denariiDelta = currentDenarii - snap.denariiBefore;
-    }
+  const pushUndo = useCallback((snap: UndoSnapshot, stateAfter: GameState) => {
+    finalizeUndoSnapshot(snap, stateAfter);
     undoStackRef.current.push(snap);
     if (undoStackRef.current.length > MAX_UNDO_STEPS) {
       undoStackRef.current.shift();
@@ -193,18 +156,7 @@ export default function App() {
     if (st.screen !== 'playing' || undoStackRef.current.length === 0) return;
     const snap = undoStackRef.current.pop()!;
     setUndoCount(undoStackRef.current.length);
-    // Reverse only this action's treasury delta so taxes/trade/wages since then are preserved
-    st.denarii -= snap.denariiDelta;
-    st.buildings = snap.buildings;
-    st.cohorts = snap.cohorts;
-    st.walkers = snap.walkers;
-    st.stockpile = { ...snap.stockpile };
-    st.nativeHarmony = snap.nativeHarmony;
-    st.triumphalArchesEarned = snap.triumphalArchesEarned;
-    for (let i = 0; i < st.tiles.length; i++) {
-      st.tiles[i].buildingId = snap.tileBuildingIds[i] ?? null;
-      st.tiles[i].hasAqueduct = snap.tileHasAqueduct[i] ?? false;
-    }
+    applyUndoSnapshot(st, snap);
     recomputeCityFields(st);
     allocateWorkforce(st);
     audioEngine.playUndo();
@@ -304,7 +256,7 @@ export default function App() {
         const snap = captureUndoSnapshot(st, 'Clear');
         const res = demolishTile(st, x, z);
         if (res.ok) {
-          pushUndo(snap, st.denarii);
+          pushUndo(snap, st);
           audioEngine.playDemolish();
           showToast(`Cleared (+${res.refund} Dn)`);
           sceneRef.current?.syncBuildings(st);
@@ -340,7 +292,7 @@ export default function App() {
         tool === 'temple' ? selectedTempleGodRef.current : undefined,
       );
       if (res.ok) {
-        pushUndo(snap, st.denarii);
+        pushUndo(snap, st);
         audioEngine.playBuild();
         sceneRef.current?.syncBuildings(st);
         refreshHud();
@@ -378,7 +330,7 @@ export default function App() {
         if (res.ok) placed += 1;
       }
       if (placed > 0) {
-        pushUndo(snap, st.denarii);
+        pushUndo(snap, st);
         audioEngine.playBuild();
         showToast(`${placed}× ${BUILDINGS[tool].name}`);
         sceneRef.current?.syncBuildings(st);
@@ -403,7 +355,7 @@ export default function App() {
         }
       }
       if (cleared > 0) {
-        pushUndo(snap, st.denarii);
+        pushUndo(snap, st);
         audioEngine.playDemolish();
         showToast(`Cleared ${cleared} (+${totalRefund} Dn)`);
         sceneRef.current?.syncBuildings(st);
@@ -710,7 +662,7 @@ export default function App() {
                 const snap = captureUndoSnapshot(st, 'Clear');
                 const res = demolishTile(st, x, z);
                 if (res.ok) {
-                  pushUndo(snap, st.denarii);
+                  pushUndo(snap, st);
                   audioEngine.playDemolish();
                   setSelectedTile(null);
                   showToast(`Cleared (+${res.refund} Dn)`);

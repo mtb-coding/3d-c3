@@ -2446,15 +2446,30 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const deltaProgress = (def.productionRate / 10) * staffRatio * mult * dt;
       const isFoodOut = RESOURCES[def.produces].isFood;
       const emitProduct = (qty: number) => {
-        // Never teleport overflow into disconnected storage — hold output in buffer (up to 10)
-        // for a road-connected Cart Pusher to haul to a reachable granary/warehouse/harbor.
+        const resId = def.produces!;
+        const nextBuf = b.outputBuffer + qty;
+        if (nextBuf <= 10) {
+          b.outputBuffer = nextBuf;
+          return;
+        }
+        // Hold up to 10 in outputBuffer; never teleport overflow into disconnected storage.
+        // If a road-connected accepting storage building exists (e.g. while a cart is out on a run),
+        // spill the overflow directly into that reachable storage building so nothing is lost.
+        b.outputBuffer = 10;
+        const overflow = nextBuf - 10;
         const reachable =
           b.roadConnected &&
           findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, prodById, (t) =>
-            !t.onFire && (isFoodOut ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor'),
+            !t.onFire &&
+            (isFoodOut ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor') &&
+            (t.storageOrders?.[resId] ?? 'accept') !== 'refuse' &&
+            (t.storageOrders?.[resId] ?? 'accept') !== 'empty',
           );
-        b.outputBuffer = Math.min(10, b.outputBuffer + qty);
         if (!reachable) return;
+        const target = reachable.building;
+        target.localInventory ??= {};
+        target.localInventory[resId] = (target.localInventory[resId] ?? 0) + overflow;
+        state.stockpile[resId] += overflow;
       };
 
       if (def.consumes) {

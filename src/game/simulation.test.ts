@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialGameState, tileIndex } from './worldGen';
+import { applyUndoSnapshot, captureUndoSnapshot, finalizeUndoSnapshot } from './undo';
 import {
   allocateWorkforce,
   applyDivineInterventions,
@@ -1565,7 +1566,7 @@ test('victoryAchieved guard, direct service timer preservation, disconnected far
     delete legacy.cohorts;
     delete legacy.stockpile;
     delete legacy.gods;
-    store.set('aurelia_roman_city_save_v1_slot_2', JSON.stringify(legacy));
+    store.set('aurelia_roman_save_v1_slot_2', JSON.stringify(legacy));
     const hydrated = loadGameFromSlot('slot_2');
     assert.ok(hydrated, 'Legacy save missing collections should hydrate cleanly');
     assert.deepEqual(hydrated!.walkers, []);
@@ -1575,6 +1576,185 @@ test('victoryAchieved guard, direct service timer preservation, disconnected far
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
   }
+});
+
+test('delta-based undo preserves later stockpiles, walkers, cohorts, and unrelated buildings', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 10000;
+  const rz = s.entryPoint.z;
+  clearGrassPatch(s, 18, rz - 8, 22, 14);
+
+  // Set up an unrelated granary, a patrolling walker, and an existing fort + cohort
+  const granary = placeBuilding(s, 'granary', 20, rz - 4).building!;
+  granary.localInventory = { wheat: 5 };
+  s.stockpile.wheat = 5;
+
+  const existingFort = placeBuilding(s, 'fort', 25, rz - 4).building!;
+  const existingCohort = s.cohorts.find((c) => c.fortId === existingFort.id)!;
+  existingCohort.targetPos = { x: 26, z: rz + 1 };
+
+  const bystanderWalker = {
+    id: 'w_bystander',
+    role: 'prefect' as const,
+    x: 20,
+    z: rz,
+    targetX: 21,
+    targetZ: rz,
+    prevX: 19,
+    prevZ: rz,
+    speed: 1,
+    stepsRemaining: 20,
+    heading: 0,
+    homeBuildingId: null,
+    hp: 10,
+    maxHp: 10,
+    attack: 0,
+    attackCooldown: 0,
+    state: 'roaming' as const,
+    thought: 'Just passing through',
+  };
+  s.walkers.push(bystanderWalker);
+
+  // Action A: Place a second fort and finalize undo snapshot
+  const fortSnap = captureUndoSnapshot(s, 'Legion Fort');
+  const placedFort = placeBuilding(s, 'fort', 31, rz - 4).building!;
+  const addedCohort = s.cohorts.find((c) => c.fortId === placedFort.id)!;
+  finalizeUndoSnapshot(fortSnap, s);
+
+  // Simulate later gameplay after placing the second fort
+  s.denarii += 250; // tax income
+  s.stockpile.wheat += 8;
+  granary.localInventory!.wheat = 13;
+  bystanderWalker.x = 24;
+  bystanderWalker.stepsRemaining = 12;
+  existingCohort.soldiers = 12;
+  existingCohort.morale = 95;
+  existingCohort.targetPos = { x: 35, z: rz + 2 };
+
+  const denariiAfterIncome = s.denarii;
+  applyUndoSnapshot(s, fortSnap);
+
+  assert.equal(s.denarii, denariiAfterIncome + BUILDINGS.fort.cost, 'Undo must refund only the fort cost');
+  assert.equal(s.stockpile.wheat, 13, 'Undo must preserve later stockpile gains');
+  assert.equal(granary.localInventory!.wheat, 13, 'Undo must preserve unrelated granary localInventory');
+  assert.equal(s.walkers.find((w) => w.id === 'w_bystander')!.x, 24, 'Undo must preserve later walker movement');
+  assert.equal(s.cohorts.some((c) => c.id === addedCohort.id), false, 'Undo must remove cohort created by undone fort');
+  const keptCohort = s.cohorts.find((c) => c.id === existingCohort.id)!;
+  assert.equal(keptCohort.soldiers, 12, 'Undo must preserve later cohort reinforcement');
+  assert.equal(keptCohort.morale, 95, 'Undo must preserve later cohort morale');
+  assert.deepEqual(keptCohort.targetPos, { x: 35, z: rz + 2 }, 'Undo must preserve later cohort movement orders');
+
+  // Action B: Demolish a native hut (spawns 2 raiders and drops harmony), then advance another walker, then undo
+  const hut = {
+    id: 'b_test_native_hut',
+    type: 'native_hut' as const,
+    x: 20,
+    z: rz + 3,
+    size: 1,
+    rotation: 0,
+    hp: 50,
+    maxHp: 50,
+    fireRisk: 0,
+    collapseRisk: 0,
+    crimeRisk: 0,
+    onFire: false,
+    workers: 0,
+    houseTier: 1,
+    residents: 4,
+    foodStock: 0,
+    foodTypes: [],
+    potteryStock: 0,
+    furnitureStock: 0,
+    oilStock: 0,
+    wineStock: 0,
+    happiness: 60,
+    taxPaidLastCycle: 0,
+    productionProgress: 0,
+    inputBuffer: 0,
+    outputBuffer: 0,
+    walkerCooldown: 0,
+  };
+  s.buildings.push(hut);
+  s.tiles[tileIndex(hut.x, hut.z, s.gridSize)].buildingId = hut.id;
+  const beforeHutWalkerIds = new Set(s.walkers.map((w) => w.id));
+  const harmonyBefore = s.nativeHarmony ?? 55;
+  const hutSnap = captureUndoSnapshot(s, 'Clear');
+  assert.equal(demolishTile(s, hut.x, hut.z).ok, true);
+  finalizeUndoSnapshot(hutSnap, s);
+  const spawnedRaiders = s.walkers.filter((w) => !beforeHutWalkerIds.has(w.id));
+  assert.equal(spawnedRaiders.length, 2, 'Demolishing native hut spawns 2 raiders');
+
+  // Advance bystander walker and stockpile after the demolish
+  bystanderWalker.x = 27;
+  s.stockpile.wheat += 4;
+  applyUndoSnapshot(s, hutSnap);
+
+  assert.equal(s.nativeHarmony, harmonyBefore, 'Undo must restore native harmony delta');
+  assert.equal(s.stockpile.wheat, 17, 'Undo must keep stockpile gained after native hut demolish');
+  assert.equal(s.walkers.find((w) => w.id === 'w_bystander')!.x, 27, 'Undo must keep unrelated walker position');
+  for (const r of spawnedRaiders) {
+    assert.equal(s.walkers.some((w) => w.id === r.id), false, 'Undo must remove raider spawned by razed hut');
+  }
+  assert.ok(s.buildings.some((b) => b.id === hut.id), 'Undo must restore demolished native hut');
+
+  // Action C: Demolish existing fort, advance other state, then undo restores removed cohort
+  const demFortSnap = captureUndoSnapshot(s, 'Clear');
+  assert.equal(demolishTile(s, existingFort.x, existingFort.z).ok, true);
+  finalizeUndoSnapshot(demFortSnap, s);
+  assert.equal(s.cohorts.some((c) => c.id === existingCohort.id), false);
+  s.stockpile.wheat += 3;
+  applyUndoSnapshot(s, demFortSnap);
+  assert.equal(s.stockpile.wheat, 20, 'Undo must keep later stockpile after fort undo');
+  assert.ok(s.cohorts.some((c) => c.id === existingCohort.id), 'Undo must restore cohort removed by fort demolish');
+});
+
+test('connected production overflow spills into road-reachable accepting storage without leaking to refused or disconnected storage', () => {
+  const fm = createInitialGameState('tarraco');
+  fm.screen = 'playing';
+  fm.denarii = 20000;
+  const fz = fm.entryPoint.z;
+  // Clear north of road without erasing the road at fz; place 3x3 farm and 3x3 granary adjacent to road at fz
+  clearGrassPatch(fm, 18, fz - 12, 20, 12);
+  for (let x = 18; x < 34; x++) {
+    const rt = fm.tiles[tileIndex(x, fz, fm.gridSize)];
+    if (!rt.buildingId) placeBuilding(fm, 'road', x, fz);
+  }
+  for (let dz = 0; dz < 3; dz++) {
+    for (let dx = 0; dx < 3; dx++) {
+      fm.tiles[tileIndex(20 + dx, fz - 3 + dz, fm.gridSize)].terrain = 'fertile';
+    }
+  }
+  const farm = placeBuilding(fm, 'wheat_farm', 20, fz - 3).building!;
+  const nearGranary = placeBuilding(fm, 'granary', 24, fz - 3).building!;
+  nearGranary.localInventory = {};
+  const fh = placeBuilding(fm, 'house', 19, fz - 1).building!;
+  fh.houseTier = 2;
+  fh.residents = 40;
+  fm.stockpile.wheat = 0;
+  recomputeCityFields(fm);
+  allocateWorkforce(fm);
+
+  assert.equal(farm.roadConnected, true, 'Test farm must be road-connected');
+  assert.equal(nearGranary.roadConnected, true, 'Test granary must be road-connected');
+
+  // Connected farm with outputBuffer = 10 spills overflow (+2) into reachable granary
+  farm.workers = BUILDINGS.wheat_farm.workersRequired;
+  farm.outputBuffer = 10;
+  farm.productionProgress = 0.99;
+  stepSimulation(fm, 0.2);
+  assert.equal(farm.outputBuffer, 10, 'Farm outputBuffer stays capped at 10 on overflow');
+  assert.equal(fm.stockpile.wheat, 2, 'Connected farm overflow must spill into reachable storage instead of being lost');
+  assert.equal(nearGranary.localInventory!.wheat, 2, 'Overflow must be placed directly inside the road-reachable granary');
+
+  // If the reachable granary refuses wheat, overflow must NOT be deposited
+  nearGranary.storageOrders = { wheat: 'refuse' };
+  farm.workers = BUILDINGS.wheat_farm.workersRequired;
+  farm.outputBuffer = 10;
+  farm.productionProgress = 0.99;
+  stepSimulation(fm, 0.2);
+  assert.equal(fm.stockpile.wheat, 2, 'Overflow must not deposit into a granary refusing wheat');
+  assert.equal(nearGranary.localInventory!.wheat, 2, 'Refusing granary inventory must not increase');
 });
 
 
