@@ -96,12 +96,24 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
       {/* Center: Recessed Classic Caesar 3 Dn · Pop · Date Wells */}
       <div className="flex items-center gap-2 min-w-0">
         <div
-          className="c3-recess px-2.5 py-0.5 rounded-sm flex items-center gap-1.5 text-xs font-mono-num whitespace-nowrap"
-          title="Provincial Treasury (Denarii)"
+          className={`c3-recess px-2.5 py-0.5 rounded-sm flex items-center gap-1.5 text-xs font-mono-num whitespace-nowrap ${
+            state.denarii < 0 ? 'ring-1 ring-[#b8463e]' : ''
+          }`}
+          title={
+            state.denarii < 0
+              ? `In Debt (${state.endless ? -5000 : -1000} Dn limit) · 5% interest/mo & Favor penalty`
+              : 'Provincial Treasury (Denarii)'
+          }
         >
           <span className="text-[#c89d4a] font-display font-semibold text-[11px]">Dn</span>
           <span
-            className={`font-semibold ${state.denarii < 250 ? 'text-[#f06e65]' : 'text-[#f5ebd6]'}`}
+            className={`font-semibold ${
+              state.denarii < 0
+                ? 'text-[#ff6a5e]'
+                : state.denarii < 250
+                  ? 'text-[#f06e65]'
+                  : 'text-[#f5ebd6]'
+            }`}
             data-testid="hud-denarii"
           >
             {Math.round(state.denarii).toLocaleString()}

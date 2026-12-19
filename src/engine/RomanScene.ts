@@ -168,7 +168,12 @@ export class RomanSceneController {
     uSunColor: { value: THREE.Color };
   } | null = null;
   private terrainBorderUniforms: { uBorderCueOpacity: { value: number } } | null = null;
-  private sunOffset = new THREE.Vector3(58, 38, 30);
+  private terrainAtmosphereUniforms: {
+    uTime: { value: number };
+    uCloudStrength: { value: number };
+    uSunDir: { value: THREE.Vector3 };
+  } | null = null;
+  private sunOffset = new THREE.Vector3(68, 28, 26);
   private boundaryBuffers: TerrainGridBuffers | null = null;
   private boundaryCfg: BoundaryTerrainConfig | null = null;
 
@@ -361,8 +366,8 @@ export class RomanSceneController {
   }
 
   private setupLighting(): void {
-    // Warm sculpted Mediterranean golden-hour key sunlight with camera-tracking 2K soft shadows
-    const sun = new THREE.DirectionalLight(0xffdca0, 2.1);
+    // Rich Mediterranean sunlight key with camera-tracking 2K soft shadows
+    const sun = new THREE.DirectionalLight(0xffcf86, 2.85);
     sun.position.copy(this.sunOffset);
     sun.castShadow = !this.isSoftwareGl;
     sun.shadow.mapSize.set(2048, 2048);
@@ -380,14 +385,14 @@ export class RomanSceneController {
     this.scene.add(sun);
     this.scene.add(sun.target);
 
-    // Vivid sky-blue / warm terracotta earth hemisphere fill for rich shadowed depth
-    const hemi = new THREE.HemisphereLight(0x7eb6ec, 0x6c5338, 0.68);
+    // Cool sky / warm terracotta earth hemisphere fill for sculpted sunlit-vs-shadow contrast
+    const hemi = new THREE.HemisphereLight(0x6ca4e2, 0x70492c, 0.48);
     this.hemiLight = hemi;
     this.scene.add(hemi);
 
-    // Cool atmospheric cerulean rim/backlight opposite the sun for crisp 3D mountain & marble relief
-    const rim = new THREE.DirectionalLight(0x8bb9e8, 0.42);
-    rim.position.set(-48, 24, -36);
+    // Atmospheric cerulean backlight opposite the sun for crisp 3D mountain & marble relief
+    const rim = new THREE.DirectionalLight(0x7eaee8, 0.34);
+    rim.position.set(-54, 22, -32);
     this.rimLight = rim;
     this.scene.add(rim);
   }
@@ -477,6 +482,7 @@ export class RomanSceneController {
     this.mapWaterMesh = null;
     this.waterUniforms = null;
     this.terrainBorderUniforms = null;
+    this.terrainAtmosphereUniforms = null;
     this.gridHelper = null;
     this.updateGridMetrics(state.gridSize);
     this.currentBiome = state.biome ?? 'mediterranean';
@@ -566,7 +572,15 @@ export class RomanSceneController {
     const peakStart = biome === 'northern' ? 8.0 : biome === 'arid' ? 12.5 : 10.5;
 
     const borderCueUniform = { value: 0.1 };
+    const terrainTimeUniform = { value: 0 };
+    const cloudStrengthUniform = { value: 0.18 };
+    const terrainSunDirUniform = { value: this.sunOffset.clone().normalize() };
     this.terrainBorderUniforms = { uBorderCueOpacity: borderCueUniform };
+    this.terrainAtmosphereUniforms = {
+      uTime: terrainTimeUniform,
+      uCloudStrength: cloudStrengthUniform,
+      uSunDir: terrainSunDirUniform,
+    };
 
     const terrainMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -576,7 +590,7 @@ export class RomanSceneController {
     });
     const detailTex = this.palette.terrainGrainTex;
     const halfW = this.halfWorld;
-    terrainMat.customProgramCacheKey = () => `aurelia_unified_terrain_v3_${biome}`;
+    terrainMat.customProgramCacheKey = () => `aurelia_unified_terrain_v4_${biome}`;
     terrainMat.onBeforeCompile = (shader) => {
       shader.uniforms.uDetailMap = { value: detailTex };
       shader.uniforms.uHalfWorld = { value: halfW };
@@ -587,6 +601,9 @@ export class RomanSceneController {
       shader.uniforms.uBankCol = { value: bankCol };
       shader.uniforms.uPeakStart = { value: peakStart };
       shader.uniforms.uBorderCueOpacity = borderCueUniform;
+      shader.uniforms.uTime = terrainTimeUniform;
+      shader.uniforms.uCloudStrength = cloudStrengthUniform;
+      shader.uniforms.uSunDir = terrainSunDirUniform;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -615,6 +632,9 @@ export class RomanSceneController {
           uniform vec3 uBankCol;
           uniform float uPeakStart;
           uniform float uBorderCueOpacity;
+          uniform float uTime;
+          uniform float uCloudStrength;
+          uniform vec3 uSunDir;
           varying vec3 vTerrWorldPos;
           varying vec3 vTerrWorldNorm;
 
@@ -671,7 +691,7 @@ export class RomanSceneController {
               outCol = mix(outCol, uPeakCol * (0.94 + nFine * 0.1), peakMask);
 
               // Subtle sculptural valley/crevice ambient depth on hills & mountains
-              float aoShade = mix(0.86, 1.07, clamp(vTerrWorldNorm.y * 0.65 + smoothstep(0.0, 14.0, vTerrWorldPos.y) * 0.35, 0.0, 1.0));
+              float aoShade = mix(0.84, 1.07, clamp(vTerrWorldNorm.y * 0.65 + smoothstep(0.0, 14.0, vTerrWorldPos.y) * 0.35, 0.0, 1.0));
               diffuseColor.rgb = outCol * aoShade;
             }
 
@@ -680,6 +700,15 @@ export class RomanSceneController {
             vec3 dLo = texture2D(uDetailMap, wp * 0.089 + vec2(0.31, 0.59)).rgb;
             vec3 detailMul = mix(vec3(1.0), dHi * dLo * 1.24, 0.84);
             diffuseColor.rgb *= detailMul;
+
+            // Gentle drifting cloud shadows across valley & foothills + directional sunlit ridge warmth
+            vec2 cUv = wp * 0.015 + vec2(uTime * 0.012, uTime * 0.007);
+            float c1 = terrNoise(cUv);
+            float c2 = terrNoise(cUv * 2.1 + vec2(4.2, 1.7));
+            float cloudMask = smoothstep(0.42, 0.82, c1 * 0.66 + c2 * 0.34);
+            diffuseColor.rgb *= mix(1.0, 0.78, cloudMask * uCloudStrength);
+            float sunSlope = clamp(dot(normalize(vTerrWorldNorm), normalize(uSunDir)), -0.3, 1.0);
+            diffuseColor.rgb *= mix(0.92, 1.07, smoothstep(-0.2, 0.85, sunSlope));
 
             // Whisper-subtle Roman surveyor boundary marker along the playable province edge (brighter when placing)
             float edgeMetric = max(abs(wp.x), abs(wp.y));
@@ -741,12 +770,13 @@ export class RomanSceneController {
 
     const seaMat = new THREE.MeshStandardMaterial({
       color: waterColorHex,
-      roughness: 0.14,
-      metalness: 0.24,
+      roughness: 0.44,
+      metalness: 0.04,
+      envMapIntensity: 0.14,
       transparent: true,
-      opacity: 0.93,
+      opacity: 0.94,
     });
-    seaMat.customProgramCacheKey = () => `aurelia_shimmer_water_v1_${biome}`;
+    seaMat.customProgramCacheKey = () => `aurelia_shimmer_water_v2_${biome}`;
     seaMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = waterTimeUniform;
       shader.uniforms.uSunDir = waterSunDirUniform;
@@ -784,12 +814,12 @@ export class RomanSceneController {
           diffuseColor.rgb *= (0.94 + ripple * 0.08);
           diffuseColor.rgb += vec3(0.018, 0.055, 0.062) * max(0.0, ripple);
 
-          // Sparkling sun glints across gentle ripples
-          vec3 wNorm = normalize(vec3(w1 * 0.09 + w3 * 0.05, 1.0, w2 * 0.09 - w3 * 0.05));
+          // Sparkling sunlit Mediterranean ripples (crisp highlights, no flat haze patch)
+          vec3 wNorm = normalize(vec3(w1 * 0.11 + w3 * 0.06, 1.0, w2 * 0.11 - w3 * 0.06));
           vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
           vec3 halfV = normalize(normalize(uSunDir) + viewDirW);
-          float glint = pow(max(0.0, dot(wNorm, halfV)), 56.0);
-          diffuseColor.rgb += uSunColor * glint * 0.55;`,
+          float glint = pow(max(0.0, dot(wNorm, halfV)), 110.0);
+          diffuseColor.rgb += uSunColor * glint * 0.42;`,
         );
     };
 
@@ -824,8 +854,10 @@ export class RomanSceneController {
       const nextY = sampleUnifiedWorldElevation(buffers, nextWx, roadWz, cfg);
       const prevY = sampleUnifiedWorldElevation(buffers, prevWx, roadWz, cfg);
       const pitchZ = Math.atan2(nextY - prevY, stepLen) * side;
-      _dummy.position.set(wx, wy + 0.02, roadWz);
-      _dummy.scale.set(1, 1, 1);
+      const taper = i >= segments - 4 ? Math.max(0.15, (segments - i) / 4) : 1.0;
+      const sinkOffset = i >= segments - 4 ? -0.14 * (1 - taper) : 0;
+      _dummy.position.set(wx, wy + 0.02 + sinkOffset, roadWz);
+      _dummy.scale.set(1, 1, taper);
       _dummy.rotation.set(0, 0, pitchZ);
       _dummy.updateMatrix();
       roadInst.setMatrixAt(i, _dummy.matrix);
@@ -1001,6 +1033,13 @@ export class RomanSceneController {
         treePositions.length,
       );
       canopyInst.castShadow = !this.isSoftwareGl;
+      const shadowGeo = new THREE.CircleGeometry(0.68, 10);
+      shadowGeo.rotateX(-Math.PI / 2);
+      const shadowInst = new THREE.InstancedMesh(
+        shadowGeo,
+        this.palette.contactShadow,
+        treePositions.length,
+      );
       treePositions.forEach((p, idx) => {
         const trunkH = biome === 'arid' ? 0.75 : 0.35;
         _dummy.position.set(p.x, p.y + trunkH * p.s, p.z);
@@ -1016,10 +1055,17 @@ export class RomanSceneController {
         const baseHex = biome === 'arid' ? 0x4f7832 : biome === 'northern' ? 0x22442e : 0x2f5228;
         _color.setHex(baseHex).offsetHSL(((idx % 5) - 2) * 0.01, 0, (idx % 3) * 0.025);
         canopyInst.setColorAt(idx, _color);
+
+        _dummy.position.set(p.x + 0.16 * p.s, p.y + 0.05, p.z + 0.08 * p.s);
+        _dummy.scale.set(p.s * (biome === 'arid' ? 1.3 : 0.95), 1, p.s * (biome === 'arid' ? 1.3 : 0.95));
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.updateMatrix();
+        shadowInst.setMatrixAt(idx, _dummy.matrix);
       });
       trunkInst.computeBoundingSphere();
       canopyInst.computeBoundingSphere();
-      this.propsGroup.add(trunkInst, canopyInst);
+      shadowInst.computeBoundingSphere();
+      this.propsGroup.add(shadowInst, trunkInst, canopyInst);
     }
 
     // Craggy sculpted interior limestone/mountain outcrops (overlapping faceted boulders for Iron Mines & chokepoints)
@@ -2144,22 +2190,24 @@ export class RomanSceneController {
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (typeof gl.fenceSync !== 'function') {
-      this.frameId = window.setTimeout(cb, 85);
+      this.frameId = window.setTimeout(cb, 260);
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl.flush();
+    let polls = 0;
     const poll = () => {
       if (this.disposed) return;
+      polls += 1;
       const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-      if (status === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
+      if (status === gl.UNSIGNALED && polls < 40) {
+        this.frameId = window.setTimeout(poll, 25);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
+        this.frameId = window.setTimeout(cb, 180);
       }
     };
-    this.frameId = window.setTimeout(poll, 5);
+    this.frameId = window.setTimeout(poll, 25);
   }
 
   private tick = (): void => {
@@ -2227,79 +2275,97 @@ export class RomanSceneController {
 
     const mood = this.callbacks.getLightingMood?.() ?? 'golden';
     const weather = state.weather ?? 'clear';
-    let targetSunInt = 2.1;
-    let targetHemiInt = 0.68;
-    let targetRimInt = 0.42;
+    let targetSunInt = 2.85;
+    let targetHemiInt = 0.48;
+    let targetRimInt = 0.34;
+    let targetEnvInt = 0.28;
+    let targetExposure = 1.08;
+    let targetCloudStrength = 0.2;
     const biomeHorizonHex =
-      this.currentBiome === 'arid' ? 0xe0c898 : this.currentBiome === 'northern' ? 0xb8cad8 : 0xd9caa9;
+      this.currentBiome === 'arid' ? 0xe0c898 : this.currentBiome === 'northern' ? 0xb8cad8 : 0xd9c39b;
     const biomeZenithHex =
-      this.currentBiome === 'arid' ? 0x3f79b0 : this.currentBiome === 'northern' ? 0x4b7094 : 0x457bb3;
+      this.currentBiome === 'arid' ? 0x3a73a8 : this.currentBiome === 'northern' ? 0x456b92 : 0x3c72b0;
     const biomeMidHex =
-      this.currentBiome === 'arid' ? 0xa3c2d8 : this.currentBiome === 'northern' ? 0x8fa9bf : 0x92b8d6;
+      this.currentBiome === 'arid' ? 0xa3c0d6 : this.currentBiome === 'northern' ? 0x8ca6be : 0x8ab3d6;
 
     if (mood === 'noon') {
-      _seasonColor.setHex(state.season === 'Winter' ? 0xf0f6ff : 0xfff5de);
-      _skyTarget.setHex(this.currentBiome === 'arid' ? 0xe2d0a8 : 0xc2dced);
-      _zenithTarget.setHex(0x2e6eb5);
-      _midSkyTarget.setHex(0x7fb4de);
-      _hemiSkyTarget.setHex(0x98ccf5);
-      _hemiGroundTarget.setHex(0x7a6544);
-      _rimTarget.setHex(0x9ec8f0);
-      _sunPosTarget.set(26, 68, 22);
-      targetSunInt = 2.25;
-      targetHemiInt = 0.78;
-      targetRimInt = 0.36;
+      _seasonColor.setHex(state.season === 'Winter' ? 0xf2f7ff : 0xfff6e3);
+      _skyTarget.setHex(this.currentBiome === 'arid' ? 0xe2d0a8 : 0xc0daf0);
+      _zenithTarget.setHex(0x2867b0);
+      _midSkyTarget.setHex(0x78b0dc);
+      _hemiSkyTarget.setHex(0x82c2f5);
+      _hemiGroundTarget.setHex(0x7c623d);
+      _rimTarget.setHex(0x8dbce8);
+      _sunPosTarget.set(28, 72, 24);
+      targetSunInt = 2.65;
+      targetHemiInt = 0.62;
+      targetRimInt = 0.28;
+      targetEnvInt = 0.42;
+      targetExposure = 1.06;
+      targetCloudStrength = 0.16;
     } else if (mood === 'dusk') {
-      _seasonColor.setHex(0xff8c4f);
-      _skyTarget.setHex(0xc88464);
-      _zenithTarget.setHex(0x272a4d);
-      _midSkyTarget.setHex(0x6d526e);
-      _hemiSkyTarget.setHex(0x7c6e9e);
-      _hemiGroundTarget.setHex(0x5c3c2c);
-      _rimTarget.setHex(0x6c82c4);
-      _sunPosTarget.set(66, 17, -24);
-      targetSunInt = 1.75;
-      targetHemiInt = 0.54;
+      _seasonColor.setHex(0xff7f3d);
+      _skyTarget.setHex(0xc9744d);
+      _zenithTarget.setHex(0x1b2142);
+      _midSkyTarget.setHex(0x6c4260);
+      _hemiSkyTarget.setHex(0x5c538c);
+      _hemiGroundTarget.setHex(0x46291e);
+      _rimTarget.setHex(0x6b88d6);
+      _sunPosTarget.set(78, 12, -18);
+      targetSunInt = 2.6;
+      targetHemiInt = 0.38;
       targetRimInt = 0.52;
+      targetEnvInt = 0.13;
+      targetExposure = 0.96;
+      targetCloudStrength = 0.28;
     } else {
-      if (state.season === 'Summer') _seasonColor.setHex(0xffe5a8);
-      else if (state.season === 'Autumn') _seasonColor.setHex(0xffc682);
-      else if (state.season === 'Winter') _seasonColor.setHex(0xe2ecfa);
-      else _seasonColor.setHex(0xffdca0);
+      if (state.season === 'Summer') _seasonColor.setHex(0xffde94);
+      else if (state.season === 'Autumn') _seasonColor.setHex(0xffbc70);
+      else if (state.season === 'Winter') _seasonColor.setHex(0xdeebfa);
+      else _seasonColor.setHex(0xffcf86);
       _skyTarget.setHex(biomeHorizonHex);
       _zenithTarget.setHex(biomeZenithHex);
       _midSkyTarget.setHex(biomeMidHex);
-      _hemiSkyTarget.setHex(0x7eb6ec);
-      _hemiGroundTarget.setHex(0x6c5338);
-      _rimTarget.setHex(0x8bb9e8);
-      _sunPosTarget.set(58, 38, 30);
-      targetSunInt = 2.1;
-      targetHemiInt = 0.68;
-      targetRimInt = 0.42;
+      _hemiSkyTarget.setHex(0x6ca4e2);
+      _hemiGroundTarget.setHex(0x70492c);
+      _rimTarget.setHex(0x7eaee8);
+      _sunPosTarget.set(68, 28, 26);
+      targetSunInt = 2.85;
+      targetHemiInt = 0.48;
+      targetRimInt = 0.34;
+      targetEnvInt = 0.28;
+      targetExposure = 1.08;
+      targetCloudStrength = 0.2;
     }
 
-    let targetFogDensity = mood === 'dusk' ? 0.0025 : 0.002;
+    let targetFogDensity = mood === 'dusk' ? 0.0028 : mood === 'noon' ? 0.0017 : 0.0021;
     if (weather === 'rain') {
-      _skyTarget.lerp(_color.setHex(0x6c8094), 0.52);
-      _zenithTarget.lerp(_color.setHex(0x3c4b5c), 0.65);
-      _midSkyTarget.lerp(_color.setHex(0x5c6e80), 0.6);
-      targetSunInt *= 0.62;
-      targetFogDensity = 0.0042;
+      _skyTarget.lerp(_color.setHex(0x62778c), 0.56);
+      _zenithTarget.lerp(_color.setHex(0x334152), 0.68);
+      _midSkyTarget.lerp(_color.setHex(0x526478), 0.62);
+      targetSunInt *= 0.55;
+      targetEnvInt *= 0.72;
+      targetCloudStrength = 0.36;
+      targetFogDensity = 0.0044;
     } else if (weather === 'snow') {
       _skyTarget.lerp(_color.setHex(0xcad9e6), 0.48);
       _zenithTarget.lerp(_color.setHex(0x7891a8), 0.5);
       _midSkyTarget.lerp(_color.setHex(0xa8bdd0), 0.5);
       targetSunInt *= 0.78;
+      targetEnvInt *= 0.85;
+      targetCloudStrength = 0.25;
       targetFogDensity = 0.004;
     } else if (weather === 'sandstorm') {
       _skyTarget.lerp(_color.setHex(0xc99c5a), 0.58);
       _zenithTarget.lerp(_color.setHex(0x9a7542), 0.6);
       _midSkyTarget.lerp(_color.setHex(0xb88d4f), 0.58);
-      targetSunInt *= 0.74;
+      targetSunInt *= 0.72;
+      targetEnvInt *= 0.76;
+      targetCloudStrength = 0.32;
       targetFogDensity = 0.0052;
     }
 
-    const lk = Math.min(1, rawDt * 3.0);
+    const lk = this.isSoftwareGl ? 1.0 : Math.min(1, rawDt * 6.0);
     this.sunLight.color.lerp(_seasonColor, lk);
     this.sunOffset.lerp(_sunPosTarget, lk);
     this.sunLight.intensity += (targetSunInt - this.sunLight.intensity) * lk;
@@ -2308,6 +2374,8 @@ export class RomanSceneController {
     this.hemiLight.intensity += (targetHemiInt - this.hemiLight.intensity) * lk;
     this.rimLight.color.lerp(_rimTarget, lk);
     this.rimLight.intensity += (targetRimInt - this.rimLight.intensity) * lk;
+    this.scene.environmentIntensity += (targetEnvInt - this.scene.environmentIntensity) * lk;
+    this.renderer.toneMappingExposure += (targetExposure - this.renderer.toneMappingExposure) * lk;
 
     // Track shadow frustum smoothly onto camera target (snapped to 2-unit increments to prevent shadow swimming)
     const snapX = Math.round(this.currentTarget.x * 0.5) * 2;
@@ -2316,7 +2384,7 @@ export class RomanSceneController {
     this.sunLight.position.set(snapX + this.sunOffset.x, this.sunOffset.y, snapZ + this.sunOffset.z);
     this.sunLight.target.updateMatrixWorld();
 
-    // Update sky dome & animated water sun uniforms
+    // Update sky dome, terrain cloud/sun uniforms & animated water sun uniforms
     _sunDirNorm.copy(this.sunOffset).normalize();
     this.skyDome.position.set(this.currentTarget.x, 0, this.currentTarget.z);
     this.skyUniforms.uZenithColor.value.lerp(_zenithTarget, lk);
@@ -2324,6 +2392,13 @@ export class RomanSceneController {
     this.skyUniforms.uHorizonColor.value.lerp(_skyTarget, lk);
     this.skyUniforms.uSunColor.value.copy(this.sunLight.color);
     this.skyUniforms.uSunDir.value.copy(_sunDirNorm);
+
+    if (this.terrainAtmosphereUniforms) {
+      this.terrainAtmosphereUniforms.uTime.value = elapsed;
+      this.terrainAtmosphereUniforms.uCloudStrength.value +=
+        (targetCloudStrength - this.terrainAtmosphereUniforms.uCloudStrength.value) * lk;
+      this.terrainAtmosphereUniforms.uSunDir.value.copy(_sunDirNorm);
+    }
 
     if (this.waterUniforms) {
       this.waterUniforms.uTime.value = elapsed;

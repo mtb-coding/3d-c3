@@ -218,6 +218,7 @@ export interface BuildingEntity {
   happiness: number; // 0..100
   taxPaidLastCycle: number;
   plagueSeverity?: number; // 0..100
+  downgradeTimer?: number; // seconds of sustained unmet requirement before devolving
   // Production/storage-specific
   productionProgress: number; // 0..1
   inputBuffer: number;

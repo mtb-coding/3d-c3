@@ -567,7 +567,7 @@ export function recomputeCityFields(state: GameState): void {
     if (b.type === 'fountain' && !b.onFire) {
       const piped = isInReservoirPipeRange(cx, cz);
       b.watered = piped;
-      if (piped && staffFactor >= 0.25) {
+      if (piped) {
         const r = def.serviceRadius;
         for (let dz = -r; dz <= r; dz++) {
           for (let dx = -r; dx <= r; dx++) {
@@ -617,7 +617,7 @@ export function recomputeCityFields(state: GameState): void {
       const canServeVenue = !isVenue || b.feederReady !== false;
 
       if (canServeBath && canServeVenue) {
-        const doorstepR = 2;
+        const doorstepR = 3;
         for (let dz = -doorstepR; dz <= doorstepR + (sz - 1); dz++) {
           for (let dx = -doorstepR; dx <= doorstepR + (sz - 1); dx++) {
             const nx = b.x + dx;
@@ -650,6 +650,13 @@ export function getHouseMaxResidents(house: BuildingEntity): number {
   return house.size === 2 ? base * 4 : base;
 }
 
+export const DEBT_LIMIT = -1000;
+export const DEBT_INTEREST_RATE = 0.05;
+
+export function getDebtLimit(state: GameState): number {
+  return state.endless ? -5000 : DEBT_LIMIT;
+}
+
 export function canPlaceBuilding(
   state: GameState,
   type: BuildingType,
@@ -660,7 +667,10 @@ export function canPlaceBuilding(
   const footprint = def.footprint ?? 1;
 
   if (def.buildable === false) return { ok: false, reason: 'Cannot build this feature' };
-  if (state.denarii < def.cost) return { ok: false, reason: `Need ${def.cost} Dn` };
+  const limit = getDebtLimit(state);
+  if (state.denarii - def.cost < limit) {
+    return { ok: false, reason: `Debt limit (${limit} Dn)` };
+  }
 
   if (type === 'senate' && state.buildings.some((b) => b.type === 'senate')) {
     return { ok: false, reason: 'Only 1 Senate per city' };
@@ -1193,7 +1203,7 @@ export function allocateWorkforce(state: GameState): void {
   state.totalWorkforce = workforce;
 
   // Authentic Caesar 3 Labor Access BFS:
-  // Any road tile within 2 tiles of a populated house seeds the labor road network (up to 30 road steps).
+  // Any road tile within 2 tiles of a populated house seeds the labor road network (up to 52 road steps for large maps).
   const laborRoadDist = new Map<number, number>();
   const bfsQueue: number[] = [];
   for (const h of populatedHouses) {
@@ -1226,7 +1236,7 @@ export function allocateWorkforce(state: GameState): void {
   while (head < bfsQueue.length) {
     const curIdx = bfsQueue[head++];
     const d = laborRoadDist.get(curIdx) ?? 0;
-    if (d >= 30) continue;
+    if (d >= 52) continue;
     const cx = curIdx % n;
     const cz = (curIdx - cx) / n;
     for (const [dx, dz] of dirs) {
@@ -1264,18 +1274,28 @@ export function allocateWorkforce(state: GameState): void {
   state.totalJobsRequired = totalRequired;
 
   let remaining = workforce;
+  let staffChanged = false;
   for (const b of prioritized) {
+    const prevWorkers = b.workers;
     if (!b.hasLaborAccess) {
       b.workers = 0;
-      continue;
+    } else {
+      const req = BUILDINGS[b.type].workersRequired;
+      const assigned = Math.min(req, remaining);
+      b.workers = assigned;
+      remaining -= assigned;
     }
-    const req = BUILDINGS[b.type].workersRequired;
-    const assigned = Math.min(req, remaining);
-    b.workers = assigned;
-    remaining -= assigned;
+    if ((prevWorkers > 0) !== (b.workers > 0) || Math.abs(prevWorkers - b.workers) >= 1) {
+      staffChanged = true;
+    }
   }
 
   state.unemploymentRate = workforce > 0 ? Math.round((remaining / workforce) * 100) : 0;
+  // Immediately refresh water/service fields whenever building staffing changes so fountains,
+  // temples, bathhouses, and clinics never sit stale until the next monthly tick!
+  if (staffChanged) {
+    recomputeCityFields(state);
+  }
 }
 
 export function getNextHouseRequirements(state: GameState, house: BuildingEntity): {
@@ -1326,12 +1346,12 @@ export function getHouseDowngradeRisks(state: GameState, house: BuildingEntity):
   const curr = HOUSING_TIERS[house.houseTier - 1];
   const cov = getHouseCoverage(state, house);
   const risks: string[] = [];
-  if (curr.needsFountainWater && cov.waterCoverage < 45) risks.push('Lost Fountain water');
+  if (curr.needsFountainWater && cov.waterCoverage < 40) risks.push('Lost Fountain water');
   else if (curr.needsWater && cov.waterCoverage <= 5) risks.push('No water');
-  if (curr.needsFood && house.foodStock <= 1) risks.push('No food');
-  if (cov.desirability < curr.minDesirability - 5) risks.push('Low appeal');
-  if (house.crimeRisk >= 75) risks.push('High crime');
-  if (house.happiness < 28) risks.push('Low happiness');
+  if (curr.needsFood && house.foodStock <= 0) risks.push('No food');
+  if (cov.desirability < curr.minDesirability - 8) risks.push('Low appeal');
+  if (house.crimeRisk >= 78) risks.push('High crime');
+  if (house.happiness < 26) risks.push('Low happiness');
   if (curr.needsReligion && !cov.religionCoverage) risks.push('Lost Temple');
   if (curr.needsBath && !cov.bathCoverage) risks.push('Lost Baths');
   return risks;
@@ -1403,7 +1423,9 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
     return best;
   }
 
-  const hash = Math.abs(Math.floor(state.simTime * 17 + w.stepsRemaining * 13 + gx * 7 + gz * 31));
+  let idSeed = 0;
+  for (let i = 0; i < w.id.length; i++) idSeed = (idSeed * 31 + w.id.charCodeAt(i)) | 0;
+  const hash = Math.abs(Math.floor(state.simTime * 19 + idSeed * 17 + w.stepsRemaining * 23 + gx * 11 + gz * 37));
   return pool[hash % pool.length];
 }
 
@@ -1478,18 +1500,20 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
       if (homeMarket) {
         homeMarket.localInventory ??= {};
         for (const fRes of FOOD_RESOURCES) {
-          if ((homeMarket.localInventory[fRes] ?? 0) < 4) {
-            const pulled = withdrawFromStorage(state, fRes, 3);
+          const cur = homeMarket.localInventory[fRes] ?? 0;
+          if (cur < 6) {
+            const pulled = withdrawFromStorage(state, fRes, Math.min(6, 12 - cur));
             if (pulled > 0) {
-              homeMarket.localInventory[fRes] = (homeMarket.localInventory[fRes] ?? 0) + pulled;
+              homeMarket.localInventory[fRes] = cur + pulled;
             }
           }
         }
         for (const gRes of ['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]) {
-          if ((homeMarket.localInventory[gRes] ?? 0) < 3) {
-            const pulled = withdrawFromStorage(state, gRes, 2);
+          const cur = homeMarket.localInventory[gRes] ?? 0;
+          if (cur < 4) {
+            const pulled = withdrawFromStorage(state, gRes, Math.min(4, 8 - cur));
             if (pulled > 0) {
-              homeMarket.localInventory[gRes] = (homeMarket.localInventory[gRes] ?? 0) + pulled;
+              homeMarket.localInventory[gRes] = cur + pulled;
             }
           }
         }
@@ -1500,24 +1524,25 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   }
 
   // Authentic Caesar 3 walker-driven service coverage: patrolling service walkers refresh tiles within 2 tiles!
+  // Longer durations keep neighborhoods stable across larger 64×64–96×96 maps.
   const homeBuilding = w.homeBuildingId ? state.buildings.find((hb) => hb.id === w.homeBuildingId) : null;
-  if (w.role === 'market_trader') refreshTileServiceTimer(state, gx, gz, 'market', 80);
-  else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', 85);
-  else if (w.role === 'bath_attendant') refreshTileServiceTimer(state, gx, gz, 'bath', 85);
+  if (w.role === 'market_trader') refreshTileServiceTimer(state, gx, gz, 'market', 180);
+  else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', 190);
+  else if (w.role === 'bath_attendant') refreshTileServiceTimer(state, gx, gz, 'bath', 190);
   else if (w.role === 'doctor') {
-    if (homeBuilding?.type === 'barber') refreshTileServiceTimer(state, gx, gz, 'barber', 85);
-    else if (homeBuilding?.type === 'hospital') refreshTileServiceTimer(state, gx, gz, 'hospital', 90);
-    else refreshTileServiceTimer(state, gx, gz, 'health', 85);
+    if (homeBuilding?.type === 'barber') refreshTileServiceTimer(state, gx, gz, 'barber', 190);
+    else if (homeBuilding?.type === 'hospital') refreshTileServiceTimer(state, gx, gz, 'hospital', 210);
+    else refreshTileServiceTimer(state, gx, gz, 'health', 190);
   } else if (w.role === 'scholar') {
-    if (homeBuilding?.type === 'school') refreshTileServiceTimer(state, gx, gz, 'school', 85);
-    else refreshTileServiceTimer(state, gx, gz, 'education', 90);
+    if (homeBuilding?.type === 'school') refreshTileServiceTimer(state, gx, gz, 'school', 190);
+    else refreshTileServiceTimer(state, gx, gz, 'education', 200);
   } else if (
     w.role === 'actor' ||
     w.role === 'gladiator' ||
     w.role === 'lion_tamer' ||
     w.role === 'festival_dancer'
   ) {
-    refreshTileServiceTimer(state, gx, gz, 'entertainment', 90);
+    refreshTileServiceTimer(state, gx, gz, 'entertainment', 200);
   }
 
   const seenBuildings = new Set<string>();
@@ -1540,7 +1565,7 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
       } else if (w.role === 'labor_seeker' && b.type === 'house' && b.houseTier >= 1 && b.residents > 0) {
         if (homeBuilding) {
           homeBuilding.hasLaborAccess = true;
-          homeBuilding.laborAccessTimer = 40;
+          homeBuilding.laborAccessTimer = 90;
           allocateWorkforce(state);
         }
         w.stepsRemaining = 0;
@@ -1604,27 +1629,27 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           return withdrawFromStorage(state, res, 1) >= 1;
         };
         for (const fRes of FOOD_RESOURCES) {
-          if (b.foodStock < 85 || !b.foodTypes.includes(fRes)) {
+          if (b.foodStock < 90 || !b.foodTypes.includes(fRes)) {
             if (takeFromMarketOrStorage(fRes)) {
-              b.foodStock = Math.min(100, b.foodStock + (fRes === 'bread' ? 34 : 24));
+              b.foodStock = Math.min(100, b.foodStock + (fRes === 'bread' || fRes === 'meat' ? 38 : 30));
               if (!b.foodTypes.includes(fRes)) {
                 b.foodTypes.push(fRes);
               }
-              if (b.foodTypes.length >= 3 && b.foodStock >= 80) break;
+              if (b.foodTypes.length >= 4 && b.foodStock >= 88) break;
             }
           }
         }
-        if (b.potteryStock < 70 && takeFromMarketOrStorage('pottery')) {
-          b.potteryStock = Math.min(100, b.potteryStock + 45);
+        if (b.potteryStock < 78 && takeFromMarketOrStorage('pottery')) {
+          b.potteryStock = Math.min(100, b.potteryStock + 60);
         }
-        if (b.houseTier >= 3 && (b.furnitureStock ?? 0) < 70 && takeFromMarketOrStorage('furniture')) {
-          b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 45);
+        if (b.houseTier >= 3 && (b.furnitureStock ?? 0) < 78 && takeFromMarketOrStorage('furniture')) {
+          b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 60);
         }
-        if (b.houseTier >= 3 && b.oilStock < 70 && takeFromMarketOrStorage('olive_oil')) {
-          b.oilStock = Math.min(100, b.oilStock + 45);
+        if (b.houseTier >= 3 && b.oilStock < 78 && takeFromMarketOrStorage('olive_oil')) {
+          b.oilStock = Math.min(100, b.oilStock + 60);
         }
-        if (b.houseTier >= 4 && b.wineStock < 70 && takeFromMarketOrStorage('wine')) {
-          b.wineStock = Math.min(100, b.wineStock + 45);
+        if (b.houseTier >= 4 && b.wineStock < 78 && takeFromMarketOrStorage('wine')) {
+          b.wineStock = Math.min(100, b.wineStock + 60);
         }
       }
     }
@@ -1645,7 +1670,7 @@ function stepWalkers(state: GameState, dt: number): void {
 
   // Spawn service, feeder, labor-seeker, market-buyer, and immigrant walkers on road tiles
   const activeCount = state.walkers.filter((w) => !w.koTimer).length;
-  if (activeCount < 85) {
+  if (activeCount < 140) {
     for (const b of state.buildings) {
       const def = BUILDINGS[b.type];
       if (b.onFire) continue;
@@ -1655,22 +1680,41 @@ function stepWalkers(state: GameState, dt: number): void {
       // Understaffed or unlinked road-connected workplaces dispatch visible Labor Seekers (authentic Caesar 3!)
       if (def.workersRequired > 0 && (b.workers < def.workersRequired * 0.4 || !b.hasLaborAccess)) {
         const adj = getAdjacentRoadsForBuilding(state, b, true, byId);
-        if (adj.length > 0 && state.walkers.filter((w) => w.role === 'labor_seeker').length < 5) {
-          spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, b.id, { stepsRemaining: 16 });
+        if (adj.length > 0 && state.walkers.filter((w) => w.role === 'labor_seeker').length < 12) {
+          spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, b.id, { stepsRemaining: 28 });
         }
-        b.walkerCooldown = 10;
+        b.walkerCooldown = 8;
         if (b.workers < Math.max(1, Math.floor(def.workersRequired * 0.2))) continue;
       }
 
       let role: WalkerRole | null = null;
       let marketDest: BuildingEntity | undefined;
       if (b.type === 'market') {
-        const localTotal = Object.values(b.localInventory ?? {}).reduce((s, v) => s + (v ?? 0), 0);
-        const stockSource = state.buildings.find(
-          (sb) => (sb.type === 'granary' || sb.type === 'warehouse') && !sb.onFire && getWarehouseTotalUnits(sb) > 0,
+        const inv = b.localInventory ?? {};
+        const neededGoods = (['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]).filter(
+          (g) => (inv[g] ?? 0) < 3 && state.stockpile[g] >= 1,
         );
+        const neededFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 4 && state.stockpile[f] >= 1);
+        const needsPickup = neededFoods.length > 0 || neededGoods.length > 0;
+        const stockSource = needsPickup
+          ? state.buildings.find((sb) => {
+              if ((sb.type !== 'granary' && sb.type !== 'warehouse') || sb.onFire) return false;
+              const sInv = sb.localInventory;
+              if (!sInv) return getWarehouseTotalUnits(sb) > 0;
+              return (
+                neededFoods.some((f) => (sInv[f] ?? 0) > 0) ||
+                neededGoods.some((g) => (sInv[g] ?? 0) > 0)
+              );
+            }) ??
+            state.buildings.find(
+              (sb) =>
+                (sb.type === 'granary' || sb.type === 'warehouse') &&
+                !sb.onFire &&
+                getWarehouseTotalUnits(sb) > 0,
+            )
+          : undefined;
         const buyerOut = state.walkers.some((w) => w.homeBuildingId === b.id && w.role === 'market_buyer' && !w.koTimer);
-        if (localTotal < 6 && stockSource && !buyerOut) {
+        if (needsPickup && stockSource && !buyerOut) {
           role = 'market_buyer';
           marketDest = stockSource;
         } else {
@@ -1750,13 +1794,13 @@ function stepWalkers(state: GameState, dt: number): void {
           destX,
           destZ,
           destBuildingId,
-          stepsRemaining: role === 'cart_pusher' || role === 'market_buyer' ? 40 : 24,
+          stepsRemaining: role === 'cart_pusher' || role === 'market_buyer' ? 64 : 38,
           hp: role === 'prefect' ? 45 : undefined,
           maxHp: role === 'prefect' ? 45 : undefined,
           attack: role === 'prefect' ? 8 : undefined,
         });
         if (role === 'cart_pusher' && cargoAmt) b.outputBuffer = Math.max(0, b.outputBuffer - cargoAmt);
-        b.walkerCooldown = role === 'market_buyer' ? 6 : 7 + (b.x % 4);
+        b.walkerCooldown = role === 'market_buyer' ? 4 : 4.5 + (b.x % 3);
       } else {
         b.walkerCooldown = 5;
       }
@@ -2208,13 +2252,22 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
     stepStorageTransfers(state);
   }
 
-  // Decay walker-driven service coverage timers each tick
+  // Decay walker-driven service coverage timers each tick and sync tile flags immediately on expiry
   for (const t of state.tiles) {
     if (!t.serviceTimers) continue;
     for (const key of Object.keys(t.serviceTimers) as (keyof NonNullable<TileData['serviceTimers']>)[]) {
       const nextVal = (t.serviceTimers[key] ?? 0) - dt;
       if (nextVal <= 0) {
         delete t.serviceTimers[key];
+        if (key === 'market') t.marketCoverage = false;
+        else if (key === 'religion') t.religionCoverage = false;
+        else if (key === 'health') t.healthCoverage = false;
+        else if (key === 'barber') t.barberCoverage = false;
+        else if (key === 'hospital') t.hospitalCoverage = false;
+        else if (key === 'bath') t.bathCoverage = false;
+        else if (key === 'school') t.schoolCoverage = false;
+        else if (key === 'education') t.educationCoverage = false;
+        else if (key === 'entertainment') t.entertainmentCoverage = false;
       } else {
         t.serviceTimers[key] = nextVal;
       }
@@ -2350,19 +2403,19 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const cov = getHouseCoverage(state, b);
       b.foodTypes ??= [];
 
-      // Gradual consumption
-      b.foodStock = Math.max(0, b.foodStock - dt * (0.45 + b.houseTier * 0.12));
+      // Balanced gradual consumption so markets smoothly sustain Tier 1–6 neighborhoods
+      b.foodStock = Math.max(0, b.foodStock - dt * (0.22 + b.houseTier * 0.05));
       if (b.foodStock <= 0) {
         b.foodTypes = [];
-      } else if (b.foodStock <= 6 && b.foodTypes.length > 1) {
-        b.foodTypes = [b.foodTypes[0]];
+      } else if (b.foodStock <= 2 && b.foodTypes.length > 1) {
+        b.foodTypes = b.foodTypes.slice(0, b.foodTypes.length - 1);
       }
-      if (b.houseTier >= 3) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.2);
+      if (b.houseTier >= 3) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.09);
       if (b.houseTier >= 4) {
-        b.oilStock = Math.max(0, b.oilStock - dt * 0.18);
-        b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.16);
+        b.oilStock = Math.max(0, b.oilStock - dt * 0.08);
+        b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.07);
       }
-      if (b.houseTier >= 5) b.wineStock = Math.max(0, b.wineStock - dt * 0.16);
+      if (b.houseTier >= 5) b.wineStock = Math.max(0, b.wineStock - dt * 0.07);
 
       // Plague recovery or spread
       if ((b.plagueSeverity ?? 0) > 0) {
@@ -2378,18 +2431,32 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         }
       }
 
-      // Market proximity trickle backup (supports multi-food variety!)
+      // Market proximity trickle backup (keeps covered blocks stably supplied with food variety & luxuries)
       const nextTierPreview = HOUSING_TIERS[b.houseTier];
       const wantsVariety = nextTierPreview && b.foodTypes.length < nextTierPreview.minFoodTypes;
-      if (cov.marketCoverage && (b.foodStock < 30 || wantsVariety)) {
-        const missingFoods = FOOD_RESOURCES.filter((f) => !b.foodTypes.includes(f));
-        const order = [...missingFoods, ...FOOD_RESOURCES];
-        for (const f of order) {
-          if (withdrawFromStorage(state, f, 1) >= 1) {
-            b.foodStock = Math.min(100, b.foodStock + (f === 'bread' || f === 'meat' ? 24 : 18));
-            if (!b.foodTypes.includes(f)) b.foodTypes.push(f);
-            break;
+      if (cov.marketCoverage) {
+        if (b.foodStock < 42 || wantsVariety) {
+          const missingFoods = FOOD_RESOURCES.filter((f) => !b.foodTypes.includes(f));
+          const order = [...missingFoods, ...FOOD_RESOURCES];
+          for (const f of order) {
+            if (withdrawFromStorage(state, f, 1) >= 1) {
+              b.foodStock = Math.min(100, b.foodStock + (f === 'bread' || f === 'meat' ? 30 : 24));
+              if (!b.foodTypes.includes(f)) b.foodTypes.push(f);
+              break;
+            }
           }
+        }
+        if (b.houseTier >= 2 && b.potteryStock < 28 && withdrawFromStorage(state, 'pottery', 1) >= 1) {
+          b.potteryStock = Math.min(100, b.potteryStock + 48);
+        }
+        if (b.houseTier >= 3 && (b.furnitureStock ?? 0) < 28 && withdrawFromStorage(state, 'furniture', 1) >= 1) {
+          b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 48);
+        }
+        if (b.houseTier >= 3 && b.oilStock < 28 && withdrawFromStorage(state, 'olive_oil', 1) >= 1) {
+          b.oilStock = Math.min(100, b.oilStock + 48);
+        }
+        if (b.houseTier >= 4 && b.wineStock < 28 && withdrawFromStorage(state, 'wine', 1) >= 1) {
+          b.wineStock = Math.min(100, b.wineStock + 48);
         }
       }
 
@@ -2398,9 +2465,11 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const diseasePenalty = state.diseaseRisk > 45 ? Math.round((state.diseaseRisk - 45) * 0.35) : 0;
       const plaguePenalty = (b.plagueSeverity ?? 0) > 0 ? Math.round((b.plagueSeverity ?? 0) * 0.32) : 0;
       const crimePenalty = b.crimeRisk > 45 ? Math.round((b.crimeRisk - 45) * 0.3) : 0;
+      const needsBasicWater = b.houseTier >= 2;
+      const needsBasicFood = b.houseTier >= 2;
       const serviceScore =
-        (cov.waterCoverage > 15 ? 14 : -10) +
-        (b.foodStock > 15 ? 16 : -15) +
+        (cov.waterCoverage > 15 ? 14 : needsBasicWater ? -6 : 0) +
+        (b.foodStock > 15 ? 16 : needsBasicFood ? -8 : 0) +
         (cov.religionCoverage ? 6 : 0) +
         (cov.healthCoverage ? 6 : 0) +
         (cov.barberCoverage ? 4 : 0) +
@@ -2414,7 +2483,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         10,
         Math.min(
           100,
-          46 +
+          52 +
             serviceScore +
             Math.min(16, cov.desirability * 0.65) +
             wageBonus -
@@ -2428,13 +2497,18 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       );
       b.happiness += (targetHappiness - b.happiness) * Math.min(1, dt * 0.6);
 
-      // Crime & Unrest progression
-      const crimePressure =
-        (state.unemploymentRate > 12 ? (state.unemploymentRate - 12) * 0.08 : 0) +
-        (state.taxRate > 10 ? (state.taxRate - 10) * 0.25 : 0) +
-        (b.happiness < 55 ? (55 - b.happiness) * 0.05 : -0.35);
+      // Crime & Unrest progression:
+      // Tiny pioneer camps (< 48 pop) do not riot from temporary setup unemployment.
+      const unempCrime =
+        state.totalPopulation >= 48 && state.unemploymentRate > 25
+          ? (state.unemploymentRate - 25) * 0.025
+          : 0;
+      const taxCrime = state.taxRate > 11 ? (state.taxRate - 11) * 0.14 : 0;
+      const moodCrime =
+        b.happiness < 45 ? (45 - b.happiness) * 0.028 : b.happiness >= 55 ? -0.65 : -0.2;
+      const crimePressure = unempCrime + taxCrime + moodCrime;
       b.crimeRisk = Math.max(0, Math.min(100, b.crimeRisk + crimePressure * dt));
-      if (b.crimeRisk >= 86) {
+      if (b.crimeRisk >= 88 && state.totalPopulation >= 36) {
         const stolen = Math.min(35, Math.max(0, Math.floor(state.denarii * 0.03)));
         if (stolen > 0) state.denarii -= stolen;
         state.ratings.peace = Math.max(10, state.ratings.peace - 2);
@@ -2493,22 +2567,30 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         }
       }
 
-      // Check devolution (downgrading) when conditions or services break down
+      // Check devolution (downgrading) with sustained 16s grace hysteresis so brief dips never flicker tiers
       if (b.houseTier > 1) {
         const downgradeReasons = getHouseDowngradeRisks(state, b);
         if (downgradeReasons.length > 0) {
-          const prevTier = b.houseTier;
-          b.houseTier -= 1;
-          b.residents = Math.min(b.residents, getHouseMaxResidents(b));
-          houseChanged = true;
-          if (prevTier >= 4) {
-            pushChronicle(
-              state,
-              'civic',
-              `A ${HOUSING_TIERS[prevTier - 1].name} downgraded (${downgradeReasons[0]}).`,
-            );
+          b.downgradeTimer = (b.downgradeTimer ?? 0) + dt;
+          if (b.downgradeTimer >= 16) {
+            const prevTier = b.houseTier;
+            b.houseTier -= 1;
+            b.downgradeTimer = 0;
+            b.residents = Math.min(b.residents, getHouseMaxResidents(b));
+            houseChanged = true;
+            if (prevTier >= 4) {
+              pushChronicle(
+                state,
+                'civic',
+                `A ${HOUSING_TIERS[prevTier - 1].name} downgraded (${downgradeReasons[0]}).`,
+              );
+            }
           }
+        } else {
+          b.downgradeTimer = Math.max(0, (b.downgradeTimer ?? 0) - dt * 2.0);
         }
+      } else {
+        b.downgradeTimer = 0;
       }
 
       // Immigration / Emigration
@@ -3090,8 +3172,8 @@ function stepMonthlyCycle(state: GameState): void {
   state.ledger.history.push(Math.round(state.denarii));
   if (state.ledger.history.length > 14) state.ledger.history.shift();
 
-  // Reset monthly rolling counters
-  state.ledger.taxIncome = baseTax;
+  // Reset monthly rolling counters accurately (avoid double-counting next month's tax_collector revenue)
+  state.ledger.taxIncome = 0;
   state.ledger.exportIncome = 0;
   state.ledger.tributeIncome = 0;
   state.ledger.importExpense = 0;
@@ -3331,31 +3413,63 @@ function stepMonthlyCycle(state: GameState): void {
     );
   }
 
-  // Endless Sandbox mode plays indefinitely without bankruptcy game-over or mission victory cutoff
-  if (state.endless) return;
-
-  // Debt tracking & defeat condition
-  if (state.denarii < -500) {
+  // Temporary debt penalties (authentic Caesar 3): interest + Imperial Favor & morale pressure
+  if (state.denarii < 0) {
+    const interest = Math.max(10, Math.round(Math.abs(state.denarii) * DEBT_INTEREST_RATE));
+    state.denarii -= interest;
+    state.ledger.upkeepExpense += interest;
     state.monthsInDebt += 1;
-    state.ratings.favor = Math.max(0, state.ratings.favor - 8);
-    if (state.monthsInDebt >= 4 || state.ratings.favor <= 5) {
-      state.screen = 'defeat';
-      state.endSummary = {
-        won: false,
-        reason:
-          state.ratings.favor <= 5
-            ? 'Caesar recalled your governorship after Imperial Favor collapsed.'
-            : 'Provincial treasury suffered prolonged bankruptcy.',
-        population: state.totalPopulation,
-        denarii: Math.round(state.denarii),
-        favor: state.ratings.favor,
-        yearsElapsed: state.year - 112,
-        campaignsConquered: state.campaigns.filter((c) => c.status === 'conquered').length,
-      };
-      return;
+
+    if (!state.endless) {
+      const severeDebt = state.denarii < -500;
+      const favorDrop = severeDebt ? 7 : 3;
+      state.ratings.favor = Math.max(0, state.ratings.favor - favorDrop);
+      if (state.denarii < -300) {
+        for (const b of state.buildings) {
+          if (b.type === 'house' && b.houseTier >= 1) {
+            b.happiness = Math.max(15, b.happiness - 4);
+          }
+        }
+      }
+      if (state.monthsInDebt === 1) {
+        pushChronicle(
+          state,
+          'imperial',
+          `Treasury in debt (${Math.round(state.denarii)} Dn)! 5% monthly interest & Favor penalties apply.`,
+        );
+      } else if (severeDebt && state.monthsInDebt === 3) {
+        pushChronicle(
+          state,
+          'imperial',
+          'Rome warns: Prolonged heavy debt will end your governorship! Restore solvency.',
+        );
+      }
     }
   } else {
     state.monthsInDebt = 0;
+  }
+
+  // Endless Sandbox mode plays indefinitely without bankruptcy game-over or mission victory cutoff
+  if (state.endless) return;
+
+  // Prolonged bankruptcy defeat condition
+  const deepBankruptcy = state.denarii < DEBT_LIMIT && state.monthsInDebt >= 2;
+  const prolongedDebt = state.denarii < -500 && state.monthsInDebt >= 6;
+  if (deepBankruptcy || prolongedDebt || state.ratings.favor <= 5) {
+    state.screen = 'defeat';
+    state.endSummary = {
+      won: false,
+      reason:
+        state.ratings.favor <= 5
+          ? 'Caesar recalled your governorship after Imperial Favor collapsed.'
+          : 'Provincial treasury suffered prolonged bankruptcy.',
+      population: state.totalPopulation,
+      denarii: Math.round(state.denarii),
+      favor: state.ratings.favor,
+      yearsElapsed: state.year - 112,
+      campaignsConquered: state.campaigns.filter((c) => c.status === 'conquered').length,
+    };
+    return;
   }
 
   // Victory check

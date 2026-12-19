@@ -289,12 +289,17 @@ test('Stone Wells enable Tier 2 Domus, Reservoir/Aqueduct powers Fountains, and 
   assert.ok(tier6Reqs.checks.some((c) => c.label === 'Academy'));
   assert.ok(tier6Reqs.checks.some((c) => c.label === 'Fountain Water' && !c.met));
 
-  // Verify house downgrades when crime spikes
+  // Verify downgrade hysteresis: brief spike does NOT immediately devolve, sustained crisis past 16s DOES devolve
   house.crimeRisk = 80;
   const risks = getHouseDowngradeRisks(state, house);
   assert.ok(risks.some((r) => r.includes('crime')));
   stepSimulation(state, 0.05);
-  assert.equal(house.houseTier, 4, 'House with severe crime/missing water should downgrade');
+  assert.equal(house.houseTier, 5, 'Brief crisis tick must respect downgrade grace period');
+  for (let i = 0; i < 340; i++) {
+    house.crimeRisk = 85;
+    stepSimulation(state, 0.05);
+  }
+  assert.equal(house.houseTier, 4, 'House with sustained severe crime/missing water should downgrade after grace period');
 });
 
 test('Senate Edicts, Governor Personal Gifts/Donations, and Temple rededication work correctly', () => {
@@ -1175,5 +1180,146 @@ test('Elevated hill plateaus with cliffs & natural stairs, strict farmland farms
   assert.equal(hugeSb.tiles.length, 96 * 96);
   assert.ok(hugeSb.animals.length >= 12);
 });
+
+test('housing stability, market buyer luxury pickups, and zero instant crime in fresh pioneer camps', () => {
+  // 1. Fresh pioneer camp: Tier 1 Small Tents with 0 jobs/water/food stay peaceful with 0 crime and 0 rioters
+  const camp = createInitialGameState('tarraco');
+  camp.screen = 'playing';
+  camp.denarii = 8000;
+  const cz = camp.entryPoint.z;
+  clearGrassPatch(camp, 20, cz - 4, 8, 4);
+  const t1 = placeBuilding(camp, 'house', 21, cz - 1).building!;
+  const t2 = placeBuilding(camp, 'house', 22, cz - 1).building!;
+  t1.houseTier = 1;
+  t1.residents = 8;
+  t2.houseTier = 1;
+  t2.residents = 8;
+  recomputeCityFields(camp);
+  allocateWorkforce(camp);
+
+  for (let i = 0; i < 600; i++) {
+    stepSimulation(camp, 0.1); // 60 simulated seconds
+  }
+  assert.equal(t1.crimeRisk, 0, 'Fresh Tier 1 tent must not instantly accumulate crime');
+  assert.equal(t2.crimeRisk, 0, 'Fresh Tier 1 tent must not instantly accumulate crime');
+  assert.equal(
+    camp.walkers.filter((w) => w.role === 'rioter').length,
+    0,
+    'Fresh pioneer camp must not spawn instant rioters',
+  );
+
+  // 2. Market Buyer must still fetch missing luxury goods (pottery) even when food total >= 6
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 12000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 18, rz - 6, 12, 6);
+  const h = placeBuilding(state, 'house', 19, rz - 1).building!;
+  h.houseTier = 3;
+  h.residents = 30;
+  h.foodStock = 80;
+  h.foodTypes = ['wheat', 'bread'];
+  h.potteryStock = 60;
+  h.happiness = 80;
+  const market = placeBuilding(state, 'market', 21, rz - 2).building!;
+  market.localInventory = { wheat: 8, bread: 6 }; // localTotal = 14 >= 6, but 0 pottery!
+  market.walkerCooldown = 0;
+  const wh = placeBuilding(state, 'warehouse', 24, rz - 3).building!;
+  wh.localInventory = { pottery: 10 };
+  state.stockpile.pottery = 10;
+  state.stockpile.wheat = 20;
+  state.stockpile.bread = 20;
+  placeBuilding(state, 'well', 20, rz - 1);
+  const temple = placeBuilding(state, 'temple', 21, rz - 4).building!;
+  temple.dedicatedGod = 'ceres';
+  recomputeCityFields(state);
+  allocateWorkforce(state);
+
+  // Force house to stay well-covered and confirm buyer spawns for pottery
+  let sawBuyer = false;
+  for (let i = 0; i < 40; i++) {
+    stepSimulation(state, 0.1);
+    if (state.walkers.some((w) => w.role === 'market_buyer' && w.homeBuildingId === market.id)) {
+      sawBuyer = true;
+      break;
+    }
+  }
+  assert.equal(sawBuyer, true, 'Market must dispatch a market_buyer for missing pottery even when food >= 6');
+
+  // 3. Food variety must NOT be wiped prematurely while foodStock is still > 2
+  h.foodStock = 5;
+  h.foodTypes = ['wheat', 'bread', 'fish'];
+  stepSimulation(state, 0.1);
+  assert.equal(h.foodTypes.length, 3, 'Food variety should stay intact while foodStock > 2');
+
+  // 4. Properly serviced Tier 3 Insula (fountain water + road-connected temple + market + food + pottery) stays stable over 60s
+  const stab = createInitialGameState('tarraco');
+  stab.screen = 'playing';
+  stab.denarii = 16000;
+  const sz = stab.entryPoint.z;
+  clearGrassPatch(stab, 18, sz - 8, 14, 8);
+  stab.tiles[tileIndex(24, sz - 7, stab.gridSize)].terrain = 'water';
+  stab.tiles[tileIndex(25, sz - 7, stab.gridSize)].terrain = 'water';
+  placeBuilding(stab, 'reservoir', 23, sz - 6);
+  placeBuilding(stab, 'fountain', 21, sz - 3);
+  placeBuilding(stab, 'garden', 18, sz - 2);
+  placeBuilding(stab, 'garden', 19, sz - 2);
+  const sh = placeBuilding(stab, 'house', 19, sz - 1).building!;
+  sh.houseTier = 3;
+  sh.residents = 24;
+  sh.foodStock = 85;
+  sh.foodTypes = ['wheat', 'bread'];
+  sh.potteryStock = 75;
+  sh.happiness = 80;
+  const sMkt = placeBuilding(stab, 'market', 20, sz - 2).building!;
+  sMkt.localInventory = { wheat: 8, bread: 8, pottery: 6 };
+  const sTpl = placeBuilding(stab, 'temple', 22, sz - 2).building!;
+  sTpl.dedicatedGod = 'ceres';
+  placeBuilding(stab, 'prefecture', 18, sz - 1);
+  // Extra populated house so reservoir/fountain/market/temple all have full labor
+  const helper = placeBuilding(stab, 'house', 24, sz - 1).building!;
+  helper.houseTier = 2;
+  helper.residents = 40;
+  recomputeCityFields(stab);
+  allocateWorkforce(stab);
+  stab.stockpile.wheat = 40;
+  stab.stockpile.bread = 40;
+  stab.stockpile.pottery = 20;
+
+  for (let i = 0; i < 600; i++) {
+    stepSimulation(stab, 0.1); // 60 simulated seconds
+  }
+  assert.ok(sh.houseTier >= 3, `Well-serviced Tier 3 Insula must not drop (got tier ${sh.houseTier}, risks: ${getHouseDowngradeRisks(stab, sh).join(', ')})`);
+});
+
+test('temporary debt allows building up to credit limit with monthly interest and Imperial Favor penalties', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 20, rz - 6, 8, 5);
+
+  // Can build a Prefecture (cost > 20) by going temporarily into debt!
+  const pref = placeBuilding(state, 'prefecture', 21, rz - 1);
+  assert.equal(pref.ok, true, 'Should be allowed to place buildings into temporary debt');
+  assert.ok(state.denarii < 0, 'Treasury should now be negative (in debt)');
+
+  // Cannot exceed campaign debt limit (-1000 Dn)
+  state.denarii = -980;
+  const tooExpensive = canPlaceBuilding(state, 'market', 23, rz - 2);
+  assert.equal(tooExpensive.ok, false, 'Building past -1000 Dn debt limit must be rejected');
+
+  // Monthly cycle applies 5% interest + Imperial Favor penalty while in debt
+  const favorBefore = state.ratings.favor;
+  state.denarii = -400;
+  state.dayProgress = 0.999;
+  stepSimulation(state, 0.1);
+  assert.ok(state.denarii < -400, 'Monthly cycle must charge debt interest');
+  assert.ok(state.ratings.favor < favorBefore, 'Monthly cycle in debt must reduce Imperial Favor');
+  assert.equal(state.monthsInDebt, 1);
+  assert.equal(state.screen, 'playing', 'Single month of debt must not immediately trigger defeat');
+});
+
+
 
 
