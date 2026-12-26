@@ -4,6 +4,7 @@ import { createInitialGameState, tileIndex } from '../game/worldGen';
 import { placeBuilding } from '../game/simulation';
 import {
   COVERED_BRIDGE_DECK_Y,
+  getBridgeSpanAxis,
   getRoadBridgeRampInfo,
   LOW_BRIDGE_DECK_Y,
   ROAD_DECK_Y,
@@ -87,4 +88,38 @@ test('Low wooden bridges and covered viaducts report their distinct deck elevati
 
   assert.equal(sampleWalkableElevation(state, 17, 16, byId), LOW_BRIDGE_DECK_Y);
   assert.equal(sampleWalkableElevation(state, 18, 16, byId), COVERED_BRIDGE_DECK_Y);
+});
+
+test('N-S bridges detect NS span axis across mixed bridge types, and 2x2 merged plaza returns null ramp info', () => {
+  const state = createInitialGameState('tarraco');
+  state.denarii = 50000;
+  // Clear a vertical strip x=26..30, z=14..22 with water at z=17..19
+  for (let z = 14; z <= 22; z++) {
+    for (let x = 26; x <= 30; x++) {
+      const t = state.tiles[tileIndex(x, z, state.gridSize)];
+      t.buildingId = null;
+      t.terrain = z >= 17 && z <= 19 ? 'water' : 'grass';
+      t.elevation = z >= 17 && z <= 19 ? -0.4 : 0;
+    }
+  }
+  state.buildings = state.buildings.filter((b) => b.x < 26 || b.x > 30 || b.z < 14 || b.z > 22);
+
+  // Merge 2x2 plaza before placing bridges (touching bridges intentionally blocks plaza merging)
+  for (const [px, pz] of [[28, 15], [29, 15], [28, 16], [29, 16]]) {
+    placeBuilding(state, 'road', px, pz);
+  }
+  for (const [px, pz] of [[28, 15], [29, 15], [28, 16], [29, 16]]) {
+    placeBuilding(state, 'plaza', px, pz);
+  }
+  const mergedPlaza = state.buildings.find((b) => b.type === 'plaza' && b.x === 28 && b.z === 15);
+  assert.equal(mergedPlaza?.size, 2);
+
+  const b1 = placeBuilding(state, 'low_bridge', 28, 17).building!;
+  const b2 = placeBuilding(state, 'bridge', 28, 18).building!;
+  const b3 = placeBuilding(state, 'covered_bridge', 28, 19).building!;
+  const byId = new Map(state.buildings.map((b) => [b.id, b]));
+  assert.equal(getBridgeSpanAxis(state, b1, byId), 'NS');
+  assert.equal(getBridgeSpanAxis(state, b2, byId), 'NS');
+  assert.equal(getBridgeSpanAxis(state, b3, byId), 'NS');
+  assert.equal(getRoadBridgeRampInfo(state, 28, 16, byId), null, 'Merged 2x2 plaza must not ramp toward a bridge');
 });

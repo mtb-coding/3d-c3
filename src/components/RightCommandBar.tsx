@@ -295,6 +295,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
   const closeMenus = () => {
     setOpenGroup(null);
     setOpenSubmenuId(null);
+    setOverlayMenuOpen(false);
   };
 
   const handlePickBuild = (type: BuildingType) => {
@@ -650,7 +651,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
               type="button"
               tabIndex={-1}
               data-testid="tool-road"
-              title="Build Road (5 Dn · Drag path)"
+              title="Build Road (4 Dn · Drag path)"
               onClick={(e) => {
                 closeMenus();
                 setOverlayMenuOpen(false);
@@ -837,7 +838,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
             >
               All Legions
             </button>
-            {garrisonCohorts.slice(0, 3).map((c) => (
+            {garrisonCohorts.map((c) => (
               <button
                 key={c.id}
                 type="button"

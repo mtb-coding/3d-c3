@@ -166,7 +166,7 @@ function carveHillPlateau(
           tInner.desirability = 3;
         }
         // Clear any remaining cliff tiles between rampInner and hilltop center
-        for (let z = rampInner - dirZ; z !== czInt; z -= dirZ) {
+        for (let z = rampInner - dirZ; (z - czInt) * dirZ > 0; z -= dirZ) {
           if (!inBounds(sx, z, gridSize)) break;
           const mid = tiles[tileIndex(sx, z, gridSize)];
           if (mid.terrain === 'cliff' || mid.terrain === 'rock') {
@@ -220,7 +220,7 @@ function carveHillPlateau(
           tInner.rampDir = climbDir;
           tInner.desirability = 3;
         }
-        for (let x = rampInner - dirX; x !== cxInt; x -= dirX) {
+        for (let x = rampInner - dirX; (x - cxInt) * dirX > 0; x -= dirX) {
           if (!inBounds(x, sz, gridSize)) break;
           const mid = tiles[tileIndex(x, sz, gridSize)];
           if (mid.terrain === 'cliff' || mid.terrain === 'rock') {

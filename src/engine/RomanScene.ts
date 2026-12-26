@@ -106,7 +106,10 @@ function detectSoftwareGl(): boolean {
  * Replaces indoor white-box studio reflections so bronze, gold, verdigris copper, marble, and water
  * reflect authentic azure sky and sunlit Tuscan ground bounce.
  */
-function buildMediterraneanEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
+function buildMediterraneanEnvMap(renderer: THREE.WebGLRenderer): {
+  texture: THREE.Texture;
+  renderTarget: THREE.WebGLRenderTarget;
+} {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   const skyGeo = new THREE.SphereGeometry(40, 24, 16);
@@ -148,7 +151,7 @@ function buildMediterraneanEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture 
   skyGeo.dispose();
   skyMat.dispose();
   pmrem.dispose();
-  return rt.texture;
+  return { texture: rt.texture, renderTarget: rt };
 }
 
 // Pre-allocated scratch helpers (zero GC inside render loop)
@@ -244,7 +247,7 @@ function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<string, 
     return mask;
   }
 
-  if (b.type === 'road' || b.type === 'plaza') set = ROAD_CONNECT_SET;
+  if (b.type === 'road' || b.type === 'plaza' || b.type === 'gatehouse') set = ROAD_CONNECT_SET;
   else if (b.type === 'wall') set = WALL_CONNECT_SET;
   else if (b.type === 'aqueduct') set = AQUEDUCT_CONNECT_SET;
   if (!set) return 0;
@@ -315,6 +318,10 @@ export class RomanSceneController {
     string,
     {
       group: THREE.Group;
+      type: BuildingType;
+      x: number;
+      z: number;
+      rotation: number;
       tier: number;
       size: number;
       governorRank: number;
@@ -344,6 +351,7 @@ export class RomanSceneController {
   private terrainBlendCanvas: HTMLCanvasElement | null = null;
   private terrainBlendTex: THREE.CanvasTexture | null = null;
   private waterDepthTex: THREE.DataTexture | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private gridHelper: THREE.GridHelper | null = null;
   private lastPropsSignature = '';
   private currentBiome: ProvinceBiome = 'mediterranean';
@@ -431,7 +439,9 @@ export class RomanSceneController {
     this.renderer.setSize(w, h, false);
 
     // Outdoor Mediterranean sky & Tuscan earth IBL reflections (no white studio-box glare!)
-    this.scene.environment = buildMediterraneanEnvMap(this.renderer);
+    const env = buildMediterraneanEnvMap(this.renderer);
+    this.envRenderTarget = env.renderTarget;
+    this.scene.environment = env.texture;
     this.scene.environmentIntensity = 0.58;
 
     this.palette = createMaterialPalette(this.renderer);
@@ -608,13 +618,12 @@ export class RomanSceneController {
   private rebuildTerrain(state: GameState): void {
     while (this.terrainGroup.children.length > 0) {
       const child = this.terrainGroup.children[0];
+      this.disposeGroupResources(child);
       this.terrainGroup.remove(child);
     }
-    if (this.terrainMesh) {
-      this.terrainMesh.geometry.dispose();
-      (this.terrainMesh.material as THREE.Material).dispose();
-      this.terrainMesh = null;
-    }
+    this.terrainMesh = null;
+    this.propsGroup = null;
+    this.seaMesh = null!;
     if (this.terrainBlendTex) {
       this.terrainBlendTex.dispose();
       this.terrainBlendTex = null;
@@ -1144,16 +1153,9 @@ export class RomanSceneController {
     }
 
     while (this.propsGroup.children.length > 0) {
-      const child = this.propsGroup.children[0] as THREE.Mesh;
+      const child = this.propsGroup.children[0];
+      this.disposeGroupResources(child);
       this.propsGroup.remove(child);
-      child.geometry?.dispose?.();
-      if (Array.isArray(child.material)) {
-        for (const m of child.material) {
-          if (!this.paletteMaterials.has(m)) m.dispose();
-        }
-      } else if (child.material && !this.paletteMaterials.has(child.material)) {
-        child.material.dispose();
-      }
     }
 
     const biome = this.currentBiome;
@@ -1917,6 +1919,7 @@ export class RomanSceneController {
   }
 
   public syncBuildings(state: GameState): void {
+    this.ensureMapSynced(state);
     this.syncTerrainProps(state);
     const govRank = getGovernorRankIndex(state);
     const seen = new Set<string>();
@@ -1980,6 +1983,10 @@ export class RomanSceneController {
 
       const needsRebuild =
         !existing ||
+        existing.type !== b.type ||
+        existing.x !== b.x ||
+        existing.z !== b.z ||
+        existing.rotation !== b.rotation ||
         existing.tier !== b.houseTier ||
         existing.size !== size ||
         existing.governorRank !== rankKey ||
@@ -2022,6 +2029,7 @@ export class RomanSceneController {
         const isAutoTiled =
           b.type === 'road' ||
           b.type === 'plaza' ||
+          b.type === 'gatehouse' ||
           b.type === 'wall' ||
           b.type === 'aqueduct' ||
           b.type === 'reservoir' ||
@@ -2030,6 +2038,10 @@ export class RomanSceneController {
         this.scene.add(group);
         this.buildingMeshes.set(b.id, {
           group,
+          type: b.type,
+          x: b.x,
+          z: b.z,
+          rotation: b.rotation,
           tier: b.houseTier,
           size,
           governorRank: rankKey,
@@ -2057,7 +2069,11 @@ export class RomanSceneController {
 
     if (state.rallyPoint) {
       const rp = gridToWorld(state.rallyPoint.x, state.rallyPoint.z, state.gridSize);
-      this.rallyBanner.position.set(rp.x, 0.04, rp.z);
+      const rTile = inBounds(state.rallyPoint.x, state.rallyPoint.z, state.gridSize)
+        ? state.tiles[tileIndex(state.rallyPoint.x, state.rallyPoint.z, state.gridSize)]
+        : null;
+      const rElev = Math.max(0, rTile?.elevation ?? 0);
+      this.rallyBanner.position.set(rp.x, rElev + 0.04, rp.z);
       this.rallyBanner.visible = state.cohorts.length > 0;
     } else {
       this.rallyBanner.visible = false;
@@ -2070,8 +2086,14 @@ export class RomanSceneController {
     for (const ship of list) {
       seen.add(ship.id);
       let mesh = this.shipMeshes.get(ship.id);
+      if (mesh && mesh.userData.kind !== ship.kind) {
+        this.disposeGroupResources(mesh);
+        this.scene.remove(mesh);
+        mesh = undefined;
+      }
       if (!mesh) {
         mesh = createShipMesh(ship.kind, this.palette);
+        mesh.userData.kind = ship.kind;
         this.scene.add(mesh);
         this.shipMeshes.set(ship.id, mesh);
       }
@@ -2083,6 +2105,7 @@ export class RomanSceneController {
     }
     for (const [id, mesh] of this.shipMeshes.entries()) {
       if (!seen.has(id)) {
+        this.disposeGroupResources(mesh);
         this.scene.remove(mesh);
         this.shipMeshes.delete(id);
       }
@@ -2096,6 +2119,10 @@ export class RomanSceneController {
     for (const w of state.walkers) {
       seen.add(w.id);
       let mesh = this.walkerMeshes.get(w.id);
+      if (mesh && mesh.userData.role !== w.role) {
+        this.scene.remove(mesh);
+        mesh = undefined;
+      }
       if (!mesh) {
         mesh = createWalkerMesh(w.role, this.palette);
         this.scene.add(mesh);
@@ -2162,6 +2189,10 @@ export class RomanSceneController {
     for (const a of list) {
       seen.add(a.id);
       let mesh = this.animalMeshes.get(a.id);
+      if (mesh && mesh.userData.kind !== a.kind) {
+        this.scene.remove(mesh);
+        mesh = undefined;
+      }
       if (!mesh) {
         mesh = createAnimalMesh(a.kind);
         this.scene.add(mesh);
@@ -2203,6 +2234,7 @@ export class RomanSceneController {
 
   private syncProjectiles(state: GameState): void {
     const seen = new Set<string>();
+    const gs = state.gridSize;
     for (const p of state.combatProjectiles) {
       seen.add(p.id);
       let bolt = this.projectileMeshes.get(p.id);
@@ -2211,17 +2243,25 @@ export class RomanSceneController {
         this.scene.add(bolt);
         this.projectileMeshes.set(p.id, bolt);
       }
-      const from = gridToWorld(p.fromX, p.fromZ, state.gridSize);
-      const to = gridToWorld(p.toX, p.toZ, state.gridSize);
+      const from = gridToWorld(p.fromX, p.fromZ, gs);
+      const to = gridToWorld(p.toX, p.toZ, gs);
+      const fgx = Math.max(0, Math.min(gs - 1, Math.round(p.fromX)));
+      const fgz = Math.max(0, Math.min(gs - 1, Math.round(p.fromZ)));
+      const tgx = Math.max(0, Math.min(gs - 1, Math.round(p.toX)));
+      const tgz = Math.max(0, Math.min(gs - 1, Math.round(p.toZ)));
+      const fromElev = Math.max(0, state.tiles[tileIndex(fgx, fgz, gs)]?.elevation ?? 0);
+      const toElev = Math.max(0, state.tiles[tileIndex(tgx, tgz, gs)]?.elevation ?? 0);
+      const fromY = fromElev + 2.45;
+      const toY = toElev + 0.55;
       const t = Math.min(1, Math.max(0, p.progress));
       const nextT = Math.min(1, t + 0.08);
       const cx = from.x + (to.x - from.x) * t;
       const cz = from.z + (to.z - from.z) * t;
-      const cy = 2.45 * (1 - t) + 0.55 * t + Math.sin(t * Math.PI) * 1.15;
+      const cy = fromY * (1 - t) + toY * t + Math.sin(t * Math.PI) * 1.15;
 
       const nx = from.x + (to.x - from.x) * nextT;
       const nz = from.z + (to.z - from.z) * nextT;
-      const ny = 2.45 * (1 - nextT) + 0.55 * nextT + Math.sin(nextT * Math.PI) * 1.15;
+      const ny = fromY * (1 - nextT) + toY * nextT + Math.sin(nextT * Math.PI) * 1.15;
 
       bolt.position.set(cx, cy, cz);
       _v3c.set(nx, ny, nz);
@@ -2254,7 +2294,7 @@ export class RomanSceneController {
       _color.setHex(0x6dd685);
       for (let i = 0; i < state.tiles.length; i++) {
         const t = state.tiles[i];
-        if (t.buildingId || t.terrain === 'water' || t.terrain === 'rock') continue;
+        if (t.buildingId || t.terrain === 'water' || t.terrain === 'rock' || t.terrain === 'cliff' || t.terrain === 'ramp') continue;
         if (!isNearRoad(state, t.x, t.z, 2)) continue;
         const pos = gridToWorld(t.x, t.z, state.gridSize);
         _dummy.position.set(pos.x, Math.max(0, t.elevation) + 0.11, pos.z);
@@ -2321,7 +2361,7 @@ export class RomanSceneController {
       } else if (mode === 'culture') {
         const score =
           (t.healthCoverage ? 1 : 0) +
-          (t.educationCoverage ? 1 : 0) +
+          (t.educationCoverage || t.schoolCoverage ? 1 : 0) +
           (t.entertainmentCoverage ? 1 : 0) +
           (t.religionCoverage ? 1 : 0) +
           (t.bathCoverage ? 1 : 0);
@@ -2397,6 +2437,9 @@ export class RomanSceneController {
       tool === 'rally' ||
       tool === 'pipette'
     ) {
+      if (this.dragPreviewMesh.visible) {
+        this.callbacks.onDragPreviewChange?.(null);
+      }
       this.dragPreviewMesh.visible = false;
       this.dragPathTiles = [];
       return;
@@ -2452,6 +2495,9 @@ export class RomanSceneController {
     if (state.screen !== 'playing' || !this.hoveredTile) {
       this.hoverRing.visible = false;
       this.coverageRing.visible = false;
+      if (this.dragPreviewMesh.visible) {
+        this.callbacks.onDragPreviewChange?.(null);
+      }
       this.dragPreviewMesh.visible = false;
       if (this.ghostGroup) this.ghostGroup.visible = false;
       return;
@@ -2519,17 +2565,40 @@ export class RomanSceneController {
           getGovernorRankIndex(state),
         );
         this.ghostGod = activeGod;
+        const sharedGhostMat = new THREE.MeshBasicMaterial({
+          color: 0xe4bc69,
+          transparent: true,
+          opacity: 0.42,
+        });
+        const replacedMats = new Set<THREE.Material>();
         this.ghostGroup.traverse((obj) => {
+          const ud = obj.userData as Record<string, unknown> | undefined;
+          if (ud) {
+            for (const key of ['cropMat', 'blossomMat', 'fruitMat']) {
+              const um = ud[key];
+              if (um instanceof THREE.Material && !this.paletteMaterials.has(um)) {
+                replacedMats.add(um);
+                delete ud[key];
+              }
+            }
+          }
           if ((obj as THREE.Mesh).isMesh) {
             const m = obj as THREE.Mesh;
-            m.material = new THREE.MeshBasicMaterial({
-              color: 0xe4bc69,
-              transparent: true,
-              opacity: 0.42,
-            });
+            if (m.material === this.palette.buildingShadow || m.material === this.palette.contactShadow) {
+              m.visible = false;
+              return;
+            }
+            const list = Array.isArray(m.material) ? m.material : [m.material];
+            for (const oldMat of list) {
+              if (oldMat instanceof THREE.Material && !this.paletteMaterials.has(oldMat)) {
+                replacedMats.add(oldMat);
+              }
+            }
+            m.material = sharedGhostMat;
             m.castShadow = false;
           }
         });
+        for (const oldMat of replacedMats) oldMat.dispose();
         this.scene.add(this.ghostGroup);
         this.ghostType = tool;
       }
@@ -2586,6 +2655,14 @@ export class RomanSceneController {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.target instanceof HTMLSelectElement ||
+      (e.target instanceof HTMLElement && e.target.isContentEditable)
+    ) {
+      return;
+    }
     this.keys.add(e.code);
   };
 
@@ -2674,11 +2751,18 @@ export class RomanSceneController {
       if (dist < 6) {
         this.callbacks.onRightClick?.();
       }
+      this.isRightDragging = false;
     }
-    if (this.isLeftPainting && this.dragStartTile) {
+    if (e.button === 0 && this.isLeftPainting && this.dragStartTile) {
       const tool = this.callbacks.getTool();
-      const tilesToBuild =
-        this.dragPathTiles.length > 0 ? this.dragPathTiles : [this.dragStartTile];
+      const endTile = this.screenToGrid(e.clientX, e.clientY) ?? this.hoveredTile ?? this.dragStartTile;
+      const isRectDrag = DRAG_RECT_TOOLS.has(tool);
+      const isLineDrag = DRAG_LINE_TOOLS.has(tool);
+      const tilesToBuild = isRectDrag
+        ? this.computeDragRect(this.dragStartTile, endTile)
+        : isLineDrag
+          ? this.computeDragPath(this.dragStartTile, endTile)
+          : [this.dragStartTile];
       if (tool === 'demolish' && this.callbacks.onDemolishTiles) {
         this.callbacks.onDemolishTiles(tilesToBuild);
       } else if (tilesToBuild.length > 1 && this.callbacks.onBatchPlaceTiles) {
@@ -2692,9 +2776,10 @@ export class RomanSceneController {
       this.dragPathTiles = [];
       this.dragPreviewMesh.visible = false;
       this.callbacks.onDragPreviewChange?.(null);
+      this.isLeftPainting = false;
+    } else if (e.button === 0) {
+      this.isLeftPainting = false;
     }
-    this.isRightDragging = false;
-    this.isLeftPainting = false;
   };
 
   private onWheel = (e: WheelEvent) => {
@@ -2728,6 +2813,7 @@ export class RomanSceneController {
       this.camera.lookAt(0, 0.8, 0);
       return;
     }
+    if (state.screen !== 'playing') return;
 
     const panSpeed = 30 * dt * (this.zoomDist / 38);
     const forwardX = -Math.sin(this.yaw);
@@ -2794,9 +2880,13 @@ export class RomanSceneController {
   private disposeGroupResources(group: THREE.Object3D): void {
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
+    const skipSharedGeos = Boolean(group.userData?.sharedGeometries);
     group.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        obj.dispose();
+      }
       const mesh = obj as THREE.Mesh;
-      if (mesh.geometry instanceof THREE.BufferGeometry) {
+      if (mesh.geometry instanceof THREE.BufferGeometry && !skipSharedGeos && !obj.userData?.sharedGeometries) {
         geos.add(mesh.geometry);
       }
       if (mesh.material) {
@@ -2807,14 +2897,56 @@ export class RomanSceneController {
           }
         }
       }
+      const ud = obj.userData as Record<string, unknown> | undefined;
+      if (ud) {
+        for (const key of ['cropMat', 'blossomMat', 'fruitMat']) {
+          const mat = ud[key];
+          if (mat instanceof THREE.Material && !this.paletteMaterials.has(mat)) {
+            mats.add(mat);
+          }
+        }
+      }
     });
-    const cropGroup = group.getObjectByName('cropGrowth');
-    const cropMat = cropGroup?.userData?.cropMat as THREE.Material | undefined;
-    if (cropMat && !this.paletteMaterials.has(cropMat)) {
-      mats.add(cropMat);
-    }
     for (const g of geos) g.dispose();
     for (const m of mats) m.dispose();
+  }
+
+  private ensureMapSynced(state: GameState): void {
+    const mapSig = `${state.scenarioId}_${state.gridSize}_${state.biome ?? 'mediterranean'}_${state.sandboxConfig?.seed ?? 0}`;
+    if (mapSig === this.currentMapSignature) return;
+    const sizeChanged = state.gridSize !== this.gridSize;
+    this.rebuildTerrain(state);
+    if (sizeChanged) {
+      this.scene.remove(this.overlayMesh);
+      this.overlayMesh.geometry.dispose();
+      (this.overlayMesh.material as THREE.Material).dispose();
+      this.overlayMesh.dispose();
+      this.overlayMesh = this.buildOverlayLayer(state.gridSize);
+    }
+    // Clear cached buildings, ships, walkers, projectiles & wildlife so they re-anchor cleanly
+    for (const entry of this.buildingMeshes.values()) {
+      this.disposeGroupResources(entry.group);
+      this.scene.remove(entry.group);
+    }
+    this.buildingMeshes.clear();
+    for (const mesh of this.shipMeshes.values()) {
+      this.disposeGroupResources(mesh);
+      this.scene.remove(mesh);
+    }
+    this.shipMeshes.clear();
+    for (const mesh of this.walkerMeshes.values()) {
+      this.scene.remove(mesh);
+    }
+    this.walkerMeshes.clear();
+    for (const mesh of this.projectileMeshes.values()) {
+      this.scene.remove(mesh);
+    }
+    this.projectileMeshes.clear();
+    for (const group of this.animalMeshes.values()) {
+      this.scene.remove(group);
+    }
+    this.animalMeshes.clear();
+    this.centerCameraOnProvince(state, true);
   }
 
   private afterDraw(cb: () => void): void {
@@ -2827,7 +2959,10 @@ export class RomanSceneController {
     gl.flush();
     let polls = 0;
     const poll = () => {
-      if (this.disposed) return;
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
       polls += 1;
       const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (status === gl.UNSIGNALED && polls < 40) {
@@ -2862,28 +2997,7 @@ export class RomanSceneController {
     const state = this.callbacks.getState();
 
     // Automatically rebuild 3D terrain & overlay layer when switching scenario, grid size, or sandbox seed
-    const mapSig = `${state.scenarioId}_${state.gridSize}_${state.biome ?? 'mediterranean'}_${state.sandboxConfig?.seed ?? 0}`;
-    if (mapSig !== this.currentMapSignature) {
-      const sizeChanged = state.gridSize !== this.gridSize;
-      this.rebuildTerrain(state);
-      if (sizeChanged) {
-        this.scene.remove(this.overlayMesh);
-        this.overlayMesh.geometry.dispose();
-        (this.overlayMesh.material as THREE.Material).dispose();
-        this.overlayMesh = this.buildOverlayLayer(state.gridSize);
-      }
-      // Clear cached buildings & wildlife so they re-anchor onto new world coordinates cleanly
-      for (const entry of this.buildingMeshes.values()) {
-        this.disposeGroupResources(entry.group);
-        this.scene.remove(entry.group);
-      }
-      this.buildingMeshes.clear();
-      for (const group of this.animalMeshes.values()) {
-        this.scene.remove(group);
-      }
-      this.animalMeshes.clear();
-      this.centerCameraOnProvince(state, true);
-    }
+    this.ensureMapSynced(state);
 
     const waveY = -0.1 + Math.sin(elapsed * 1.2) * 0.018;
     this.seaMesh.position.y = waveY;
@@ -3022,12 +3136,12 @@ export class RomanSceneController {
               const phase = elapsed * (1.2 + (li % 3) * 0.25) + li * 1.37 + b.x * 0.3;
               pig.position.x = baseX + Math.sin(phase) * 0.22;
               pig.position.z = baseZ + Math.cos(phase * 0.78) * 0.18;
-              pig.position.y = 0.24 + Math.abs(Math.sin(phase * 2.2)) * 0.04;
+              pig.position.y = 0.08 + Math.abs(Math.sin(phase * 2.2)) * 0.04;
               pig.rotation.y = baseRot + Math.sin(phase * 0.6) * 0.45;
             } else if (!employed) {
               pig.position.x = baseX;
               pig.position.z = baseZ;
-              pig.position.y = 0.24;
+              pig.position.y = 0.08;
               pig.rotation.y = baseRot;
             }
           }
@@ -3059,6 +3173,7 @@ export class RomanSceneController {
 
             const glads = venueShow.getObjectByName('venueGladiators');
             if (glads) {
+              const arenaFloorY = b.type === 'amphitheater' ? 0.37 : 0.46;
               for (let gi = 0; gi < glads.children.length; gi++) {
                 const fighter = glads.children[gi];
                 const pairIdx = (fighter.userData.pairIdx as number) ?? Math.floor(gi / 2);
@@ -3074,7 +3189,7 @@ export class RomanSceneController {
                 const fz = cz + Math.sin(orbitAngle) * rCur;
                 fighter.position.x = fx;
                 fighter.position.z = fz;
-                fighter.position.y = 0.46 + Math.abs(Math.sin(duelT * 3.2)) * 0.055;
+                fighter.position.y = arenaFloorY + Math.abs(Math.sin(duelT * 3.2)) * 0.055;
                 fighter.rotation.y = Math.atan2(cx - fx, cz - fz);
                 const weapon = fighter.getObjectByName('weapon');
                 const armR = fighter.getObjectByName('armR');
@@ -3318,36 +3433,42 @@ export class RomanSceneController {
       this.scene.remove(entry.group);
     }
     this.buildingMeshes.clear();
+    for (const mesh of this.shipMeshes.values()) {
+      this.disposeGroupResources(mesh);
+      this.scene.remove(mesh);
+    }
+    this.shipMeshes.clear();
+    for (const mesh of this.walkerMeshes.values()) {
+      this.scene.remove(mesh);
+    }
+    this.walkerMeshes.clear();
+    for (const mesh of this.animalMeshes.values()) {
+      this.scene.remove(mesh);
+    }
+    this.animalMeshes.clear();
+    for (const mesh of this.projectileMeshes.values()) {
+      this.scene.remove(mesh);
+    }
+    this.projectileMeshes.clear();
     if (this.ghostGroup) {
       this.disposeGroupResources(this.ghostGroup);
       this.scene.remove(this.ghostGroup);
       this.ghostGroup = null;
     }
-    if (this.propsGroup) {
-      this.disposeGroupResources(this.propsGroup);
+    while (this.terrainGroup.children.length > 0) {
+      const child = this.terrainGroup.children[0];
+      this.disposeGroupResources(child);
+      this.terrainGroup.remove(child);
     }
+    this.propsGroup = null;
+    this.terrainMesh = null;
+    this.mapWaterMesh = null;
+    this.seaMesh = null!;
+    this.gridHelper = null;
     this.disposeGroupResources(this.rallyBanner);
     this.hoverRing.geometry.dispose();
     (this.hoverRing.material as THREE.Material).dispose();
     this.disposeGroupResources(this.coverageRing);
-    if (this.gridHelper) {
-      this.gridHelper.geometry.dispose();
-      const gm = this.gridHelper.material;
-      if (Array.isArray(gm)) gm.forEach((m) => m.dispose());
-      else gm.dispose();
-    }
-    if (this.seaMesh) {
-      this.seaMesh.geometry.dispose();
-      (this.seaMesh.material as THREE.Material).dispose();
-    }
-    if (this.mapWaterMesh) {
-      this.mapWaterMesh.geometry.dispose();
-      (this.mapWaterMesh.material as THREE.Material).dispose();
-    }
-    if (this.terrainMesh) {
-      this.terrainMesh.geometry.dispose();
-      (this.terrainMesh.material as THREE.Material).dispose();
-    }
     if (this.terrainBlendTex) {
       this.terrainBlendTex.dispose();
     }
@@ -3364,12 +3485,15 @@ export class RomanSceneController {
     this.weatherMat.dispose();
     this.overlayMesh.geometry.dispose();
     (this.overlayMesh.material as THREE.Material).dispose();
+    this.overlayMesh.dispose();
     this.dragPreviewMesh.geometry.dispose();
     (this.dragPreviewMesh.material as THREE.Material).dispose();
-    if (this.scene.environment) {
-      this.scene.environment.dispose();
-      this.scene.environment = null;
+    this.dragPreviewMesh.dispose();
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
     }
+    this.scene.environment = null;
     this.palette.dispose();
     this.renderer.dispose();
     if (dom.parentElement === this.container) {

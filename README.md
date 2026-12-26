@@ -74,12 +74,13 @@ Then open http://localhost:3000.
 | `build` | `vite build` | Build the production bundle into `dist/` |
 | `preview` | `vite preview` | Serve the production build locally |
 | `lint` | `tsc --noEmit` | Type-check the project |
+| `test` | `tsx --test src/game/*.test.ts src/engine/*.test.ts` | Run the unit test suites |
 | `clean` | `rm -rf dist server.js` | Remove build output |
 
-There is no `test` script. The tests use Node's built-in test runner and can be run with:
+The tests use Node's built-in test runner via `tsx` and can be run with:
 
 ```bash
-npx tsx --test src/**/*.test.ts
+npm test
 ```
 
 `.env.example` lists `GEMINI_API_KEY` and `APP_URL`, but no source file reads either variable, so neither is needed to run the game.

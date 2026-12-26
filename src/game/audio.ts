@@ -3,6 +3,7 @@
 class RomanAudioEngine {
   private ctx: AudioContext | null = null;
   private ambientSource: AudioBufferSourceNode | null = null;
+  private ambientFilter: BiquadFilterNode | null = null;
   private ambientGain: GainNode | null = null;
   public muted = false;
 
@@ -11,7 +12,11 @@ class RomanAudioEngine {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+      try {
+        this.ctx = new AudioCtx();
+      } catch {
+        return null;
+      }
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -58,6 +63,7 @@ class RomanAudioEngine {
       gain.connect(ctx.destination);
       src.start();
       this.ambientSource = src;
+      this.ambientFilter = filter;
       this.ambientGain = gain;
     } catch {
       // Ignore Web Audio autoplay restriction until next user interaction
@@ -74,8 +80,20 @@ class RomanAudioEngine {
       }
       this.ambientSource = null;
     }
+    if (this.ambientFilter) {
+      try {
+        this.ambientFilter.disconnect();
+      } catch {
+        // already disconnected
+      }
+      this.ambientFilter = null;
+    }
     if (this.ambientGain) {
-      this.ambientGain.disconnect();
+      try {
+        this.ambientGain.disconnect();
+      } catch {
+        // already disconnected
+      }
       this.ambientGain = null;
     }
   }

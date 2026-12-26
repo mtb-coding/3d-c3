@@ -51,7 +51,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       const target = e.target;
       if (
         target instanceof Element &&
-        target.closest('input, textarea, select, a, [data-native-enter="true"]')
+        target.closest('button, input, textarea, select, a, [data-native-enter="true"]')
       ) {
         return;
       }

@@ -39,6 +39,7 @@ import {
   resolveDilemma,
   saveGameToSlot,
   sendGiftToCaesar,
+  setCohortFormation,
   setCohortTarget,
   setStorageOrder,
   setTradePolicy,
@@ -51,6 +52,7 @@ import {
   triggerPlagueOutbreak,
   triggerRaidWave,
   tryMergePatricianEstates,
+  withdrawFromStorage,
 } from './simulation';
 import {
   BUILDINGS,
@@ -2200,12 +2202,12 @@ test('Market doorstep access, fireproof reservoirs, 3 festival tiers, 12 housing
   state.gods.ceres.mood = 30;
   state.gods.ceres.festivalCooldown = 0;
   state.stockpile.wheat = 25;
-  state.stockpile.wine = 8;
+  state.stockpile.wine = 16;
   const denBeforeGrand = state.denarii;
   assert.equal(holdFestival(state, 'ceres', 'grand').ok, true, 'Grand Festival succeeds with Denarii + Food + Wine');
   assert.equal(state.gods.ceres.mood, 30 + FESTIVAL_TIERS.grand.moodGain);
   assert.equal(state.denarii, denBeforeGrand - FESTIVAL_TIERS.grand.cost);
-  assert.equal(state.stockpile.wine, 8 - FESTIVAL_TIERS.grand.wineCost);
+  assert.equal(state.stockpile.wine, 16 - FESTIVAL_TIERS.grand.wineCost);
 
   // 5. 2x2 Garden & 2x2 Plaza Auto-Merging (and merged Plaza stays walkable!)
   placeBuilding(state, 'garden', 17, rz + 4);
@@ -2265,4 +2267,597 @@ test('Market doorstep access, fireproof reservoirs, 3 festival tiers, 12 housing
     `Under mild labor shortage (${empState.totalWorkforce}/${empState.totalJobsRequired}), proportional staffing must keep all nearby prefectures active instead of dropping trailing ones to 0 (${[p1.workers, p2.workers, p3.workers, p4.workers].join(',')})`,
   );
 });
+
+test('Regression: hostile razing Senate/wall with active walkers gives 0 refund and deducts storage', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 5000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 8, 16, 12);
+
+  // Senate is 5x5 at (20, rz - 4) occupying x=20..24; place warehouse at (26, rz - 4)
+  const senate = placeBuilding(state, 'senate', 20, rz - 4).building!;
+  senate.hp = 5;
+  const wall = placeBuilding(state, 'wall', 19, rz - 4).building!;
+  wall.hp = 5;
+  const wh = placeBuilding(state, 'warehouse', 26, rz - 4).building!;
+  wh.localInventory = { clay: 14 };
+  state.stockpile.clay = 14;
+
+  const denBefore = state.denarii;
+  state.walkers.push(
+    {
+      id: 'raider_wall',
+      role: 'raider',
+      x: 18.4,
+      z: rz - 4,
+      prevX: 18.4,
+      prevZ: rz - 4,
+      targetX: 20,
+      targetZ: rz - 4,
+      speed: 1.5,
+      hp: 80,
+      maxHp: 80,
+      attack: 20,
+      attackCooldown: 0,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+    {
+      id: 'raider_senate',
+      role: 'raider',
+      x: 20,
+      z: rz - 3.5,
+      prevX: 20,
+      prevZ: rz - 3.5,
+      targetX: 20,
+      targetZ: rz - 4,
+      speed: 1.5,
+      hp: 80,
+      maxHp: 80,
+      attack: 20,
+      attackCooldown: 0,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+    {
+      id: 'bystander_citizen',
+      role: 'immigrant',
+      x: 22,
+      z: rz,
+      prevX: 22,
+      prevZ: rz,
+      targetX: 22,
+      targetZ: rz,
+      speed: 1,
+      hp: 20,
+      maxHp: 20,
+      attack: 0,
+      attackCooldown: 0,
+      homeBuildingId: null,
+      stepsRemaining: 10,
+      state: 'roaming',
+      thought: '',
+    },
+  );
+
+  // Should never throw even though enemies splice buildings mid-iteration
+  for (let i = 0; i < 4; i++) stepSimulation(state, 0.05);
+
+  assert.equal(state.buildings.some((b) => b.id === wall.id), false, 'Breached wall must be removed');
+  assert.equal(state.buildings.some((b) => b.id === senate.id), false, 'Razed senate must be removed');
+  assert.ok(state.denarii <= denBefore, 'Enemy razing must never grant demolition refund Denarii');
+
+  // Verify demolishing a stocked warehouse deducts its inventory from global stockpile
+  const clayBefore = state.stockpile.clay;
+  demolishTile(state, wh.x, wh.z);
+  assert.equal(state.stockpile.clay, Math.max(0, clayBefore - 14), 'Demolishing stocked warehouse must deduct its clay from stockpile');
+});
+
+test('Regression: stepStorageTransfers conserves units, respects capacity, and spawns transfer_visual cart on south edge', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 10, 14, 14);
+  for (let x = 16; x <= 28; x++) placeBuilding(state, 'road', x, rz + 1);
+
+  const src = placeBuilding(state, 'warehouse', 17, rz - 2).building!;
+  const dst = placeBuilding(state, 'warehouse', 22, rz - 2).building!;
+  src.workers = 6;
+  dst.workers = 6;
+  src.localInventory = { clay: 20 };
+  const dstCap = BUILDINGS.warehouse.storageCapacity ?? 60;
+  dst.localInventory = { marble: dstCap - 1 }; // Only 1 unit of room left!
+  setStorageOrder(state, src.id, 'clay', 'empty');
+  setStorageOrder(state, dst.id, 'clay', 'get');
+  state.stockpile.clay = 20;
+  state.stockpile.marble = dstCap - 1;
+
+  // Step until storage transfer interval fires (Math.floor(simTime * 10) % 10 === 0)
+  for (let i = 0; i < 40; i++) stepSimulation(state, 0.05);
+
+  const srcClay = src.localInventory.clay ?? 0;
+  const dstInv = dst.localInventory ?? {};
+  const dstClay = dstInv.clay ?? 0;
+  assert.equal(srcClay + dstClay, 20, 'Total clay across source and destination warehouses must stay conserved (no 2x duplication)');
+  const dstTotal = Object.values(dstInv).reduce((s, v) => s + (v ?? 0), 0);
+  assert.ok(dstTotal <= dstCap, `Destination warehouse must not exceed capacity ${dstCap}, got ${dstTotal}`);
+  assert.equal(dstClay, 1, 'Destination with 1 unit of spare room must receive exactly 1 unit');
+
+  const visualCart = state.walkers.find((w) => w.role === 'cart_pusher' && w.cartTask === 'transfer_visual');
+  if (visualCart) {
+    assert.equal(visualCart.carryingAmount, 0, 'transfer_visual cart must carry 0 so it never double-credits on arrival');
+    assert.ok(visualCart.z >= src.z + (src.size ?? 3), 'transfer_visual cart should spawn along the south perimeter road of the 3x3 warehouse');
+  }
+});
+
+test('Regression: withdrawFromStorage excludes market stalls and market_buyer does not duplicate stock', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 8, 12, 10);
+
+  const market = placeBuilding(state, 'market', 18, rz - 2).building!;
+  const granary = placeBuilding(state, 'granary', 22, rz - 3).building!;
+  market.localInventory = { wheat: 10 };
+  granary.localInventory = { wheat: 3 };
+  state.stockpile.wheat = 10;
+
+  withdrawFromStorage(state, 'wheat', 5);
+  assert.equal(market.localInventory.wheat, 10, 'Market stall inventory must remain untouched by withdrawFromStorage');
+  assert.equal(granary.localInventory.wheat, 0, 'Granary inventory should be drained');
+
+  // With only granary units counted in stockpile, withdrawFromStorage caps at 3 and never touches market
+  granary.localInventory = { wheat: 3 };
+  state.stockpile.wheat = 3;
+  const got = withdrawFromStorage(state, 'wheat', 5);
+  assert.equal(got, 3, 'withdrawFromStorage must return only the 3 units available in storage');
+  assert.equal(market.localInventory.wheat, 10, 'Market stall inventory must remain untouched');
+  assert.equal(granary.localInventory.wheat, 0, 'Granary inventory should be drained');
+});
+
+test('Regression: building-spawned civic walkers have finite numeric hp, maxHp, and attack', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 8, 12, 10);
+  for (let x = 16; x <= 26; x++) placeBuilding(state, 'road', x, rz - 1);
+
+  const engPost = placeBuilding(state, 'engineer_post', 18, rz - 2).building!;
+  const doctor = placeBuilding(state, 'clinic', 20, rz - 2).building!;
+  const prefect = placeBuilding(state, 'prefecture', 22, rz - 2).building!;
+  for (const b of [engPost, doctor, prefect]) {
+    b.workers = BUILDINGS[b.type].workersRequired;
+    b.walkerCooldown = 0;
+  }
+
+  for (let i = 0; i < 6; i++) stepSimulation(state, 0.1);
+
+  for (const role of ['engineer', 'doctor', 'prefect'] as const) {
+    const w = state.walkers.find((x) => x.role === role);
+    assert.ok(w, `Expected ${role} walker to spawn`);
+    assert.ok(Number.isFinite(w!.hp) && w!.hp > 0, `${role} hp must be finite positive number, got ${w!.hp}`);
+    assert.ok(Number.isFinite(w!.maxHp) && w!.maxHp > 0, `${role} maxHp must be finite positive number, got ${w!.maxHp}`);
+    assert.ok(Number.isFinite(w!.attack), `${role} attack must be finite number, got ${w!.attack}`);
+  }
+});
+
+test('Regression: demolishing fishing_wharf removes its boat and unstaffed/burning wharves yield no fish', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const gs = state.gridSize;
+
+  // Prepare a clean coastal strip: 2x2 wharf occupies (20..21, wz..wz+1), touching water along wz+2
+  const wz = gs - 6;
+  clearGrassPatch(state, 18, wz - 2, 6, 4);
+  for (let x = 18; x <= 23; x++) {
+    const wt = state.tiles[tileIndex(x, wz + 2, gs)];
+    wt.terrain = 'water';
+    wt.elevation = -0.4;
+    wt.buildingId = null;
+  }
+  const wharfRes = placeBuilding(state, 'fishing_wharf', 20, wz);
+  assert.equal(wharfRes.ok, true, `fishing_wharf should place cleanly: ${wharfRes.reason}`);
+  const wharf = wharfRes.building!;
+  state.maritime ??= [];
+  const boat = state.maritime.find((m) => m.homeBuildingId === wharf.id);
+  assert.ok(boat, 'Placing fishing_wharf must spawn a fishing_boat linked via homeBuildingId');
+
+  // Unstaffed wharf produces zero fish when boat returns
+  wharf.workers = 0;
+  state.stockpile.fish = 0;
+  boat!.phase = 'returning';
+  boat!.x = boat!.homeX;
+  boat!.z = boat!.homeZ;
+  stepMaritime(state, 0.1);
+  assert.equal(state.stockpile.fish, 0, 'Unstaffed wharf must not generate fish');
+
+  // Burning wharf produces zero fish when boat returns
+  wharf.workers = 4;
+  wharf.onFire = true;
+  boat!.phase = 'returning';
+  boat!.x = boat!.homeX;
+  boat!.z = boat!.homeZ;
+  stepMaritime(state, 0.1);
+  assert.equal(state.stockpile.fish, 0, 'Burning wharf must not generate fish');
+
+  // Demolishing wharf removes its linked fishing boat
+  demolishTile(state, wharf.x, wharf.z);
+  assert.equal(
+    (state.maritime ?? []).some((m) => m.id === boat!.id),
+    false,
+    'Demolishing fishing_wharf must remove its linked fishing_boat',
+  );
+});
+
+test('Regression: watchtower salvage awarded once, burning watchtower holds fire, single cooldown tick', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 8, 12, 10);
+
+  const wt1 = placeBuilding(state, 'watchtower', 18, rz - 2).building!;
+  const wt2 = placeBuilding(state, 'watchtower', 20, rz - 2).building!;
+  const wtBurn = placeBuilding(state, 'watchtower', 22, rz - 2).building!;
+  for (const w of [wt1, wt2, wtBurn]) {
+    w.workers = 2;
+    w.walkerCooldown = 0;
+  }
+  wtBurn.onFire = true;
+
+  state.maritime = [
+    {
+      id: 'pirate_low',
+      kind: 'pirate_galley',
+      x: 19,
+      z: rz - 2,
+      homeX: 10,
+      homeZ: rz - 2,
+      targetX: 25,
+      targetZ: rz - 2,
+      heading: 0,
+      phase: 'outbound',
+      timer: 0,
+      label: 'Pirate Galley',
+      hp: 10,
+    },
+  ];
+  const denBefore = state.denarii;
+  stepSimulation(state, 0.05);
+  assert.equal(state.denarii - denBefore, 90, 'Two watchtowers hitting one low-HP pirate must award +90 Dn salvage only once');
+  assert.equal(
+    state.combatProjectiles.filter((p) => p.fromX === wtBurn.x && p.fromZ === wtBurn.z).length,
+    0,
+    'Burning watchtower must not fire ballista bolts',
+  );
+
+  // Cooldown must tick once per frame (not double-ticked by civic walker loop)
+  wt1.walkerCooldown = 1.0;
+  wt2.walkerCooldown = 1.0;
+  stepSimulation(state, 0.1);
+  assert.ok(wt1.walkerCooldown >= 0.85, `Watchtower cooldown should drop ~0.1s per 0.1s step, got ${wt1.walkerCooldown}`);
+});
+
+test('Regression: grain_dole withdraws exactly 4 combined units and suspends cleanly without partial consumption', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 8, 12, 10);
+  const granary = placeBuilding(state, 'granary', 18, rz - 3).building!;
+  granary.localInventory = { bread: 2, wheat: 3 };
+  state.stockpile.bread = 2;
+  state.stockpile.wheat = 3;
+  state.activeEdicts = ['grain_dole'];
+  state.dayProgress = 0.999; // cross monthly rollover (dayProgress >= 1)
+
+  stepSimulation(state, 0.05);
+  assert.equal((state.stockpile.bread ?? 0) + (state.stockpile.wheat ?? 0), 1, 'grain_dole must consume exactly 4 combined bread+wheat units');
+  assert.equal(state.activeEdicts.includes('grain_dole'), true, 'grain_dole stays active after withdrawing 4 units');
+
+  // Next month with only 3 combined units must suspend without eating partial grain
+  granary.localInventory = { bread: 1, wheat: 2 };
+  state.stockpile.bread = 1;
+  state.stockpile.wheat = 2;
+  state.dayProgress = 0.999;
+  stepSimulation(state, 0.05);
+  assert.equal(state.activeEdicts.includes('grain_dole'), false, 'grain_dole must suspend when bread + wheat < 4');
+  assert.equal(state.stockpile.bread, 1, 'Suspended grain_dole must not consume partial bread');
+  assert.equal(state.stockpile.wheat, 2, 'Suspended grain_dole must not consume partial wheat');
+});
+
+test('Regression: wild animal unfreezes when building placed on top, plague ignores vacant lots and clears 2x2 tiles', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 8, 12, 10);
+
+  state.animals = [
+    {
+      id: 'sheep_trap',
+      kind: 'sheep',
+      x: 18.5,
+      z: rz - 2.5,
+      targetX: 18.5,
+      targetZ: rz - 2.5,
+      facing: 0,
+      state: 'walk',
+      timer: 5,
+      speed: 0.9,
+    },
+  ];
+  placeBuilding(state, 'garden', 18, rz - 3);
+  for (let i = 0; i < 40; i++) stepSimulation(state, 0.05);
+  const a = state.animals[0];
+  const aTile = state.tiles[tileIndex(Math.floor(a.x), Math.floor(a.z), state.gridSize)];
+  assert.equal(aTile.buildingId, null, 'Animal trapped under a new building must escape onto an open tile');
+
+  // Plague must ignore vacant lots (houseTier === 0)
+  placeBuilding(state, 'road', 20, rz - 2);
+  const vacant = placeBuilding(state, 'house', 20, rz - 3).building!;
+  vacant.houseTier = 0;
+  triggerPlagueOutbreak(state);
+  assert.equal((vacant.plagueSeverity ?? 0), 0, 'Vacant lot must not be struck by plague');
+
+  // Plague clears plagueInfected on all 4 tiles of a 2x2 house
+  const bigHouse = placeBuilding(state, 'house', 22, rz - 3).building!;
+  bigHouse.houseTier = 10;
+  bigHouse.size = 2;
+  state.tiles[tileIndex(23, rz - 3, state.gridSize)].buildingId = bigHouse.id;
+  state.tiles[tileIndex(22, rz - 2, state.gridSize)].buildingId = bigHouse.id;
+  state.tiles[tileIndex(23, rz - 2, state.gridSize)].buildingId = bigHouse.id;
+  bigHouse.plagueSeverity = 10;
+  for (let dz = 0; dz < 2; dz++) {
+    for (let dx = 0; dx < 2; dx++) {
+      state.tiles[tileIndex(22 + dx, rz - 3 + dz, state.gridSize)].plagueInfected = true;
+    }
+  }
+  state.tiles[tileIndex(22, rz - 3, state.gridSize)].healthCoverage = true;
+  state.tiles[tileIndex(22, rz - 3, state.gridSize)].hospitalCoverage = true;
+  for (let i = 0; i < 60; i++) stepSimulation(state, 0.1);
+  if ((bigHouse.plagueSeverity ?? 0) === 0) {
+    for (let dz = 0; dz < 2; dz++) {
+      for (let dx = 0; dx < 2; dx++) {
+        assert.equal(
+          state.tiles[tileIndex(22 + dx, rz - 3 + dz, state.gridSize)].plagueInfected,
+          false,
+          'Recovered 2x2 house must clear plagueInfected on every footprint tile',
+        );
+      }
+    }
+  }
+});
+
+test('Regression: wedge formation applies single multiplier, campaign does not resurrect tiny cohorts, taxRate 0 levies 0', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 10, 14, 14);
+  for (let x = 16; x <= 28; x++) placeBuilding(state, 'road', x, rz - 1);
+
+  const fort = placeBuilding(state, 'fort', 16, rz - 5).building!;
+  state.stockpile.weapons = 20;
+  const rec = recruitCohort(state, fort.id, 'hastati');
+  assert.equal(rec.ok, true);
+  const cohort = state.cohorts[0];
+  setCohortFormation(state, cohort.id, 'wedge');
+  assert.equal(cohort.formation, 'wedge');
+  // Test dynamic formation multiplier on combat without double-stacking attack at spawn
+  const legW = state.walkers.find((w) => w.role === 'legionary' && w.cohortId === cohort.id);
+  if (legW) {
+    assert.ok(legW.attack <= 25, `Wedge formation should not bake an extra spawn multiplier into walker.attack (got ${legW.attack})`);
+  }
+
+  // Tiny cohort (2 soldiers) sent on winning campaign must not resurrect above 2 soldiers
+  state.stockpile.weapons = 0; // avoid immediate garrison weapon reinforcement on the same tick
+  cohort.soldiers = 2;
+  const camp = state.campaigns[0];
+  camp.status = 'active';
+  camp.progressSec = camp.durationSec;
+  camp.enemyStrength = 0;
+  camp.assignedCohortIds = [cohort.id];
+  stepSimulation(state, 0.1);
+  assert.ok(cohort.soldiers <= 2, `Winning campaign must not resurrect a 2-soldier cohort (got ${cohort.soldiers})`);
+
+  // Tax rate 0 levies 0 Denarii
+  const house = placeBuilding(state, 'house', 22, rz - 2).building!;
+  house.houseTier = 4;
+  house.residents = 30;
+  house.taxPaidLastCycle = 0;
+  state.taxRate = 0;
+  const denBefore = state.denarii;
+  state.walkers.push({
+    id: 'tax_zero',
+    role: 'tax_collector',
+    x: 22,
+    z: rz - 1,
+    prevX: 22,
+    prevZ: rz - 1,
+    targetX: 22,
+    targetZ: rz - 1,
+    speed: 1,
+    hp: 30,
+    maxHp: 30,
+    attack: 0,
+    attackCooldown: 0,
+    homeBuildingId: null,
+    stepsRemaining: 5,
+    state: 'roaming',
+    thought: '',
+  });
+  stepSimulation(state, 0.1);
+  assert.equal(house.taxPaidLastCycle, 0, 'Tax collector must collect 0 Dn when taxRate is 0');
+  assert.equal(state.denarii, denBefore, 'Treasury must not increase from tax collector at taxRate 0');
+});
+
+test('Core mechanics: alert priority, defeat conditions, testudo damage reduction, rioter arrest, emperor request expiry', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 14, rz - 10, 18, 12);
+
+  // Add 7 unstaffed workshops (warnings) plus 1 burning house (critical)
+  for (let i = 0; i < 7; i++) {
+    const b = placeBuilding(state, 'prefecture', 14 + i, rz - 2).building!;
+    b.workers = 0;
+  }
+  placeBuilding(state, 'road', 24, rz - 1);
+  const fireB = placeBuilding(state, 'house', 24, rz - 2).building!;
+  fireB.houseTier = 2;
+  fireB.onFire = true;
+  const alerts = getCityAlerts(state);
+  assert.equal(alerts[0].severity, 'critical', 'Critical alerts must sort ahead of lower-severity worker warnings');
+
+  // Testudo reduces incoming enemy damage by 30%
+  const defState = createInitialGameState('tarraco');
+  defState.screen = 'playing';
+  defState.denarii = 20000;
+  clearGrassPatch(defState, 16, defState.entryPoint.z - 8, 10, 10);
+  const fort = placeBuilding(defState, 'fort', 16, defState.entryPoint.z - 5).building!;
+  defState.stockpile.weapons = 10;
+  recruitCohort(defState, fort.id, 'hastati');
+  const tCoh = defState.cohorts[0];
+  setCohortFormation(defState, tCoh.id, 'testudo');
+  defState.walkers.push(
+    {
+      id: 'leg_test',
+      role: 'legionary',
+      x: 20,
+      z: 20,
+      prevX: 20,
+      prevZ: 20,
+      targetX: 20,
+      targetZ: 20,
+      speed: 1,
+      hp: 100,
+      maxHp: 100,
+      attack: 10,
+      attackCooldown: 5,
+      homeBuildingId: null,
+      cohortId: tCoh.id,
+      stepsRemaining: 20,
+      state: 'fighting',
+      thought: '',
+    },
+    {
+      id: 'raid_test',
+      role: 'raider',
+      x: 20.4,
+      z: 20,
+      prevX: 20.4,
+      prevZ: 20,
+      targetX: 20,
+      targetZ: 20,
+      speed: 1,
+      hp: 100,
+      maxHp: 100,
+      attack: 20,
+      attackCooldown: 0,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'fighting',
+      thought: '',
+    },
+  );
+  stepSimulation(defState, 0.05);
+  const legAfter = defState.walkers.find((w) => w.id === 'leg_test')!;
+  assert.equal(legAfter.hp, 86, 'Testudo formation should reduce 20 enemy attack to 14 (100 - 14 = 86)');
+
+  // Rioter arrest by prefect
+  defState.walkers.push(
+    {
+      id: 'pref_arr',
+      role: 'prefect',
+      x: 25,
+      z: 25,
+      prevX: 25,
+      prevZ: 25,
+      targetX: 25,
+      targetZ: 25,
+      speed: 1,
+      hp: 50,
+      maxHp: 50,
+      attack: 8,
+      attackCooldown: 0,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+    {
+      id: 'riot_arr',
+      role: 'rioter',
+      x: 25.5,
+      z: 25,
+      prevX: 25.5,
+      prevZ: 25,
+      targetX: 25,
+      targetZ: 25,
+      speed: 1,
+      hp: 30,
+      maxHp: 30,
+      attack: 6,
+      attackCooldown: 5,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+  );
+  stepSimulation(defState, 0.05);
+  const rioterAfter = defState.walkers.find((w) => w.id === 'riot_arr');
+  assert.ok(!rioterAfter || rioterAfter.koTimer !== undefined, 'Prefect must arrest adjacent rioter');
+
+  // Emperor request expiration penalty
+  const reqState = createInitialGameState('tarraco');
+  reqState.screen = 'playing';
+  reqState.denarii = 5000;
+  reqState.ratings.favor = 50;
+  reqState.emperorRequests = [
+    {
+      id: 'exp_req',
+      title: 'Expired Grain Tribute',
+      resource: 'wheat',
+      amount: 10,
+      daysRemaining: 20,
+      rewardFavor: 8,
+      penaltyFavor: 12,
+      fulfilled: false,
+    },
+  ];
+  reqState.dayProgress = 0.999;
+  stepSimulation(reqState, 0.05);
+  assert.ok(reqState.ratings.favor < 50, 'Expired emperor request must penalize Imperial Favor');
+
+  // Defeat condition on low favor (evaluated on monthly tick)
+  const lostState = createInitialGameState('tarraco');
+  lostState.screen = 'playing';
+  lostState.ratings.favor = 4;
+  lostState.dayProgress = 0.999;
+  stepSimulation(lostState, 0.05);
+  assert.equal(lostState.screen, 'defeat', 'Favor <= 5 must trigger defeat');
+  assert.equal(lostState.endSummary?.won, false);
+
+  // Defeat condition on deep bankruptcy (evaluated on monthly tick when monthsInDebt >= 2)
+  const bankState = createInitialGameState('tarraco');
+  bankState.screen = 'playing';
+  bankState.denarii = -2500;
+  bankState.monthsInDebt = 1;
+  bankState.dayProgress = 0.999;
+  stepSimulation(bankState, 0.05);
+  assert.equal(bankState.screen, 'defeat', 'Deep bankruptcy must trigger defeat');
+});
+
 

@@ -286,7 +286,7 @@ export interface WalkerEntity {
   maxSteps?: number;
   carryingResource?: ResourceId;
   carryingAmount?: number;
-  cartTask?: 'deliver_output' | 'fetch_input';
+  cartTask?: 'deliver_output' | 'fetch_input' | 'transfer_visual';
   destX?: number;
   destZ?: number;
   destBuildingId?: string;
@@ -309,6 +309,7 @@ export interface MaritimeEntity {
   targetZ: number;
   homeX: number;
   homeZ: number;
+  homeBuildingId?: string;
   heading: number;
   phase: 'outbound' | 'docked' | 'returning';
   timer: number;

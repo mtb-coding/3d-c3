@@ -275,8 +275,13 @@ function addAqueductArchOverRoad(
   connMask: number,
   aqueductConnMask?: number,
 ): void {
-  const mask = aqueductConnMask !== undefined && aqueductConnMask > 0 ? aqueductConnMask : connMask;
-  const bridgeNS = (mask & 5) !== 0 && (mask & 10) === 0;
+  let bridgeNS: boolean;
+  if (aqueductConnMask !== undefined && aqueductConnMask > 0) {
+    bridgeNS = (aqueductConnMask & 5) !== 0 && (aqueductConnMask & 10) === 0;
+  } else {
+    const roadNS = (connMask & 5) !== 0 && (connMask & 10) === 0;
+    bridgeNS = !roadNS;
+  }
   const rotY = bridgeNS ? Math.PI / 2 : 0;
   const grp = new THREE.Group();
   grp.rotation.y = rotY;
@@ -1076,7 +1081,7 @@ export function buildCivicBuildingMesh(
         const centerDist = 3.19;
         if (axis === 'NS') {
           sg.position.set(laneOffset, 0, sign * centerDist);
-          sg.rotation.y = Math.PI / 2;
+          sg.rotation.y = -Math.PI / 2;
         } else {
           sg.position.set(sign * centerDist, 0, laneOffset);
         }
@@ -2108,6 +2113,7 @@ export function buildCivicBuildingMesh(
       for (let i = 1; i < 6; i++) {
         const a = (i / 6) * Math.PI;
         const stair = box(0.18, 0.08, 1.96, mat.marble, Math.cos(a) * 2.18, 1.06, centerZ - Math.sin(a) * 2.18);
+        stair.rotation.order = 'YXZ';
         stair.rotation.y = a - Math.PI / 2;
         stair.rotation.x = 0.54;
         g.add(stair);
@@ -2239,6 +2245,7 @@ export function buildCivicBuildingMesh(
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
         const sail = box(1.18, 0.06, 0.72, i % 2 === 0 ? mat.crimson : mat.clothCream, Math.cos(a) * 2.52, 2.34, Math.sin(a) * 2.12);
+        sail.rotation.order = 'YXZ';
         sail.rotation.y = -a + Math.PI / 2;
         sail.rotation.x = 0.22;
         g.add(sail);

@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { BUILDINGS } from '../game/catalog';
 import type { BuildingType } from '../game/types';
-import { AUTHORED_BASE_SIZE, createBuildingMesh } from './buildingMeshes';
+import {
+  AUTHORED_BASE_SIZE,
+  createAlertBeacon,
+  createBuildingMesh,
+  createFireIndicator,
+  createShipMesh,
+} from './buildingMeshes';
 import type { MaterialPalette } from './materials';
 
 function createHeadlessPalette(): MaterialPalette {
@@ -193,5 +199,80 @@ describe('Procedural Roman 3D building meshes', () => {
       bridgeRamp: { dir: 'N', targetDeckY: 0.505, baseGroundY: 0, bridgeType: 'low_bridge' },
     });
     assert.ok(countMeshes(plazaRamp) >= 6, 'Plaza bridge approach ramp should build sloped deck, walls, and curbs');
+  });
+
+  it('builds ships, fire indicators, alert beacons, aligned reservoir N/S sluices, perpendicular aqueduct arches, and YXZ Euler order', () => {
+    for (const kind of ['galley', 'fishing_boat', 'pirate_galley'] as const) {
+      const ship = createShipMesh(kind, mat);
+      assert.ok(countMeshes(ship) >= 4, `${kind} should build multi-part ship geometry`);
+    }
+
+    const fire = createFireIndicator(mat, 2);
+    assert.ok(countMeshes(fire) >= 2, 'createFireIndicator should build flame meshes');
+
+    for (const alertKind of ['crime', 'workers', 'plague', 'blocked'] as const) {
+      const beacon = createAlertBeacon(alertKind, mat, 1);
+      assert.ok(countMeshes(beacon) >= 1, `createAlertBeacon(${alertKind}) should build beacon meshes`);
+    }
+
+    // Reservoir N/S sluice outer piers sit outside inner collar (|worldZ| > 3.19)
+    const resN = createBuildingMesh('reservoir', mat, 1, undefined, 1 << 1, 0, 3, 0, { watered: true });
+    resN.updateMatrixWorld(true);
+    let minWorldZ = Infinity;
+    resN.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const wp = new THREE.Vector3();
+        obj.getWorldPosition(wp);
+        if (wp.z < minWorldZ) minWorldZ = wp.z;
+      }
+    });
+    assert.ok(minWorldZ < -3.3, `North reservoir sluice outer pier should extend past z=-3.3, got ${minWorldZ}`);
+
+    const resS = createBuildingMesh('reservoir', mat, 1, undefined, 1 << 7, 0, 3, 0, { watered: true });
+    resS.updateMatrixWorld(true);
+    let maxWorldZ = -Infinity;
+    resS.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const wp = new THREE.Vector3();
+        obj.getWorldPosition(wp);
+        if (wp.z > maxWorldZ) maxWorldZ = wp.z;
+      }
+    });
+    assert.ok(maxWorldZ > 3.3, `South reservoir sluice outer pier should extend past z=3.3, got ${maxWorldZ}`);
+
+    // Standalone aqueduct-over-road perpendicular fallback when aqueductConnMask === 0
+    const aqOverNSRoad = createBuildingMesh('road', mat, 1, undefined, 5, 0, 1, 0, {
+      hasAqueduct: true,
+      aqueductConnMask: 0,
+      watered: true,
+    });
+    const aqOverEWRoad = createBuildingMesh('road', mat, 1, undefined, 10, 0, 1, 0, {
+      hasAqueduct: true,
+      aqueductConnMask: 0,
+      watered: true,
+    });
+    const findArchGroupRot = (root: THREE.Group) =>
+      root.children.find((c) => c instanceof THREE.Group && Math.abs(c.rotation.y) >= 0 && countMeshes(c) >= 6)?.rotation.y;
+    assert.equal(findArchGroupRot(aqOverNSRoad), 0, 'Aqueduct over N-S road with no aqueduct neighbors should span E-W (rotY=0)');
+    assert.equal(
+      findArchGroupRot(aqOverEWRoad),
+      Math.PI / 2,
+      'Aqueduct over E-W road with no aqueduct neighbors should span N-S (rotY=PI/2)',
+    );
+
+    // Theater stairways and amphitheater velarium sails use 'YXZ' Euler order
+    const theater = createBuildingMesh('theater', mat, 1, undefined, 0, 0, BUILDINGS.theater.footprint ?? 3);
+    let theaterYxz = 0;
+    theater.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.rotation.order === 'YXZ') theaterYxz++;
+    });
+    assert.ok(theaterYxz >= 1, 'Theater stairways must use YXZ Euler rotation order');
+
+    const amph = createBuildingMesh('amphitheater', mat, 1, undefined, 0, 0, BUILDINGS.amphitheater.footprint ?? 4);
+    let amphYxz = 0;
+    amph.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.rotation.order === 'YXZ') amphYxz++;
+    });
+    assert.ok(amphYxz >= 1, 'Amphitheater velarium sails must use YXZ Euler rotation order');
   });
 });

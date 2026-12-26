@@ -28,7 +28,16 @@ import {
   RESOURCES,
   SCENARIOS,
 } from '../game/catalog';
-import { getCityAlerts, getGovernorRank, getTotalStoredFood, getWarehouseTotalUnits } from '../game/simulation';
+import {
+  getCityAlerts,
+  getDebtLimit,
+  getGovernorRank,
+  getHouseCoverage,
+  getScenarioDisplayName,
+  getTotalStoredFood,
+  getWarehouseTotalUnits,
+  isHostileRole,
+} from '../game/simulation';
 import type {
   AdvisorTab,
   BuildingCategory,
@@ -148,11 +157,12 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
     .join(' ');
 
   // Infrastructure, Education & Entertainment stats
-  const wateredHouses = houses.filter((h) => state.tiles[h.z * state.gridSize + h.x].waterCoverage > 15).length;
-  const healthyHouses = houses.filter((h) => state.tiles[h.z * state.gridSize + h.x].healthCoverage).length;
-  const bathHouses = houses.filter((h) => state.tiles[h.z * state.gridSize + h.x].bathCoverage).length;
-  const educatedHouses = houses.filter((h) => state.tiles[h.z * state.gridSize + h.x].educationCoverage).length;
-  const entertainedHouses = houses.filter((h) => state.tiles[h.z * state.gridSize + h.x].entertainmentCoverage).length;
+  const houseCovs = houses.map((h) => getHouseCoverage(state, h));
+  const wateredHouses = houseCovs.filter((c) => c.waterCoverage > 15).length;
+  const healthyHouses = houseCovs.filter((c) => c.healthCoverage).length;
+  const bathHouses = houseCovs.filter((c) => c.bathCoverage).length;
+  const educatedHouses = houseCovs.filter((c) => c.schoolCoverage || c.educationCoverage).length;
+  const entertainedHouses = houseCovs.filter((c) => c.entertainmentCoverage).length;
   const aqueductNodes = state.tiles.filter((t) => t.aqueductPowered).length;
 
   const reservoirs = state.buildings.filter((b) => b.type === 'reservoir');
@@ -174,7 +184,6 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
   const amphitheaters = state.buildings.filter((b) => b.type === 'amphitheater');
   const colosseums = state.buildings.filter((b) => b.type === 'colosseum');
   const hippodromes = state.buildings.filter((b) => b.type === 'hippodrome');
-
   const actorColonies = state.buildings.filter((b) => b.type === 'actor_colony');
   const gladiatorSchools = state.buildings.filter((b) => b.type === 'gladiator_school');
   const lionHouses = state.buildings.filter((b) => b.type === 'lion_house');
@@ -193,7 +202,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
   const citizenVoices = Array.from(
     new Map(
       state.walkers
-        .filter((w) => !w.koTimer && w.role !== 'raider' && w.thought)
+        .filter((w) => !w.koTimer && !isHostileRole(w.role) && w.thought)
         .map((w) => [w.role, w]),
     ).values(),
   ).slice(0, 4);
@@ -289,7 +298,9 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                 {currentTabMeta.title}
               </h2>
               <div className="text-[11px] font-medium text-[#4a3a26] truncate">
-                {scenario.name} · {scenario.region}
+                {state.endless || state.scenarioId === 'sandbox'
+                  ? `${getScenarioDisplayName(state.scenarioId, state.biome)} · Endless Sandbox`
+                  : `${scenario.name} · ${scenario.region}`}
               </div>
             </div>
           </div>
@@ -360,7 +371,9 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
               {/* Imperial Mandate Ratings */}
               <div className="c3-stone-ledger rounded-[2px] p-3.5">
                 <div className="font-display text-xs font-bold uppercase tracking-wider text-[#e4bc69] mb-2.5">
-                  Imperial Mandate Ratings
+                  {state.endless || state.scenarioId === 'sandbox'
+                    ? 'Province Ratings (Endless Sandbox)'
+                    : 'Imperial Mandate Ratings'}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                   {(
@@ -372,20 +385,23 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                       ['Favor', state.ratings.favor, scenario.targets.favor],
                     ] as [string, number, number][]
                   ).map(([label, val, target]) => {
+                    const isSandbox = state.endless || state.scenarioId === 'sandbox';
                     const pct = Math.min(100, Math.round((val / Math.max(1, target)) * 100));
                     return (
                       <div key={label} className="bg-[#18130d] border border-[#6b5940] rounded-[2px] p-2.5">
                         <div className="text-[11px] text-[#c2b298]">{label}</div>
                         <div className="font-mono-num text-lg font-semibold text-[#f5ebd6] mt-0.5">
                           {val}
-                          <span className="text-xs text-[#9e8f77]">/{target}</span>
+                          {!isSandbox && <span className="text-xs text-[#9e8f77]">/{target}</span>}
                         </div>
-                        <div className="h-1.5 bg-[#33291e] rounded-[1px] overflow-hidden mt-1.5">
-                          <div
-                            className={`h-full ${pct >= 100 ? 'bg-[#5ea862]' : 'bg-[#c89d4a]'}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
+                        {!isSandbox && (
+                          <div className="h-1.5 bg-[#33291e] rounded-[1px] overflow-hidden mt-1.5">
+                            <div
+                              className={`h-full ${pct >= 100 ? 'bg-[#5ea862]' : 'bg-[#c89d4a]'}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -548,7 +564,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                             : 'c3-stone-btn opacity-45 cursor-not-allowed'
                         }`}
                       >
-                        Donate Personal Funds (+100 Dn)
+                        Donate Personal Funds (+{Math.min(100, Math.floor(state.personalDenarii))} Dn)
                       </button>
                       {!state.bailoutUsed && state.denarii < 500 && (
                         <button
@@ -871,15 +887,20 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                const liveSelected = selectedCohortIds.filter((id) =>
+                                  state.cohorts.some((c) => c.id === id && c.status === 'garrison' && c.soldiers > 0),
+                                );
                                 const ids =
-                                  selectedCohortIds.length > 0
-                                    ? selectedCohortIds
+                                  liveSelected.length > 0
+                                    ? liveSelected
                                     : state.cohorts
                                         .filter((c) => c.status === 'garrison' && c.soldiers > 0)
                                         .slice(0, 1)
                                         .map((c) => c.id);
-                                onDispatchCampaign(camp.id, ids, posture);
-                                setSelectedCohortIds([]);
+                                if (ids.length > 0) {
+                                  onDispatchCampaign(camp.id, ids, posture);
+                                  setSelectedCohortIds([]);
+                                }
                               }}
                               className="c3-stone-btn-active px-3 py-1 rounded-[2px] text-xs font-bold cursor-pointer whitespace-nowrap"
                             >
@@ -1407,13 +1428,13 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                               ? 'Exalted'
                               : god.mood >= 45
                                 ? 'Content'
-                                : god.mood <= 20
+                                : god.mood <= 25
                                   ? 'Wrathful'
                                   : 'Displeased'}{' '}
                           ({god.mood}%)
                         </div>
                         <div className="text-[11px] text-[#84cf83]">82+: {god.blessingText}</div>
-                        <div className="text-[11px] text-[#e08b84]">&le;20: {god.wrathText}</div>
+                        <div className="text-[11px] text-[#e08b84]">&le;25: {god.wrathText}</div>
                       </div>
 
                       {god.festivalCooldown > 0 ? (
@@ -1425,7 +1446,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                           {FESTIVAL_TIER_ORDER.map((size) => {
                             const spec = FESTIVAL_TIERS[size];
                             const canAfford =
-                              state.denarii >= spec.cost &&
+                              state.denarii - spec.cost >= getDebtLimit(state) &&
                               totalFood >= spec.foodCost &&
                               wineStored >= spec.wineCost;
                             const costParts = [`${spec.cost} Dn`];

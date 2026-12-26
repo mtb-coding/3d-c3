@@ -1,3 +1,4 @@
+import { BUILDINGS } from './catalog';
 import type { GameState, SaveSlotMeta, TerrainType, TileData } from './types';
 
 const IDB_NAME = 'aurelia_imperial_saves_v1';
@@ -57,6 +58,10 @@ export interface StoredSaveRecord {
  */
 export function packGameStateCompact(state: GameState): CompactSavePayload {
   const { tiles, ...rest } = state;
+  const clonedState =
+    typeof structuredClone === 'function'
+      ? structuredClone(rest)
+      : (JSON.parse(JSON.stringify(rest)) as Omit<GameState, 'tiles'>);
   const len = tiles.length;
   const terrainChars = new Array<string>(len);
   const elevs = new Array<number>(len);
@@ -75,7 +80,7 @@ export function packGameStateCompact(state: GameState): CompactSavePayload {
       let hasAny = false;
       for (const [k, v] of Object.entries(t.serviceTimers)) {
         if (typeof v === 'number' && v > 0) {
-          (compactTimer as Record<string, number>)[k] = Math.round(v);
+          (compactTimer as Record<string, number>)[k] = Math.max(1, Math.round(v));
           hasAny = true;
         }
       }
@@ -85,7 +90,7 @@ export function packGameStateCompact(state: GameState): CompactSavePayload {
 
   return {
     __aureliaSaveV: 2,
-    state: rest,
+    state: clonedState,
     terrainStr: terrainChars.join(''),
     elevs,
     ...(ramps.length > 0 ? { ramps } : {}),
@@ -105,7 +110,14 @@ export function unpackGameStateRaw(raw: unknown): GameState | null {
     return unpackGameStateRaw(obj.payload);
   }
 
-  if (obj.__aureliaSaveV === 2 && obj.state && typeof obj.terrainStr === 'string' && Array.isArray(obj.elevs)) {
+  if (
+    obj.__aureliaSaveV === 2 &&
+    obj.state &&
+    typeof obj.state === 'object' &&
+    !Array.isArray(obj.state) &&
+    typeof obj.terrainStr === 'string' &&
+    Array.isArray(obj.elevs)
+  ) {
     const payload = obj as unknown as CompactSavePayload;
     const gs = payload.state.gridSize;
     if (typeof gs !== 'number' || !Number.isInteger(gs) || gs < 8) return null;
@@ -120,7 +132,7 @@ export function unpackGameStateRaw(raw: unknown): GameState | null {
         x,
         z,
         terrain: CODE_TO_TERRAIN[payload.terrainStr[i]] ?? 'grass',
-        elevation: typeof payload.elevs[i] === 'number' ? payload.elevs[i] : 0,
+        elevation: Number.isFinite(payload.elevs[i]) ? payload.elevs[i] : 0,
         buildingId: null,
         waterCoverage: 0,
         aqueductPowered: false,
@@ -139,7 +151,9 @@ export function unpackGameStateRaw(raw: unknown): GameState | null {
     }
 
     if (Array.isArray(payload.ramps)) {
-      for (const [idx, dir] of payload.ramps) {
+      for (const entry of payload.ramps) {
+        if (!Array.isArray(entry)) continue;
+        const [idx, dir] = entry;
         if (tiles[idx]) tiles[idx].rampDir = dir;
       }
     }
@@ -149,9 +163,11 @@ export function unpackGameStateRaw(raw: unknown): GameState | null {
       }
     }
     if (Array.isArray(payload.timers)) {
-      for (const [idx, st] of payload.timers) {
+      for (const entry of payload.timers) {
+        if (!Array.isArray(entry)) continue;
+        const [idx, st] = entry;
         const t = tiles[idx];
-        if (!t || !st) continue;
+        if (!t || !st || typeof st !== 'object') continue;
         t.serviceTimers = { ...st };
         t.religionCoverage = (st.religion ?? 0) > 0;
         t.bathCoverage = (st.bath ?? 0) > 0;
@@ -169,7 +185,8 @@ export function unpackGameStateRaw(raw: unknown): GameState | null {
     // Reconstruct tile.buildingId occupancy map from buildings[]
     const buildings = Array.isArray(payload.state.buildings) ? payload.state.buildings : [];
     for (const b of buildings) {
-      const sz = b.size ?? 1;
+      if (!b || typeof b !== 'object') continue;
+      const sz = b.size ?? BUILDINGS[b.type]?.footprint ?? 1;
       for (let dz = 0; dz < sz; dz++) {
         for (let dx = 0; dx < sz; dx++) {
           const tx = b.x + dx;
@@ -213,92 +230,173 @@ function openSavesDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
+    req.onblocked = () => reject(new Error('IndexedDB blocked'));
   });
 }
 
 export async function idbPutSave(record: StoredSaveRecord): Promise<boolean> {
   if (!isIndexedDbAvailable()) return false;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openSavesDb();
+    db = await openSavesDb();
+    const database = db;
     return await new Promise<boolean>((resolve) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(record);
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        try {
+          database.close();
+        } catch {
+          // ignore
+        }
+        resolve(ok);
       };
-      tx.onerror = () => {
-        db.close();
-        resolve(false);
-      };
+      try {
+        const tx = database.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(record);
+        tx.oncomplete = () => done(true);
+        tx.onerror = () => done(false);
+        tx.onabort = () => done(false);
+      } catch {
+        done(false);
+      }
     });
   } catch {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
     return false;
   }
 }
 
 export async function idbGetSave(slotId: string): Promise<StoredSaveRecord | null> {
   if (!isIndexedDbAvailable()) return null;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openSavesDb();
+    db = await openSavesDb();
+    const database = db;
     return await new Promise<StoredSaveRecord | null>((resolve) => {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(slotId);
-      req.onsuccess = () => {
-        db.close();
-        resolve((req.result as StoredSaveRecord | undefined) ?? null);
+      let settled = false;
+      const done = (val: StoredSaveRecord | null) => {
+        if (settled) return;
+        settled = true;
+        try {
+          database.close();
+        } catch {
+          // ignore
+        }
+        resolve(val);
       };
-      req.onerror = () => {
-        db.close();
-        resolve(null);
-      };
+      try {
+        const tx = database.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(slotId);
+        req.onsuccess = () => done((req.result as StoredSaveRecord | undefined) ?? null);
+        req.onerror = () => done(null);
+        tx.onerror = () => done(null);
+        tx.onabort = () => done(null);
+      } catch {
+        done(null);
+      }
     });
   } catch {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
     return null;
   }
 }
 
 export async function idbDeleteSave(slotId: string): Promise<boolean> {
   if (!isIndexedDbAvailable()) return false;
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openSavesDb();
+    db = await openSavesDb();
+    const database = db;
     return await new Promise<boolean>((resolve) => {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(slotId);
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        try {
+          database.close();
+        } catch {
+          // ignore
+        }
+        resolve(ok);
       };
-      tx.onerror = () => {
-        db.close();
-        resolve(false);
-      };
+      try {
+        const tx = database.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).delete(slotId);
+        tx.oncomplete = () => done(true);
+        tx.onerror = () => done(false);
+        tx.onabort = () => done(false);
+      } catch {
+        done(false);
+      }
     });
   } catch {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
     return false;
   }
 }
 
 export async function idbListSaveMetas(): Promise<SaveSlotMeta[]> {
   if (!isIndexedDbAvailable()) return [];
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openSavesDb();
+    db = await openSavesDb();
+    const database = db;
     return await new Promise<SaveSlotMeta[]>((resolve) => {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).getAll();
-      req.onsuccess = () => {
-        db.close();
-        const records = (req.result as StoredSaveRecord[] | undefined) ?? [];
-        const metas = records.map((r) => r.meta).filter(Boolean);
-        metas.sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
-        resolve(metas);
+      let settled = false;
+      const done = (val: SaveSlotMeta[]) => {
+        if (settled) return;
+        settled = true;
+        try {
+          database.close();
+        } catch {
+          // ignore
+        }
+        resolve(val);
       };
-      req.onerror = () => {
-        db.close();
-        resolve([]);
-      };
+      try {
+        const tx = database.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).getAll();
+        req.onsuccess = () => {
+          const records = (req.result as StoredSaveRecord[] | undefined) ?? [];
+          const metas = records.map((r) => r.meta).filter(Boolean);
+          metas.sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
+          done(metas);
+        };
+        req.onerror = () => done([]);
+        tx.onerror = () => done([]);
+        tx.onabort = () => done([]);
+      } catch {
+        done([]);
+      }
     });
   } catch {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
     return [];
   }
 }

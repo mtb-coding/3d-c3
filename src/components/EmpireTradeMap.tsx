@@ -138,10 +138,12 @@ function getWaypoints(hubId: string, cityId: string, routeType: 'sea' | 'land'):
       'lutetia->londinium': ['dover'],
       'londinium->massilia': ['dover', 'gaul_north', 'rhone'],
       'londinium->hispalis': ['dover', 'gaul_north', 'pyrenees', 'hispania_mid'],
-      'alexandria_nova->massilia': ['alps_coast'],
+      'alexandria_nova->massilia': ['crete_south', 'sicily_strait', 'tyrrhenian', 'gulf_lion'],
+      'alexandria_nova->hispalis': ['crete_south', 'sicily_strait', 'balearic', 'gibraltar'],
+      'alexandria_nova->londinium': ['crete_south', 'sicily_strait', 'tyrrhenian', 'gulf_lion', 'rhone', 'gaul_north', 'dover'],
     };
     const ids = landMap[key];
-    if (ids) return ids.map((id) => LAND_WP[id]).filter(Boolean);
+    if (ids) return ids.map((id) => LAND_WP[id] ?? SEA_WP[id]).filter(Boolean);
   }
   return [];
 }

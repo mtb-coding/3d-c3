@@ -149,8 +149,8 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
   // Grounding contact shadow disc
   const shadow = new THREE.Mesh(sharedGeos.shadowDisc, mat.contactShadow);
   shadow.position.y = 0.03;
-  if (role === 'siege_ram') shadow.scale.set(2.3, 2.7, 1);
-  else if (role === 'cart_pusher' || role === 'merchant') shadow.scale.set(1.3, 1.85, 1);
+  if (role === 'siege_ram') shadow.scale.set(2.3, 1, 2.7);
+  else if (role === 'cart_pusher' || role === 'merchant') shadow.scale.set(1.3, 1, 1.85);
   root.add(shadow);
 
   const bodyGroup = new THREE.Group();

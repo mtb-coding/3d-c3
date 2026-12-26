@@ -1197,7 +1197,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     fireRiskRate: 0.2,
     collapseRiskRate: 0.2,
     footprint: 1,
-    shortDesc: 'Hygiene for Tier 4+ (1×1).',
+    shortDesc: 'Hygiene for Tier 8+ (1×1).',
   },
   clinic: {
     type: 'clinic',
@@ -1582,7 +1582,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     desirability: 1,
     desirabilityRadius: 2,
     serviceRadius: 0,
-    fireRiskRate: 0.1,
+    fireRiskRate: 0,
     collapseRiskRate: 0.15,
     footprint: 1,
     maxHp: 280,
@@ -1804,10 +1804,11 @@ export function createInitialTradeCities(scenarioId?: string): TradeCity[] {
     },
   ];
 
-  // When governing Massilia or Londinium, replace self-city with Tarraco so players never trade with themselves
-  if (scenarioId === 'massilia' || scenarioId === 'londinium') {
+  // When governing Massilia, Londinium, or Nova Alexandria, replace self-city with Tarraco so players never trade with themselves
+  if (scenarioId === 'massilia' || scenarioId === 'londinium' || scenarioId === 'alexandria_nova') {
+    const matchId = scenarioId === 'alexandria_nova' ? 'alexandria' : scenarioId;
     return cities.map((c) =>
-      c.id === scenarioId
+      c.id === matchId
         ? {
             id: 'tarraco',
             name: 'Tarraco',
@@ -1815,7 +1816,7 @@ export function createInitialTradeCities(scenarioId?: string): TradeCity[] {
             mapX: 25,
             mapY: 46,
             routeType: scenarioId === 'massilia' ? 'land' : 'sea',
-            openCost: scenarioId === 'massilia' ? 0 : 320,
+            openCost: scenarioId === 'massilia' ? 0 : scenarioId === 'alexandria_nova' ? 340 : 320,
             isOpen: scenarioId === 'massilia',
             buys: ['pottery', 'bread', 'furniture', 'timber', 'weapons'],
             sells: ['olives', 'olive_oil', 'wine', 'iron', 'marble'],

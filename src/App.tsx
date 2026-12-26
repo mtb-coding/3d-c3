@@ -133,6 +133,13 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      audioEngine.stopAmbient();
+    };
+  }, []);
+
   const syncBodyState = useCallback((st: GameState) => {
     const mapped =
       st.screen === 'victory' || st.screen === 'defeat' ? 'gameover' : st.screen;
@@ -164,8 +171,8 @@ export default function App() {
     const snap = undoStackRef.current.pop()!;
     setUndoCount(undoStackRef.current.length);
     applyUndoSnapshot(st, snap);
-    recomputeCityFields(st);
     allocateWorkforce(st);
+    recomputeCityFields(st);
     audioEngine.playUndo();
     showToast(`Undid: ${snap.label}`);
     sceneRef.current?.syncBuildings(st);
@@ -409,8 +416,11 @@ export default function App() {
         if (st.screen !== prevScreen) {
           if (st.screen === 'victory') {
             audioEngine.playFanfare();
+            setAdvisorsOpen(false);
             // Victory is already recorded inside stepMonthlyCycle; just refresh the cached profile
             setCareerProfile(loadCareerProfile());
+          } else if (st.screen === 'defeat') {
+            setAdvisorsOpen(false);
           }
           refreshHud();
           return;
@@ -441,6 +451,8 @@ export default function App() {
     const st = stateRef.current;
     st.screen = 'playing';
     st.speed = 1;
+    setSavedSlotMessage(null);
+    setSavedSlotIsError(false);
     audioEngine.startAmbient();
     syncBodyState(st);
     if (document.activeElement instanceof HTMLElement) {
@@ -461,10 +473,13 @@ export default function App() {
       setSelectedTile(null);
       setSelectedWalkerId(null);
       setAdvisorsOpen(false);
+      setSavedSlotMessage(null);
+      setSavedSlotIsError(false);
       selectTool('inspect');
       sceneRef.current?.syncBuildings(next);
       sceneRef.current?.resetCamera();
       if (autoPlay) audioEngine.startAmbient();
+      else audioEngine.stopAmbient();
       refreshHud();
     },
     [clearUndo, refreshHud, selectTool],
@@ -474,16 +489,9 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const st = stateRef.current;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       if (st.screen === 'title') {
         // Enter/Space on the Title Screen is handled inside TitleScreen so it respects the active tab
-        return;
-      }
-
-      if (e.code === 'Tab') {
-        e.preventDefault();
-        if (st.screen === 'playing') setAdvisorsOpen((v) => !v);
         return;
       }
 
@@ -491,28 +499,55 @@ export default function App() {
         e.preventDefault();
         if (advisorsOpen) {
           setAdvisorsOpen(false);
-        } else if (selectedTile || selectedWalkerId) {
-          setSelectedTile(null);
-          setSelectedWalkerId(null);
-        } else if (activeToolRef.current !== 'inspect') {
-          selectTool('inspect');
-        } else if (st.screen === 'playing') {
-          st.screen = 'paused';
-          refreshHud();
-        } else if (st.screen === 'paused') {
-          st.screen = 'playing';
-          refreshHud();
+        } else {
+          const hasLiveWalker = Boolean(
+            selectedWalkerId && st.walkers.some((w) => w.id === selectedWalkerId && !w.koTimer),
+          );
+          if (selectedTile || hasLiveWalker) {
+            setSelectedTile(null);
+            setSelectedWalkerId(null);
+          } else {
+            if (selectedWalkerId) setSelectedWalkerId(null);
+            if (activeToolRef.current !== 'inspect') {
+              selectTool('inspect');
+            } else if (st.screen === 'playing') {
+              st.screen = 'paused';
+              refreshHud();
+            } else if (st.screen === 'paused') {
+              st.screen = 'playing';
+              setSavedSlotMessage(null);
+              setSavedSlotIsError(false);
+              refreshHud();
+            }
+          }
         }
+        return;
+      }
+
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.code === 'Tab' && st.screen === 'playing') {
+        e.preventDefault();
+        setAdvisorsOpen((v) => !v);
         return;
       }
 
       if (st.screen !== 'playing' || advisorsOpen) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === 'KeyZ') {
         e.preventDefault();
         handleUndo();
         return;
       }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -559,6 +594,8 @@ export default function App() {
       stateRef.current = loaded;
       clearUndo();
       setScenarioId(loaded.scenarioId);
+      selectTool('inspect');
+      selectCohort(null);
       setSelectedTile(null);
       setSelectedWalkerId(null);
       setAdvisorsOpen(false);
@@ -570,7 +607,7 @@ export default function App() {
       if (toastMsg) showToast(toastMsg);
       refreshHud();
     },
-    [clearUndo, refreshHud, showToast],
+    [clearUndo, refreshHud, selectCohort, selectTool, showToast],
   );
 
   const handleLoadSlot = useCallback(
@@ -592,7 +629,7 @@ export default function App() {
     const cur = stateRef.current;
     const { filename, json } = exportSaveFileJson(cur);
     try {
-      triggerSaveFileDownload(filename, json);
+      triggerSaveFileDownload(json, filename);
       setSavedSlotIsError(false);
       setSavedSlotMessage(`Exported ${filename}`);
       showToast('Save file downloaded');
@@ -628,10 +665,13 @@ export default function App() {
   // Periodic Imperial Autosave (IndexedDB) & unload safeguard (compact localStorage fallback)
   useEffect(() => {
     let warnedQuota = false;
+    let lastUnloadSaveAt = 0;
+    const hasPlayerStructures = (cur: GameState) =>
+      cur.buildings.some((b) => b.type !== 'road' && b.type !== 'bridge' && b.type !== 'native_hut');
     const performAsyncAutosave = () => {
       const cur = stateRef.current;
       if (cur.screen !== 'playing' || cur.simTime < 10) return;
-      if (!cur.buildings.some((b) => b.type !== 'road')) return;
+      if (!hasPlayerStructures(cur)) return;
       saveGameToSlotAsync(cur, 'autosave', 'Imperial Autosave').then((ok) => {
         if (ok) {
           listSaveSlotsAsync().then(setSaveSlots);
@@ -642,9 +682,12 @@ export default function App() {
       });
     };
     const performSyncUnloadSave = () => {
+      const now = Date.now();
+      if (now - lastUnloadSaveAt < 1500) return;
       const cur = stateRef.current;
-      if (cur.screen !== 'playing' || cur.simTime < 10) return;
-      if (!cur.buildings.some((b) => b.type !== 'road')) return;
+      if ((cur.screen !== 'playing' && cur.screen !== 'paused') || cur.simTime < 10) return;
+      if (!hasPlayerStructures(cur)) return;
+      lastUnloadSaveAt = now;
       saveGameToSlot(cur, 'autosave', 'Imperial Autosave');
     };
     const intervalId = window.setInterval(performAsyncAutosave, 45000);
@@ -700,6 +743,12 @@ export default function App() {
         />
       )}
 
+      {toast && !advisorsOpen && (
+        <div className="fixed top-12 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-3.5 py-1 rounded-sm roman-panel text-xs font-medium text-[#e4bc69]">
+          {toast}
+        </div>
+      )}
+
       {/* Active Playing HUD (Authentic Caesar 3 Slim Top Bar + Right Command Sidebar) */}
       {st.screen !== 'title' && (
         <>
@@ -731,12 +780,6 @@ export default function App() {
               refreshHud();
             }}
           />
-
-          {toast && !advisorsOpen && (
-            <div className="fixed top-12 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-3.5 py-1 rounded-sm roman-panel text-xs font-medium text-[#e4bc69]">
-              {toast}
-            </div>
-          )}
 
           {!advisorsOpen && st.screen === 'playing' && (
             <TileInspector
@@ -1005,7 +1048,9 @@ export default function App() {
             onRestart={() => resetScenario(scenarioId, true, st.sandboxConfig)}
             onTitle={() => {
               listSaveSlotsAsync().then(setSaveSlots);
-              resetScenario(scenarioId, false);
+              audioEngine.stopAmbient();
+              const targetScen = SCENARIOS.some((s) => s.id === scenarioId) ? scenarioId : 'tarraco';
+              resetScenario(targetScen, false);
             }}
             onContinueAfterVictory={() => {
               st.victoryAchieved = true;

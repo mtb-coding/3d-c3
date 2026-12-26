@@ -356,7 +356,10 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                     </span>
                   </div>
                   <div className="flex flex-col gap-1 max-h-[140px] overflow-y-auto roman-scroll pr-0.5">
-                    {(building.type === 'granary' ? FOOD_RESOURCES : RESOURCE_LIST).map((res) => {
+                    {(building.type === 'granary'
+                      ? FOOD_RESOURCES
+                      : RESOURCE_LIST.filter((r) => !RESOURCES[r].isFood)
+                    ).map((res) => {
                       const stored = Math.floor(building.localInventory?.[res] ?? 0);
                       const order: StorageOrder = building.storageOrders?.[res] ?? 'accept';
                       const nextOrder =
@@ -523,10 +526,12 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
             <div className="pt-1.5 border-t border-[#c89d4a]/20 flex justify-end">
               <button
                 type="button"
-                onClick={() => onDemolish(building.x, building.z)}
+                onClick={() => onDemolish(selectedTile.x, selectedTile.z)}
                 className="px-2.5 py-1 rounded-sm text-[11px] font-medium bg-[#4a1a1a] hover:bg-[#692222] text-[#f5d8d6] border border-[#e0665e]/45 cursor-pointer"
               >
-                Clear (+{Math.round(def.cost * (isMergedDecor ? 4 : 1) * 0.4)} Dn)
+                {tile.hasAqueduct
+                  ? `Clear Aqueduct (+${Math.round(BUILDINGS.aqueduct.cost * 0.4)} Dn)`
+                  : `Clear (+${Math.round(def.cost * (isMergedDecor ? 4 : 1) * 0.4)} Dn)`}
               </button>
             </div>
           </>

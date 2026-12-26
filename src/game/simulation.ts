@@ -31,6 +31,7 @@ import type {
   GameState,
   GodId,
   GodStatus,
+  ProvinceBiome,
   ResourceId,
   SaveSlotMeta,
   Season,
@@ -344,10 +345,16 @@ export function depositToStorage(state: GameState, res: ResourceId, amount: numb
     const ob = b.storageOrders?.[res] === 'get' ? 1 : 0;
     return ob - oa;
   });
-  const chosen = targets[0];
-  if (chosen) {
-    chosen.localInventory ??= {};
-    chosen.localInventory[res] = (chosen.localInventory[res] ?? 0) + amount;
+  let rem = amount;
+  for (const target of targets) {
+    if (rem <= 0) break;
+    const cap = BUILDINGS[target.type].storageCapacity ?? 60;
+    const room = Math.max(0, cap - getWarehouseTotalUnits(target));
+    if (room <= 0) continue;
+    const put = Math.min(rem, room);
+    target.localInventory ??= {};
+    target.localInventory[res] = (target.localInventory[res] ?? 0) + put;
+    rem -= put;
   }
   state.stockpile[res] += amount;
   return amount;
@@ -358,7 +365,11 @@ export function withdrawFromStorage(state: GameState, res: ResourceId, amount: n
   if (taken <= 0) return 0;
   state.stockpile[res] -= taken;
   let rem = taken;
-  const holders = state.buildings.filter((b) => (b.localInventory?.[res] ?? 0) > 0);
+  const holders = state.buildings.filter(
+    (b) =>
+      (b.type === 'granary' || b.type === 'warehouse' || b.type === 'harbor') &&
+      (b.localInventory?.[res] ?? 0) > 0,
+  );
   // Pull from 'empty' storage buildings first!
   holders.sort((a, b) => {
     const oa = a.storageOrders?.[res] === 'empty' ? 1 : 0;
@@ -456,7 +467,16 @@ export function recomputeCityFields(state: GameState): void {
     const t = state.tiles[i];
     t.waterCoverage = 0;
     t.aqueductPowered = false;
-    t.desirability = t.terrain === 'coast' ? 4 : t.terrain === 'fertile' ? 2 : t.terrain === 'forest' ? 3 : 0;
+    t.desirability =
+      t.terrain === 'coast'
+        ? 4
+        : t.terrain === 'fertile'
+          ? 2
+          : t.terrain === 'forest'
+            ? 3
+            : t.terrain === 'grass' && t.elevation >= 1.0
+              ? 6
+              : 0;
     const st = t.serviceTimers;
     t.religionCoverage = (st?.religion ?? 0) > 0;
     t.bathCoverage = (st?.bath ?? 0) > 0;
@@ -914,7 +934,7 @@ export function canPlaceBuilding(
         footprint === 1 &&
         existing &&
         existing.type === 'road' &&
-        (type === 'plaza' || type === 'roadblock' || type === 'gatehouse');
+        (type === 'plaza' || ((type === 'roadblock' || type === 'gatehouse') && !tile.hasAqueduct));
       const canUpgradeBridge =
         footprint === 1 &&
         isBridge &&
@@ -1277,6 +1297,7 @@ export function placeBuilding(
       targetZ: Math.min(state.gridSize - 1, z + 2),
       homeX: x,
       homeZ: Math.min(state.gridSize - 1, z + 0.8),
+      homeBuildingId: building.id,
       heading: Math.atan2(2, 1),
       phase: 'outbound',
       timer: 0,
@@ -1287,6 +1308,7 @@ export function placeBuilding(
   if (type === 'garden' || type === 'plaza') {
     tryMergeGardensAndPlazas(state);
   }
+  const resultBuilding = getBuildingAt(state, x, z) ?? building;
 
   allocateWorkforce(state);
   recomputeCityFields(state);
@@ -1295,15 +1317,102 @@ export function placeBuilding(
   if (def.workersRequired > 0 && !ROAD_OPTIONAL_WORKPLACES.has(type)) {
     const byId = new Map<string, BuildingEntity>();
     for (const item of state.buildings) byId.set(item.id, item);
-    const adj = getAdjacentRoadsForBuilding(state, building, true, byId);
+    const adj = getAdjacentRoadsForBuilding(state, resultBuilding, true, byId);
     if (adj.length > 0 && state.walkers.filter((w) => w.role === 'labor_seeker' && !w.koTimer).length < 24) {
-      spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, building.id, {
+      spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, resultBuilding.id, {
         stepsRemaining: MAX_LABOR_WALK_STEPS,
         maxSteps: MAX_LABOR_WALK_STEPS,
       });
     }
   }
-  return { ok: true, building };
+  return { ok: true, building: resultBuilding };
+}
+
+function deductBuildingStorageFromStockpile(state: GameState, b: BuildingEntity): void {
+  if (
+    (b.type !== 'granary' && b.type !== 'warehouse' && b.type !== 'harbor') ||
+    !b.localInventory
+  ) {
+    return;
+  }
+  for (const [res, amt] of Object.entries(b.localInventory)) {
+    if (typeof amt === 'number' && amt > 0) {
+      const rid = res as ResourceId;
+      state.stockpile[rid] = Math.max(0, (state.stockpile[rid] ?? 0) - amt);
+    }
+  }
+}
+
+function removeBoatsForWharf(state: GameState, b: BuildingEntity): void {
+  if (b.type !== 'fishing_wharf' || !state.maritime) return;
+  state.maritime = state.maritime.filter((m) => {
+    if (m.kind !== 'fishing_boat') return true;
+    if (m.homeBuildingId) return m.homeBuildingId !== b.id;
+    return !(Math.abs(m.homeX - b.x) < 0.6 && Math.abs(m.homeZ - b.z) < 1.2);
+  });
+}
+
+function destroyBuildingByEnemy(state: GameState, b: BuildingEntity, leaveRuins: boolean): void {
+  const idx = state.buildings.findIndex((item) => item.id === b.id);
+  if (idx === -1) return;
+  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+  state.buildings.splice(idx, 1);
+  deductBuildingStorageFromStockpile(state, b);
+  removeBoatsForWharf(state, b);
+  for (let dz = 0; dz < sz; dz++) {
+    for (let dx = 0; dx < sz; dx++) {
+      if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
+        const t = state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)];
+        if (t.buildingId === b.id) t.buildingId = null;
+      }
+    }
+  }
+  if (b.type === 'fort') {
+    state.cohorts = state.cohorts.filter((c) => c.fortId !== b.id);
+  }
+  state.walkers = state.walkers.filter((w) => w.homeBuildingId !== b.id);
+  if (leaveRuins && b.type !== 'ruins') {
+    for (let dz = 0; dz < sz; dz++) {
+      for (let dx = 0; dx < sz; dx++) {
+        const rx = b.x + dx;
+        const rz = b.z + dz;
+        if (!inBounds(rx, rz, state.gridSize)) continue;
+        const ruin: BuildingEntity = {
+          id: `b_${state.nextEntitySeq++}`,
+          type: 'ruins',
+          x: rx,
+          z: rz,
+          size: 1,
+          rotation: 0,
+          hp: 30,
+          maxHp: 30,
+          fireRisk: 0,
+          collapseRisk: 0,
+          crimeRisk: 0,
+          onFire: false,
+          workers: 0,
+          houseTier: 1,
+          residents: 0,
+          foodStock: 0,
+          foodTypes: [],
+          potteryStock: 0,
+          furnitureStock: 0,
+          oilStock: 0,
+          wineStock: 0,
+          happiness: 0,
+          taxPaidLastCycle: 0,
+          productionProgress: 0,
+          inputBuffer: 0,
+          outputBuffer: 0,
+          walkerCooldown: 0,
+        };
+        state.buildings.push(ruin);
+        state.tiles[tileIndex(rx, rz, state.gridSize)].buildingId = ruin.id;
+      }
+    }
+  }
+  allocateWorkforce(state);
+  recomputeCityFields(state);
 }
 
 export function convertBuildingToRuins(state: GameState, b: BuildingEntity, reason: 'fire' | 'collapse'): void {
@@ -1311,6 +1420,8 @@ export function convertBuildingToRuins(state: GameState, b: BuildingEntity, reas
   if (idx === -1 || b.type === 'ruins') return;
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
   state.buildings.splice(idx, 1);
+  deductBuildingStorageFromStockpile(state, b);
+  removeBoatsForWharf(state, b);
   for (let dz = 0; dz < sz; dz++) {
     for (let dx = 0; dx < sz; dx++) {
       if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
@@ -1394,14 +1505,22 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
   const b = state.buildings[idx];
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
   const refundMult = b.type === 'garden' || b.type === 'plaza' ? sz * sz : 1;
-  const refund = Math.round(BUILDINGS[b.type].cost * 0.4 * refundMult);
+  let refund = Math.round(BUILDINGS[b.type].cost * 0.4 * refundMult);
   state.denarii += refund;
   state.buildings.splice(idx, 1);
+  deductBuildingStorageFromStockpile(state, b);
+  removeBoatsForWharf(state, b);
   for (let dz = 0; dz < sz; dz++) {
     for (let dx = 0; dx < sz; dx++) {
       if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
         const t = state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)];
         if (t.buildingId === b.id) t.buildingId = null;
+        if (t.hasAqueduct) {
+          t.hasAqueduct = false;
+          const aqRefund = Math.round(BUILDINGS.aqueduct.cost * 0.4);
+          refund += aqRefund;
+          state.denarii += aqRefund;
+        }
       }
     }
   }
@@ -1899,6 +2018,10 @@ function completeWorkshopInputFetch(state: GameState, w: WalkerEntity): void {
 }
 
 function completeCartOutputDelivery(state: GameState, w: WalkerEntity): void {
+  if (w.cartTask === 'transfer_visual') {
+    w.carryingAmount = 0;
+    return;
+  }
   const res = w.carryingResource;
   const amt = w.carryingAmount ?? 0;
   if (!res || amt <= 0) return;
@@ -1939,26 +2062,13 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         w.stepsRemaining = 0;
         return;
       }
-      if (w.carryingResource && (w.carryingAmount ?? 0) > 0) {
-        const destB = w.destBuildingId
-          ? state.buildings.find((tb) => tb.id === w.destBuildingId && !tb.onFire)
-          : null;
-        if (destB && (destB.type === 'granary' || destB.type === 'warehouse' || destB.type === 'harbor')) {
-          destB.localInventory ??= {};
-          const cap = BUILDINGS[destB.type].storageCapacity ?? 60;
-          const room = Math.max(0, cap - getWarehouseTotalUnits(destB));
-          const put = Math.min(w.carryingAmount!, room);
-          if (put > 0) {
-            destB.localInventory[w.carryingResource] = (destB.localInventory[w.carryingResource] ?? 0) + put;
-            state.stockpile[w.carryingResource] += put;
-          }
-          const leftover = w.carryingAmount! - put;
-          if (leftover > 0 && w.homeBuildingId) {
-            const homeB = state.buildings.find((hb) => hb.id === w.homeBuildingId && !hb.onFire);
-            if (homeB) homeB.outputBuffer = Math.min(10, homeB.outputBuffer + leftover);
-          }
-        }
+      if (w.cartTask === 'transfer_visual') {
         w.carryingAmount = 0;
+        w.stepsRemaining = 0;
+        return;
+      }
+      if (w.carryingResource && (w.carryingAmount ?? 0) > 0) {
+        completeCartOutputDelivery(state, w);
       }
       w.stepsRemaining = 0;
       return;
@@ -2129,12 +2239,14 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         b.crimeRisk = Math.min(100, b.crimeRisk + 12);
         b.happiness = Math.max(10, b.happiness - 4);
       } else if (w.role === 'tax_collector' && b.type === 'house' && b.houseTier >= 1) {
-        const tierDef = HOUSING_TIERS[b.houseTier - 1];
-        const sizeMult = b.size === 2 ? 4 : 1;
-        const collected = Math.max(1, Math.round(((tierDef.taxPerMonth * sizeMult * state.taxRate) / 40) * freePortMult));
-        state.denarii += collected;
-        b.taxPaidLastCycle += collected;
-        state.ledger.taxIncome += collected;
+        if (state.taxRate > 0) {
+          const tierDef = HOUSING_TIERS[b.houseTier - 1];
+          const sizeMult = b.size === 2 ? 4 : 1;
+          const collected = Math.max(1, Math.round(((tierDef.taxPerMonth * sizeMult * state.taxRate) / 40) * freePortMult));
+          state.denarii += collected;
+          b.taxPaidLastCycle += collected;
+          state.ledger.taxIncome += collected;
+        }
       } else if (w.role === 'market_trader' && b.type === 'house' && b.houseTier >= 1) {
         // Pull from home Market's local stall inventory first (falling back to global storage)
         const takeFromMarketOrStorage = (res: ResourceId): boolean => {
@@ -2245,7 +2357,7 @@ function stepWalkers(state: GameState, dt: number): void {
   if (activeCount < 140) {
     for (const b of state.buildings) {
       const def = BUILDINGS[b.type];
-      if (b.onFire) continue;
+      if (b.onFire || b.type === 'watchtower') continue;
       b.walkerCooldown -= dt;
       if (b.walkerCooldown > 0) continue;
 
@@ -2463,9 +2575,7 @@ function stepWalkers(state: GameState, dt: number): void {
               : role === 'market_trader'
                 ? 58
                 : 38),
-          hp: role === 'prefect' ? 45 : undefined,
-          maxHp: role === 'prefect' ? 45 : undefined,
-          attack: role === 'prefect' ? 8 : undefined,
+          ...(role === 'prefect' ? { hp: 45, maxHp: 45, attack: 8 } : {}),
         });
         if (role === 'market_trader') {
           applyWalkerRoadEffect(state, spawned);
@@ -2522,7 +2632,6 @@ function stepWalkers(state: GameState, dt: number): void {
     if (existing.length < desiredVisualSoldiers) {
       const offset = existing.length * 0.7 - 0.7;
       const marsMult = state.gods.mars.mood >= 70 ? 1.15 : state.gods.mars.mood < 30 ? 0.88 : 1;
-      const formationAtk = cohort.formation === 'wedge' ? 1.25 : 1.0;
       const formationSpd = cohort.formation === 'skirmish' ? 2.55 : 2.15;
       spawnWalker(
         state,
@@ -2538,8 +2647,7 @@ function stepWalkers(state: GameState, dt: number): void {
           attack:
             (cohort.type === 'equites' ? 28 : cohort.type === 'sagittarii' ? 22 : 24) *
             marsMult *
-            levyBonus *
-            formationAtk,
+            levyBonus,
         },
       );
     }
@@ -2550,10 +2658,10 @@ function stepWalkers(state: GameState, dt: number): void {
   const activePirates = (state.maritime ?? []).filter((m) => m.kind === 'pirate_galley' && (m.hp ?? 100) > 0);
   if (activeHostiles.length > 0 || activePirates.length > 0) {
     for (const b of state.buildings) {
-      if (b.type !== 'watchtower' || b.workers < 2) continue;
+      if (b.type !== 'watchtower' || b.workers < 2 || b.onFire) continue;
       b.walkerCooldown -= dt;
       if (b.walkerCooldown > 0) continue;
-      const target = activeHostiles.find((r) => Math.hypot(r.x - b.x, r.z - b.z) <= 6.8);
+      const target = activeHostiles.find((r) => !r.koTimer && r.hp > 0 && Math.hypot(r.x - b.x, r.z - b.z) <= 6.8);
       if (target) {
         target.hp -= 26;
         b.walkerCooldown = 1.45;
@@ -2567,7 +2675,7 @@ function stepWalkers(state: GameState, dt: number): void {
         });
         if (target.hp <= 0) target.koTimer = 0.45;
       } else if (activePirates.length > 0) {
-        const pirate = activePirates.find((p) => Math.hypot(p.x - b.x, p.z - b.z) <= 7.8);
+        const pirate = activePirates.find((p) => (p.hp ?? 100) > 0 && Math.hypot(p.x - b.x, p.z - b.z) <= 7.8);
         if (pirate) {
           pirate.hp = (pirate.hp ?? 100) - 28;
           b.walkerCooldown = 1.5;
@@ -2589,12 +2697,17 @@ function stepWalkers(state: GameState, dt: number): void {
     }
   }
 
-  // Advance every walker
-  for (let i = state.walkers.length - 1; i >= 0; i--) {
-    const w = state.walkers[i];
+  // Advance every walker safely over a snapshot so enemy razing or despawns never invalidate loop indices
+  const walkerSnapshot = state.walkers.slice();
+  const removeWalker = (target: WalkerEntity) => {
+    const idx = state.walkers.indexOf(target);
+    if (idx !== -1) state.walkers.splice(idx, 1);
+  };
+  for (const w of walkerSnapshot) {
+    if (!state.walkers.includes(w)) continue;
     if (w.koTimer !== undefined) {
       w.koTimer -= dt;
-      if (w.koTimer <= 0) state.walkers.splice(i, 1);
+      if (w.koTimer <= 0) removeWalker(w);
       continue;
     }
 
@@ -2668,7 +2781,7 @@ function stepWalkers(state: GameState, dt: number): void {
       const targetBuilding =
         state.buildings.find((b) => b.type === 'senate') ??
         state.buildings.find((b) => b.type === 'house') ??
-        state.buildings[0];
+        state.buildings.find((b) => b.type !== 'ruins');
       if (!targetBuilding) continue;
 
       const dx = targetBuilding.x - w.x;
@@ -2686,7 +2799,7 @@ function stepWalkers(state: GameState, dt: number): void {
           blockingWall.hp -= siegeDmg;
           w.attackCooldown = 1.25;
           if (blockingWall.hp <= 0) {
-            demolishTile(state, blockingWall.x, blockingWall.z);
+            destroyBuildingByEnemy(state, blockingWall, false);
             pushChronicle(state, 'military', `Attackers breached a ${BUILDINGS[blockingWall.type].name}!`);
           }
         }
@@ -2703,7 +2816,7 @@ function stepWalkers(state: GameState, dt: number): void {
           state.ratings.peace = Math.max(10, state.ratings.peace - 2);
           w.attackCooldown = 1.4;
           if (targetBuilding.hp <= 0) {
-            demolishTile(state, targetBuilding.x, targetBuilding.z);
+            destroyBuildingByEnemy(state, targetBuilding, true);
             pushChronicle(state, 'military', `Enemy forces razed a ${BUILDINGS[targetBuilding.type].name}!`);
           }
         }
@@ -2767,7 +2880,7 @@ function stepWalkers(state: GameState, dt: number): void {
           x: state.buildings.find((b) => b.id === w.homeBuildingId)?.x ?? 15,
           z: (state.buildings.find((b) => b.id === w.homeBuildingId)?.z ?? 10) + 1,
         };
-        const slotIdx = parseInt(w.id.replace(/\D/g, ''), 10) % 3;
+        const slotIdx = (parseInt(w.id.replace(/\D/g, ''), 10) || 0) % 3;
         const goalX = anchor.x + (slotIdx - 1) * 0.75;
         const goalZ = anchor.z + ((slotIdx % 2) * 0.5 - 0.25);
         const dx = goalX - w.x;
@@ -2800,11 +2913,11 @@ function stepWalkers(state: GameState, dt: number): void {
         if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource) {
           if (w.cartTask === 'fetch_input') {
             completeWorkshopInputFetch(state, w);
-          } else if ((w.carryingAmount ?? 0) > 0) {
+          } else if (w.cartTask !== 'transfer_visual' && (w.carryingAmount ?? 0) > 0) {
             completeCartOutputDelivery(state, w);
           }
         }
-        state.walkers.splice(i, 1);
+        removeWalker(w);
         continue;
       }
       const next = chooseNextRoadTile(state, w);
@@ -2817,11 +2930,11 @@ function stepWalkers(state: GameState, dt: number): void {
         if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource) {
           if (w.cartTask === 'fetch_input') {
             completeWorkshopInputFetch(state, w);
-          } else if ((w.carryingAmount ?? 0) > 0) {
+          } else if (w.cartTask !== 'transfer_visual' && (w.carryingAmount ?? 0) > 0) {
             completeCartOutputDelivery(state, w);
           }
         }
-        state.walkers.splice(i, 1);
+        removeWalker(w);
       }
     } else {
       w.x += (dx / dist) * w.speed * dt;
@@ -2854,16 +2967,20 @@ function stepStorageTransfers(state: GameState): void {
       });
       if (!dest) continue;
       dest.localInventory ??= {};
-      const move = Math.min(2, srcAmt);
+      const destCap = BUILDINGS[dest.type].storageCapacity ?? 60;
+      const room = Math.max(0, destCap - getWarehouseTotalUnits(dest));
+      const move = Math.min(2, srcAmt, room);
+      if (move <= 0) continue;
       src.localInventory[res] = srcAmt - move;
       dest.localInventory[res] = (dest.localInventory[res] ?? 0) + move;
-      // Dispatch a visible point-to-point Cart Pusher hauling freight between yards
+      // Dispatch a visible point-to-point Cart Pusher representing the freight already moved between yards
       if (state.walkers.filter((w) => w.role === 'cart_pusher').length < 8) {
-        const road = getAdjacentRoads(state, src.x, src.z, false)[0];
+        const road = getAdjacentRoadsForBuilding(state, src, false)[0];
         if (road) {
           spawnWalker(state, 'cart_pusher', road.x, road.z, src.id, {
             carryingResource: res,
-            carryingAmount: move,
+            carryingAmount: 0,
+            cartTask: 'transfer_visual',
             destX: dest.x,
             destZ: dest.z,
             destBuildingId: dest.id,
@@ -3224,7 +3341,14 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
           b.plagueSeverity = Math.min(100, (b.plagueSeverity ?? 0) + dt * 2.5);
         }
         if ((b.plagueSeverity ?? 0) <= 0) {
-          tile.plagueInfected = false;
+          const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+          for (let dz = 0; dz < sz; dz++) {
+            for (let dx = 0; dx < sz; dx++) {
+              if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
+                state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)].plagueInfected = false;
+              }
+            }
+          }
         }
       }
 
@@ -3594,8 +3718,22 @@ export function stepMaritime(state: GameState, dt: number): void {
           // Galley completed its voyage off the horizon
           toRemove.add(ship.id);
         } else {
-          // Fishing boat returned to wharf — unload catch and cast out again!
-          depositToStorage(state, 'fish', 1);
+          // Fishing boat returned to wharf — verify wharf still exists before unloading catch
+          const wharf = ship.homeBuildingId
+            ? state.buildings.find((b) => b.id === ship.homeBuildingId && b.type === 'fishing_wharf')
+            : state.buildings.find(
+                (b) =>
+                  b.type === 'fishing_wharf' &&
+                  Math.abs(b.x - ship.homeX) < 0.6 &&
+                  Math.abs(b.z - ship.homeZ) < 1.2,
+              );
+          if (!wharf) {
+            toRemove.add(ship.id);
+            continue;
+          }
+          if (wharf.workers > 0 && !wharf.onFire) {
+            depositToStorage(state, 'fish', 1);
+          }
           ship.phase = 'outbound';
           ship.targetX = Math.max(2, Math.min(state.gridSize - 2, ship.homeX + ((state.nextEntitySeq % 5) - 2) * 1.1));
           ship.targetZ = Math.min(state.gridSize - 1.4, ship.homeZ + 2.4);
@@ -3659,14 +3797,24 @@ export function triggerEarthquake(state: GameState): void {
 
 export function triggerPlagueOutbreak(state: GameState): void {
   const vulnerable = state.buildings.filter(
-    (b) => b.type === 'house' && !state.tiles[tileIndex(b.x, b.z, state.gridSize)].hospitalCoverage,
+    (b) =>
+      b.type === 'house' &&
+      b.houseTier >= 1 &&
+      !getHouseCoverage(state, b).hospitalCoverage,
   );
   if (vulnerable.length === 0) return;
 
   const targets = vulnerable.slice(0, Math.min(4, vulnerable.length));
   for (const h of targets) {
     h.plagueSeverity = Math.max(h.plagueSeverity ?? 0, 52);
-    state.tiles[tileIndex(h.x, h.z, state.gridSize)].plagueInfected = true;
+    const sz = h.size ?? BUILDINGS[h.type].footprint ?? 1;
+    for (let dz = 0; dz < sz; dz++) {
+      for (let dx = 0; dx < sz; dx++) {
+        if (inBounds(h.x + dx, h.z + dz, state.gridSize)) {
+          state.tiles[tileIndex(h.x + dx, h.z + dz, state.gridSize)].plagueInfected = true;
+        }
+      }
+    }
   }
   const desc = `${targets.length} residential blocks fell ill! Build a Grand Hospital or Doctor Clinics to cure the district.`;
   state.activeDisaster = {
@@ -3759,7 +3907,7 @@ function stepCampaignsAndRaids(state: GameState, dt: number): void {
         c.campaignId = null;
         c.experience = Math.min(100, c.experience + 24);
         c.morale = Math.min(100, c.morale + 10);
-        c.soldiers = Math.max(4, c.soldiers - Math.max(1, Math.round(camp.difficulty * 1.5)));
+        c.soldiers = Math.min(c.soldiers, Math.max(4, c.soldiers - Math.max(1, Math.round(camp.difficulty * 1.5))));
       }
     } else {
       camp.status = 'available';
@@ -3771,7 +3919,7 @@ function stepCampaignsAndRaids(state: GameState, dt: number): void {
         c.status = 'garrison';
         c.campaignId = null;
         c.morale = Math.max(30, c.morale - 15);
-        c.soldiers = Math.max(3, Math.floor(c.soldiers * 0.55));
+        c.soldiers = Math.min(c.soldiers, Math.max(1, Math.floor(c.soldiers * 0.55)));
       }
     }
     camp.assignedCohortIds = [];
@@ -3943,6 +4091,14 @@ export function applyDivineInterventions(state: GameState, force = false): strin
         b.crimeRisk = Math.min(100, b.crimeRisk + 28);
         if (infected < 4) {
           b.plagueSeverity = Math.min(100, (b.plagueSeverity ?? 0) + 45);
+          const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+          for (let dz = 0; dz < sz; dz++) {
+            for (let dx = 0; dx < sz; dx++) {
+              if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
+                state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)].plagueInfected = true;
+              }
+            }
+          }
           infected += 1;
         }
         if (!riotRoad) {
@@ -4030,7 +4186,14 @@ function stepMonthlyCycle(state: GameState): void {
 
   // Grain Dole monthly food consumption
   if (hasEdict(state, 'grain_dole')) {
-    if (withdrawFromStorage(state, 'bread', 4) < 4 && withdrawFromStorage(state, 'wheat', 4) < 4) {
+    const breadAvail = state.stockpile.bread ?? 0;
+    const wheatAvail = state.stockpile.wheat ?? 0;
+    if (breadAvail + wheatAvail >= 4) {
+      const fromBread = withdrawFromStorage(state, 'bread', 4);
+      if (fromBread < 4) {
+        withdrawFromStorage(state, 'wheat', 4 - fromBread);
+      }
+    } else {
       state.activeEdicts = state.activeEdicts.filter((e) => e !== 'grain_dole');
       pushChronicle(state, 'civic', 'Granaries emptied—Cura Annonae Grain Dole suspended.');
     }
@@ -4424,8 +4587,12 @@ function stepWildAnimals(state: GameState, dt: number): void {
 
     // If a building was placed under the animal, nudge it out toward open meadow
     if (curTile.buildingId || curTile.terrain === 'water' || curTile.terrain === 'cliff') {
-      a.state = 'walk';
-      a.timer = 0;
+      const hasPassableTarget =
+        a.state === 'walk' && isPassable(Math.floor(a.targetX), Math.floor(a.targetZ), curTile.elevation);
+      if (!hasPassableTarget) {
+        a.state = 'graze';
+        a.timer = 0;
+      }
     }
 
     if (a.state === 'graze') {
@@ -4604,10 +4771,11 @@ export interface CityAlert {
 }
 
 export function getCityAlerts(state: GameState): CityAlert[] {
-  const alerts: CityAlert[] = [];
+  const criticals: CityAlert[] = [];
+  const warnings: CityAlert[] = [];
 
   if (state.activeDisaster) {
-    alerts.push({
+    criticals.push({
       id: `disaster_${state.activeDisaster.type}`,
       severity: 'critical',
       label: state.activeDisaster.title,
@@ -4616,25 +4784,9 @@ export function getCityAlerts(state: GameState): CityAlert[] {
     });
   }
 
-  for (const b of state.buildings) {
-    if (b.onFire) {
-      alerts.push({ id: `fire_${b.id}`, severity: 'critical', label: `${BUILDINGS[b.type].name} on fire!`, x: b.x, z: b.z });
-    } else if (b.type === 'house' && (b.plagueSeverity ?? 0) >= 20) {
-      alerts.push({ id: `plague_${b.id}`, severity: 'critical', label: `Plague at (${b.x},${b.z})`, x: b.x, z: b.z });
-    } else if (b.type === 'house' && b.crimeRisk >= 60) {
-      alerts.push({ id: `crime_${b.id}`, severity: 'warning', label: `Unrest (${Math.round(b.crimeRisk)}%) at (${b.x},${b.z})`, x: b.x, z: b.z });
-    } else if (BUILDINGS[b.type].produces && b.logisticsStatus && b.logisticsStatus !== 'ok' && (b.workers > 0 || b.logisticsStatus === 'no_road')) {
-      const info = getBuildingLogisticsInfo(state, b);
-      alerts.push({ id: `logistics_${b.id}`, severity: 'warning', label: `${BUILDINGS[b.type].name}: ${info.label.replace(/^Blocked · /, '')}`, x: b.x, z: b.z });
-    } else if (BUILDINGS[b.type].workersRequired > 0 && b.workers === 0) {
-      alerts.push({ id: `staff_${b.id}`, severity: 'warning', label: `${BUILDINGS[b.type].name} needs workers`, x: b.x, z: b.z });
-    }
-    if (alerts.length >= 6) break;
-  }
-
   for (const w of state.walkers) {
     if ((isHostileRole(w.role) || w.role === 'rioter') && !w.koTimer) {
-      alerts.unshift({
+      criticals.push({
         id: `threat_${w.id}`,
         severity: 'critical',
         label:
@@ -4648,11 +4800,27 @@ export function getCityAlerts(state: GameState): CityAlert[] {
         x: Math.round(w.x),
         z: Math.round(w.z),
       });
-      if (alerts.length >= 6) break;
     }
   }
 
-  return alerts.slice(0, 6);
+  for (const b of state.buildings) {
+    if (b.onFire) {
+      criticals.push({ id: `fire_${b.id}`, severity: 'critical', label: `${BUILDINGS[b.type].name} on fire!`, x: b.x, z: b.z });
+    } else if (b.type === 'house' && (b.plagueSeverity ?? 0) >= 20) {
+      criticals.push({ id: `plague_${b.id}`, severity: 'critical', label: `Plague at (${b.x},${b.z})`, x: b.x, z: b.z });
+    } else if (warnings.length < 6) {
+      if (b.type === 'house' && b.crimeRisk >= 60) {
+        warnings.push({ id: `crime_${b.id}`, severity: 'warning', label: `Unrest (${Math.round(b.crimeRisk)}%) at (${b.x},${b.z})`, x: b.x, z: b.z });
+      } else if (BUILDINGS[b.type].produces && b.logisticsStatus && b.logisticsStatus !== 'ok' && (b.workers > 0 || b.logisticsStatus === 'no_road')) {
+        const info = getBuildingLogisticsInfo(state, b);
+        warnings.push({ id: `logistics_${b.id}`, severity: 'warning', label: `${BUILDINGS[b.type].name}: ${info.label.replace(/^Blocked · /, '')}`, x: b.x, z: b.z });
+      } else if (BUILDINGS[b.type].workersRequired > 0 && b.workers === 0) {
+        warnings.push({ id: `staff_${b.id}`, severity: 'warning', label: `${BUILDINGS[b.type].name} needs workers`, x: b.x, z: b.z });
+      }
+    }
+  }
+
+  return [...criticals, ...warnings].slice(0, 6);
 }
 
 export function toggleEdict(state: GameState, edictId: EdictId): { ok: boolean; reason?: string } {
@@ -4963,6 +5131,15 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
   parsed.weather ??= 'clear';
   parsed.weatherTimer ??= 26;
   parsed.nativeHarmony ??= 55;
+  parsed.sectorPriority ??= {
+    civic: 5,
+    services: 5,
+    logistics: 4,
+    agriculture: 4,
+    industry: 3,
+    culture: 3,
+    military: 4,
+  };
   parsed.monthsInDebt ??= 0;
   parsed.victoryAchieved ??= false;
   parsed.triumphalArchesEarned ??= parsed.campaigns.filter((c) => c.status === 'conquered').length;
@@ -5024,16 +5201,25 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
       parsed.gods[id].wrathText = GOD_TEMPLATES[id].wrathText;
     }
   }
+  recomputeCityFields(parsed);
   return parsed;
 }
 
+export function getScenarioDisplayName(scenarioId: string, biome?: ProvinceBiome): string {
+  if (scenarioId === 'sandbox') {
+    if (biome === 'northern') return 'Alpine Sandbox';
+    if (biome === 'arid') return 'Oasis Sandbox';
+    return 'Endless Sandbox';
+  }
+  return (SCENARIOS.find((s) => s.id === scenarioId) ?? SCENARIOS[0]).name;
+}
+
 function buildSaveSlotMeta(state: GameState, slotId: SaveSlotId, label?: string): SaveSlotMeta {
-  const scen = SCENARIOS.find((s) => s.id === state.scenarioId) ?? SCENARIOS[0];
   return {
     slotId,
     label: label ?? (slotId === 'autosave' ? 'Imperial Autosave' : `Province Charter ${slotId.replace('slot_', '')}`),
     scenarioId: state.scenarioId,
-    scenarioName: scen.name,
+    scenarioName: getScenarioDisplayName(state.scenarioId, state.biome),
     dateLabel: formatDate(state.year, state.month),
     population: state.totalPopulation,
     denarii: Math.round(state.denarii),
@@ -5097,12 +5283,14 @@ export async function saveGameToSlotAsync(
     localStorage.setItem(`${slotStorageKey(slotId)}_meta`, JSON.stringify(meta));
     lsOk = true;
   } catch {
-    // If localStorage is full, remove its stale copy for this slot while IndexedDB holds the full archive cleanly!
-    try {
-      localStorage.removeItem(slotStorageKey(slotId));
-      localStorage.setItem(`${slotStorageKey(slotId)}_meta`, JSON.stringify(meta));
-    } catch {
-      // ignore
+    // Only clear stale localStorage payload if IndexedDB succeeded in storing the full archive
+    if (idbOk) {
+      try {
+        localStorage.removeItem(slotStorageKey(slotId));
+        localStorage.setItem(`${slotStorageKey(slotId)}_meta`, JSON.stringify(meta));
+      } catch {
+        // ignore
+      }
     }
   }
   return idbOk || lsOk;
@@ -5122,9 +5310,27 @@ export function loadGameFromSlot(slotId: SaveSlotId = 'autosave'): GameState | n
 
 export async function loadGameFromSlotAsync(slotId: SaveSlotId = 'autosave'): Promise<GameState | null> {
   const idbRec = await idbGetSave(slotId);
+  let lsSavedAt = -Infinity;
+  try {
+    const metaRaw = localStorage.getItem(`${slotStorageKey(slotId)}_meta`);
+    if (metaRaw) {
+      const meta = JSON.parse(metaRaw) as Partial<SaveSlotMeta>;
+      if (typeof meta.savedAt === 'number') lsSavedAt = meta.savedAt;
+    }
+  } catch {
+    // ignore corrupt meta
+  }
+  const idbSavedAt = idbRec?.meta?.savedAt ?? -Infinity;
+  if (lsSavedAt > idbSavedAt) {
+    const fromLs = loadGameFromSlot(slotId);
+    if (fromLs) return fromLs;
+  }
   if (idbRec?.payload) {
     const unpacked = unpackGameStateRaw(idbRec.payload);
-    if (unpacked) return hydrateLoadedState(unpacked);
+    if (unpacked) {
+      const hydrated = hydrateLoadedState(unpacked);
+      if (hydrated) return hydrated;
+    }
   }
   return loadGameFromSlot(slotId);
 }
@@ -5155,8 +5361,8 @@ export async function deleteSaveSlotAsync(slotId: SaveSlotId): Promise<boolean> 
 
 export function listSaveSlots(): SaveSlotMeta[] {
   const results: SaveSlotMeta[] = [];
-  try {
-    for (const slotId of SAVE_SLOT_IDS) {
+  for (const slotId of SAVE_SLOT_IDS) {
+    try {
       const metaRaw = localStorage.getItem(`${slotStorageKey(slotId)}_meta`);
       if (metaRaw) {
         results.push(JSON.parse(metaRaw) as SaveSlotMeta);
@@ -5165,12 +5371,11 @@ export function listSaveSlots(): SaveSlotMeta[] {
         if (stateRaw) {
           const parsed = unpackGameStateRaw(JSON.parse(stateRaw));
           if (!parsed) continue;
-          const scen = SCENARIOS.find((s) => s.id === parsed.scenarioId) ?? SCENARIOS[0];
           results.push({
             slotId,
             label: slotId === 'autosave' ? 'Imperial Autosave' : `Province Charter ${slotId.replace('slot_', '')}`,
             scenarioId: parsed.scenarioId ?? 'tarraco',
-            scenarioName: scen.name,
+            scenarioName: getScenarioDisplayName(parsed.scenarioId ?? 'tarraco', parsed.biome),
             dateLabel: formatDate(parsed.year ?? 112, parsed.month ?? 4),
             population: parsed.totalPopulation ?? 0,
             denarii: Math.round(parsed.denarii ?? 0),
@@ -5178,9 +5383,9 @@ export function listSaveSlots(): SaveSlotMeta[] {
           });
         }
       }
+    } catch {
+      continue;
     }
-  } catch {
-    return results;
   }
   results.sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
   return results;

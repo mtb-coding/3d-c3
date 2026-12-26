@@ -52,13 +52,12 @@ export function getBridgeSpanAxis(
     const nt = state.tiles[tileIndex(nx, nz, state.gridSize)];
     const nb = nt.buildingId ? byId.get(nt.buildingId) : null;
     if (nb) {
-      if (nb.type === b.type) return 10;
+      if (BRIDGE_TYPE_SET.has(nb.type)) return 10;
       if (
-        !BRIDGE_TYPE_SET.has(nb.type) &&
-        (nb.type === 'road' ||
-          nb.type === 'plaza' ||
-          nb.type === 'gatehouse' ||
-          nb.type === 'roadblock')
+        nb.type === 'road' ||
+        nb.type === 'plaza' ||
+        nb.type === 'gatehouse' ||
+        nb.type === 'roadblock'
       ) {
         return 6;
       }
@@ -89,7 +88,7 @@ export function getRoadBridgeRampInfo(
   const tile = state.tiles[tileIndex(x, z, state.gridSize)];
   if (!tile || !tile.buildingId) return null;
   const selfB = byId.get(tile.buildingId);
-  if (!selfB || !RAMPABLE_ROAD_SET.has(selfB.type)) return null;
+  if (!selfB || !RAMPABLE_ROAD_SET.has(selfB.type) || (selfB.size ?? 1) !== 1) return null;
 
   const baseGroundY = Math.max(0, tile.elevation ?? 0);
   const candidates: { dir: CardinalDir; dx: number; dz: number; requiredAxis: 'EW' | 'NS' }[] = [
