@@ -20,7 +20,7 @@ if %ERRORLEVEL% NEQ 0 (
 
 if not exist "node_modules\.bin\vite.cmd" if not exist "node_modules\vite\bin\vite.js" (
     echo [1/3] Installing npm dependencies...
-    call npm install --include=dev
+    call npm install --include=dev --legacy-peer-deps
     if !ERRORLEVEL! NEQ 0 (
         echo [ERROR] npm install failed.
         pause
@@ -28,7 +28,7 @@ if not exist "node_modules\.bin\vite.cmd" if not exist "node_modules\vite\bin\vi
     )
     if not exist "node_modules\.bin\vite.cmd" if not exist "node_modules\vite\bin\vite.js" (
         echo [ERROR] vite is still missing after npm install.
-        echo Run manually: npm install --include=dev
+        echo Run manually: npm install --include=dev --legacy-peer-deps
         pause
         exit /b 1
     )
