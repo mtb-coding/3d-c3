@@ -5,11 +5,14 @@ import {
   createInitialCampaigns,
   createInitialTradeCities,
   DILEMMA_TEMPLATES,
+  FESTIVAL_TIERS,
   FOOD_RESOURCES,
   GOD_TEMPLATES,
   HOUSING_TIERS,
   IMPERIAL_EDICTS,
   MARKET_SHOCK_TEMPLATES,
+  MAX_HOUSING_TIER,
+  PATRICIAN_MIN_TIER,
   RESOURCE_LIST,
   RESOURCES,
   SCENARIOS,
@@ -17,11 +20,13 @@ import {
 import type {
   BuildingCategory,
   BuildingEntity,
+  BuildingLogisticsStatus,
   BuildingType,
   CampaignPosture,
   CareerProfile,
   CohortType,
   EdictId,
+  FestivalSize,
   FormationType,
   GameState,
   GodId,
@@ -37,13 +42,48 @@ import type {
   WalkerRole,
   WeatherType,
 } from './types';
+import {
+  idbDeleteSave,
+  idbGetSave,
+  idbListSaveMetas,
+  idbPutSave,
+  packGameStateCompact,
+  unpackGameStateRaw,
+  type SaveFileEnvelope,
+} from './saveStorage';
 import { inBounds, tileIndex } from './worldGen';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const SAVE_KEY = 'aurelia_roman_save_v1';
 const CAREER_KEY = 'aurelia_career_v1';
 
-const ROAD_WALKABLE_TYPES: BuildingType[] = ['road', 'plaza', 'bridge', 'gatehouse', 'roadblock'];
+const BRIDGE_TYPES: ReadonlySet<BuildingType> = new Set(['low_bridge', 'bridge', 'covered_bridge']);
+export const ROAD_OPTIONAL_WORKPLACES: ReadonlySet<BuildingType> = new Set(['fountain', 'reservoir']);
+export const FIREPROOF_BUILDINGS: ReadonlySet<BuildingType> = new Set([
+  'reservoir',
+  'fountain',
+  'well',
+  'aqueduct',
+  'road',
+  'plaza',
+  'garden',
+  'triumphal_arch',
+  'wall',
+  'gatehouse',
+  'bridge',
+  'covered_bridge',
+  'roadblock',
+  'ruins',
+]);
+const ROAD_WALKABLE_TYPES: BuildingType[] = [
+  'road',
+  'plaza',
+  'low_bridge',
+  'bridge',
+  'covered_bridge',
+  'gatehouse',
+  'roadblock',
+];
 const ROADBLOCK_FILTERED_ROLES: WalkerRole[] = [
   'market_trader',
   'bath_attendant',
@@ -349,6 +389,14 @@ export function isBuildingAdjacentToWater(state: GameState, b: BuildingEntity): 
   return false;
 }
 
+export function getServedGodsCount(state: GameState): number {
+  let count = 0;
+  for (const g of Object.values(state.gods)) {
+    if (g.temples > 0) count += 1;
+  }
+  return count;
+}
+
 export function getHouseCoverage(state: GameState, house: BuildingEntity) {
   const sz = house.size ?? 1;
   const n = state.gridSize;
@@ -362,6 +410,7 @@ export function getHouseCoverage(state: GameState, house: BuildingEntity) {
   let schoolCoverage = false;
   let educationCoverage = false;
   let entertainmentCoverage = false;
+  let grandEntertainmentCoverage = false;
   let marketCoverage = false;
 
   for (let dz = 0; dz < sz; dz++) {
@@ -380,6 +429,7 @@ export function getHouseCoverage(state: GameState, house: BuildingEntity) {
       if (t.schoolCoverage) schoolCoverage = true;
       if (t.educationCoverage) educationCoverage = true;
       if (t.entertainmentCoverage) entertainmentCoverage = true;
+      if (t.grandEntertainmentCoverage) grandEntertainmentCoverage = true;
       if (t.marketCoverage) marketCoverage = true;
     }
   }
@@ -395,6 +445,7 @@ export function getHouseCoverage(state: GameState, house: BuildingEntity) {
     schoolCoverage,
     educationCoverage,
     entertainmentCoverage,
+    grandEntertainmentCoverage,
     marketCoverage,
   };
 }
@@ -415,6 +466,7 @@ export function recomputeCityFields(state: GameState): void {
     t.schoolCoverage = (st?.school ?? 0) > 0;
     t.educationCoverage = (st?.education ?? 0) > 0;
     t.entertainmentCoverage = (st?.entertainment ?? 0) > 0;
+    t.grandEntertainmentCoverage = (st?.grandEntertainment ?? 0) > 0;
     t.marketCoverage = (st?.market ?? 0) > 0;
     t.plagueInfected = false;
   }
@@ -534,9 +586,15 @@ export function recomputeCityFields(state: GameState): void {
       for (const g of godIds) state.gods[g].temples += 1;
     }
 
-    // Desirability propagation
+    // Desirability propagation (merged 2x2 Grand Gardens & Grand Plazas project richer civic appeal!)
     if (def.desirability !== 0 && def.desirabilityRadius > 0) {
-      const r = def.desirabilityRadius;
+      const isMergedDecor = sz === 2 && (b.type === 'garden' || b.type === 'plaza');
+      const r = isMergedDecor ? def.desirabilityRadius + 2 : def.desirabilityRadius;
+      const baseAppeal = isMergedDecor
+        ? b.type === 'garden'
+          ? 14
+          : 10
+        : def.desirability;
       for (let dz = -r; dz <= r + (sz - 1); dz++) {
         for (let dx = -r; dx <= r + (sz - 1); dx++) {
           const nx = b.x + dx;
@@ -545,7 +603,7 @@ export function recomputeCityFields(state: GameState): void {
           const dist = Math.hypot(nx - cx, nz - cz);
           if (dist <= r + 0.45) {
             const falloff = Math.max(0.25, 1 - dist / (r + 1.2));
-            state.tiles[tileIndex(nx, nz, n)].desirability += Math.round(def.desirability * falloff);
+            state.tiles[tileIndex(nx, nz, n)].desirability += Math.round(baseAppeal * falloff);
           }
         }
       }
@@ -571,7 +629,9 @@ export function recomputeCityFields(state: GameState): void {
     if (b.type === 'fountain' && !b.onFire) {
       const piped = isInReservoirPipeRange(cx, cz);
       b.watered = piped;
-      if (piped) {
+      // Authentic Caesar III: Fountains require no road, but need pipe pressure AND workers from the city labor pool
+      const staffed = def.workersRequired <= 0 || b.workers >= 1;
+      if (piped && staffed) {
         const r = def.serviceRadius;
         for (let dz = -r; dz <= r; dz++) {
           for (let dx = -r; dx <= r; dx++) {
@@ -639,12 +699,137 @@ export function recomputeCityFields(state: GameState): void {
             else if (b.type === 'academy') {
               tile.educationCoverage = true;
               tile.schoolCoverage = true;
-            } else if (isVenue) tile.entertainmentCoverage = true;
-            else if (b.type === 'market') tile.marketCoverage = true;
+            } else if (isVenue) {
+              tile.entertainmentCoverage = true;
+              if (b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') {
+                tile.grandEntertainmentCoverage = true;
+              }
+            } else if (b.type === 'market') tile.marketCoverage = true;
           }
         }
       }
     }
+  }
+
+  refreshBuildingLogisticsStatuses(state, byId);
+}
+
+export interface BuildingLogisticsInfo {
+  status: BuildingLogisticsStatus;
+  label: string;
+  detail: string;
+}
+
+export function getBuildingLogisticsInfo(
+  state: GameState,
+  b: BuildingEntity,
+  byIdArg?: Map<string, BuildingEntity>,
+): BuildingLogisticsInfo {
+  const def = BUILDINGS[b.type];
+  if (!def.produces || b.onFire) {
+    return { status: 'ok', label: 'Operational', detail: '' };
+  }
+
+  const byId = byIdArg ?? new Map(state.buildings.map((item) => [item.id, item]));
+  const adjRoads = getAdjacentRoadsForBuilding(state, b, false, byId);
+  if (adjRoads.length === 0) {
+    return {
+      status: 'no_road',
+      label: 'Blocked · No Road',
+      detail: 'Connect a road beside this building so carts can haul goods.',
+    };
+  }
+
+  const outRes = def.produces;
+  const isFoodOut = RESOURCES[outRes].isFood;
+  const storageNoun = isFoodOut ? 'Granary' : 'Warehouse';
+  const matchesOutStorage = (t: BuildingEntity) =>
+    !t.onFire &&
+    (isFoodOut ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor') &&
+    (t.storageOrders?.[outRes] ?? 'accept') !== 'refuse' &&
+    (t.storageOrders?.[outRes] ?? 'accept') !== 'empty';
+
+  const anyAcceptingStorage = findRoadReachableBuilding(
+    state,
+    b,
+    MAX_LOGISTICS_WALK_STEPS,
+    byId,
+    matchesOutStorage,
+  );
+  if (!anyAcceptingStorage) {
+    return {
+      status: 'no_storage',
+      label: `Blocked · No ${storageNoun}`,
+      detail: `Connect an accepting ${storageNoun}${isFoodOut ? '' : ' or Harbor'} by road to haul ${RESOURCES[outRes].name}.`,
+    };
+  }
+
+  const openSpaceStorage = findRoadReachableBuilding(
+    state,
+    b,
+    MAX_LOGISTICS_WALK_STEPS,
+    byId,
+    (t) => matchesOutStorage(t) && getWarehouseTotalUnits(t) < (BUILDINGS[t.type].storageCapacity ?? 60),
+  );
+  if (!openSpaceStorage) {
+    return {
+      status: 'storage_full',
+      label: `Blocked · ${storageNoun} Full`,
+      detail: `All road-connected ${storageNoun.toLowerCase()} storage is full. Add storage or export surplus.`,
+    };
+  }
+
+  if (def.consumes && b.inputBuffer < 1) {
+    const inRes = def.consumes;
+    const isFoodIn = RESOURCES[inRes].isFood;
+    const inStorageNoun = isFoodIn ? 'Granary' : 'Warehouse';
+    const hasFetchCartEnRoute = state.walkers.some(
+      (w) =>
+        w.role === 'cart_pusher' &&
+        w.cartTask === 'fetch_input' &&
+        w.homeBuildingId === b.id &&
+        !w.koTimer,
+    );
+    if (!hasFetchCartEnRoute) {
+      const reachableInput = findRoadReachableBuilding(
+        state,
+        b,
+        MAX_LOGISTICS_WALK_STEPS,
+        byId,
+        (t) =>
+          !t.onFire &&
+          (isFoodIn ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor') &&
+          (t.localInventory?.[inRes] ?? 0) >= 1,
+      );
+      if (!reachableInput) {
+        return {
+          status: 'no_input',
+          label: `Blocked · Needs ${RESOURCES[inRes].name}`,
+          detail: `No road-connected ${inStorageNoun} holds ${RESOURCES[inRes].name} for carts to fetch.`,
+        };
+      }
+    }
+  }
+
+  return {
+    status: 'ok',
+    label: 'Road Logistics Active',
+    detail: `Connected by road to ${BUILDINGS[openSpaceStorage.building.type].name} (${openSpaceStorage.steps} steps).`,
+  };
+}
+
+function refreshBuildingLogisticsStatuses(
+  state: GameState,
+  byIdArg?: Map<string, BuildingEntity>,
+): void {
+  const byId = byIdArg ?? new Map(state.buildings.map((item) => [item.id, item]));
+  for (const b of state.buildings) {
+    const def = BUILDINGS[b.type];
+    if (!def.produces) {
+      b.logisticsStatus = undefined;
+      continue;
+    }
+    b.logisticsStatus = getBuildingLogisticsInfo(state, b, byId).status;
   }
 }
 
@@ -723,36 +908,43 @@ export function canPlaceBuilding(
       const tile = state.tiles[tileIndex(tx, tz, state.gridSize)];
       const existing = tile.buildingId ? state.buildings.find((b) => b.id === tile.buildingId) : null;
 
-      // Upgrade road -> plaza, roadblock, gatehouse, OR build elevated Aqueduct arch over road/plaza!
+      const isBridge = BRIDGE_TYPES.has(type);
+      // Upgrade road -> plaza, roadblock, gatehouse; upgrade bridge -> another bridge type; OR build elevated Aqueduct arch over road/plaza!
       const canUpgradeRoad =
         footprint === 1 &&
         existing &&
         existing.type === 'road' &&
         (type === 'plaza' || type === 'roadblock' || type === 'gatehouse');
+      const canUpgradeBridge =
+        footprint === 1 &&
+        isBridge &&
+        existing &&
+        BRIDGE_TYPES.has(existing.type) &&
+        existing.type !== type;
       const canAqueductCrossRoad =
         type === 'aqueduct' &&
         existing &&
         (existing.type === 'road' || existing.type === 'plaza') &&
         !tile.hasAqueduct;
 
-      if (tile.buildingId && !canUpgradeRoad && !canAqueductCrossRoad) {
+      if (tile.buildingId && !canUpgradeRoad && !canUpgradeBridge && !canAqueductCrossRoad) {
         return {
           ok: false,
           reason: footprint > 1 ? `Needs open ${footprint}×${footprint} plot` : 'Tile occupied',
         };
       }
 
-      if (type === 'bridge') {
-        if (tile.terrain !== 'water') return { ok: false, reason: 'Must place on water' };
+      if (isBridge) {
+        if (tile.terrain !== 'water') return { ok: false, reason: 'Must place on river or lake water' };
         const anchored = dirs.some(([adx, adz]) => {
           const nx = tx + adx;
           const nz = tz + adz;
           if (!inBounds(nx, nz, state.gridSize)) return false;
           const nt = state.tiles[tileIndex(nx, nz, state.gridSize)];
           const nb = nt.buildingId ? state.buildings.find((b) => b.id === nt.buildingId) : null;
-          return nt.terrain !== 'water' || nb?.type === 'bridge';
+          return nt.terrain !== 'water' || (nb != null && BRIDGE_TYPES.has(nb.type));
         });
-        if (!anchored) return { ok: false, reason: 'Must connect to bank or bridge' };
+        if (!anchored) return { ok: false, reason: 'Must connect to shore or bridge' };
         return { ok: true };
       }
 
@@ -795,8 +987,8 @@ export function canPlaceBuilding(
 
       if (tile.terrain === 'water') return { ok: false, reason: 'Cannot build on water' };
 
-      // Classic Caesar 3: Pottery Workshops must be built next to a river / water edge
-      if (type === 'pottery_workshop') {
+      // Authentic Caesar 3: Clay Pits must be built next to a river/water edge; Pottery Workshops can be built anywhere!
+      if (type === 'clay_pit') {
         if (tile.terrain === 'rock') return { ok: false, reason: 'Cannot build on rock' };
         if (
           dirs.some(([adx, adz]) => {
@@ -822,10 +1014,12 @@ export function canPlaceBuilding(
         continue;
       }
 
-      // Authentic Caesar 3: Iron Mines & Marble Quarries can be built NEXT TO or overlapping rock/mountain cliffs
+      // Authentic Caesar 3: Iron Mines & Marble Quarries must sit on open ground ADJACENT to rock/mountain cliffs (never INSIDE rock!)
       if (type === 'iron_mine' || type === 'marble_quarry') {
+        if (tile.terrain === 'rock') {
+          return { ok: false, reason: 'Cannot build inside mountain rock (build next to it)' };
+        }
         if (
-          tile.terrain === 'rock' ||
           dirs.some(([adx, adz]) => {
             const nx = tx + adx;
             const nz = tz + adz;
@@ -870,8 +1064,8 @@ export function canPlaceBuilding(
   if ((type === 'harbor' || type === 'fishing_wharf') && !hasCoastOrWaterEdge) {
     return { ok: false, reason: 'Must touch coast or water' };
   }
-  if (type === 'pottery_workshop' && !hasRiverEdge) {
-    return { ok: false, reason: 'Must be built next to a river' };
+  if (type === 'clay_pit' && !hasRiverEdge) {
+    return { ok: false, reason: 'Must be built next to river or water' };
   }
   if ((type === 'iron_mine' || type === 'marble_quarry') && !hasRockOrCliffNeighbor) {
     return { ok: false, reason: 'Must be built next to rock or mountain' };
@@ -890,12 +1084,68 @@ export function canPlaceBuilding(
   return { ok: true };
 }
 
+/**
+ * Auto-orients a building's front facade (+Z in local mesh space) toward an adjacent road.
+ * Mapping under Three.js rotation.y = rotation * PI/2:
+ *   0 = South (+Z), 1 = East (+X), 2 = North (-Z), 3 = West (-X).
+ * When multiple sides touch roads (e.g. a corner lot), picks the side with the most adjacent
+ * road tiles or flips a deterministic coin among tied sides.
+ */
+export function computeRoadFacingRotation(
+  state: GameState,
+  x: number,
+  z: number,
+  size = 1,
+): number | null {
+  const n = state.gridSize;
+  const byId = new Map<string, BuildingEntity>();
+  for (const b of state.buildings) byId.set(b.id, b);
+
+  const isRoadTile = (tx: number, tz: number): boolean => {
+    if (!inBounds(tx, tz, n)) return false;
+    const bid = state.tiles[tileIndex(tx, tz, n)].buildingId;
+    if (!bid) return false;
+    const nb = byId.get(bid);
+    return Boolean(nb && isWalkableRoadType(nb.type));
+  };
+
+  const countSidesAtDist = (dist: number): number[] => {
+    let south = 0; // +Z -> rot 0
+    let east = 0;  // +X -> rot 1
+    let north = 0; // -Z -> rot 2
+    let west = 0;  // -X -> rot 3
+    for (let i = 0; i < size; i++) {
+      if (isRoadTile(x + i, z + size - 1 + dist)) south++;
+      if (isRoadTile(x + size - 1 + dist, z + i)) east++;
+      if (isRoadTile(x + i, z - dist)) north++;
+      if (isRoadTile(x - dist, z + i)) west++;
+    }
+    return [south, east, north, west];
+  };
+
+  for (const dist of [1, 2]) {
+    const counts = countSidesAtDist(dist);
+    const maxCount = Math.max(...counts);
+    if (maxCount > 0) {
+      const tied: number[] = [];
+      for (let rot = 0; rot < 4; rot++) {
+        if (counts[rot] === maxCount) tied.push(rot);
+      }
+      if (tied.length === 1) return tied[0];
+      // Deterministic coin flip across tied road sides so corners vary naturally
+      const hash = Math.abs(x * 7 + z * 13 + size * 3);
+      return tied[hash % tied.length];
+    }
+  }
+  return null;
+}
+
 export function placeBuilding(
   state: GameState,
   type: BuildingType,
   x: number,
   z: number,
-  rotation = 0,
+  rotation?: number,
   dedicatedGod?: GodId,
 ): { ok: boolean; building?: BuildingEntity; reason?: string } {
   const check = canPlaceBuilding(state, type, x, z);
@@ -934,6 +1184,8 @@ export function placeBuilding(
     god = sorted[0];
   }
 
+  const resolvedRotation =
+    rotation !== undefined ? rotation : (computeRoadFacingRotation(state, x, z, footprint) ?? 0);
   const maxHp = def.maxHp ?? 100;
   const building: BuildingEntity = {
     id: `b_${state.nextEntitySeq++}`,
@@ -941,7 +1193,7 @@ export function placeBuilding(
     x,
     z,
     size: footprint,
-    rotation: ((rotation % 4) + 4) % 4,
+    rotation: ((resolvedRotation % 4) + 4) % 4,
     hp: maxHp,
     maxHp,
     fireRisk: 0,
@@ -949,8 +1201,8 @@ export function placeBuilding(
     crimeRisk: 0,
     onFire: false,
     workers: 0,
-    roadConnected: false,
-    hasLaborAccess: false,
+    roadConnected: ROAD_OPTIONAL_WORKPLACES.has(type),
+    hasLaborAccess: ROAD_OPTIONAL_WORKPLACES.has(type),
     // Authentic Caesar 3: residential plots begin as Vacant Lots (tier 0, 0 residents) until immigrants settle!
     houseTier: type === 'house' ? 0 : 1,
     residents: 0,
@@ -1032,8 +1284,25 @@ export function placeBuilding(
     });
   }
 
+  if (type === 'garden' || type === 'plaza') {
+    tryMergeGardensAndPlazas(state);
+  }
+
   allocateWorkforce(state);
   recomputeCityFields(state);
+
+  // Authentic Caesar III: newly placed road-connected workplaces immediately dispatch a visible Employee Finder (labor_seeker)
+  if (def.workersRequired > 0 && !ROAD_OPTIONAL_WORKPLACES.has(type)) {
+    const byId = new Map<string, BuildingEntity>();
+    for (const item of state.buildings) byId.set(item.id, item);
+    const adj = getAdjacentRoadsForBuilding(state, building, true, byId);
+    if (adj.length > 0 && state.walkers.filter((w) => w.role === 'labor_seeker' && !w.koTimer).length < 24) {
+      spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, building.id, {
+        stepsRemaining: MAX_LABOR_WALK_STEPS,
+        maxSteps: MAX_LABOR_WALK_STEPS,
+      });
+    }
+  }
   return { ok: true, building };
 }
 
@@ -1124,7 +1393,8 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
   }
   const b = state.buildings[idx];
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
-  const refund = Math.round(BUILDINGS[b.type].cost * 0.4);
+  const refundMult = b.type === 'garden' || b.type === 'plaza' ? sz * sz : 1;
+  const refund = Math.round(BUILDINGS[b.type].cost * 0.4 * refundMult);
   state.denarii += refund;
   state.buildings.splice(idx, 1);
   for (let dz = 0; dz < sz; dz++) {
@@ -1164,20 +1434,38 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
   return { ok: true, refund };
 }
 
+export const MAX_LABOR_WALK_STEPS = 44;
+
+/**
+ * Pure Caesar III road-network commute efficiency curve.
+ * Nearby workers (<=14 road tiles) work at 100%; moderate commutes (15..28) taper to 70%;
+ * distant workplaces (29..44 road tiles) drop down to 35% efficiency.
+ */
+export function computeLaborEfficiency(roadSteps: number): number {
+  if (roadSteps <= 14) return 1.0;
+  if (roadSteps <= 28) {
+    return Number((1.0 - ((roadSteps - 14) / 14) * 0.3).toFixed(3));
+  }
+  const clamped = Math.min(MAX_LABOR_WALK_STEPS, roadSteps);
+  return Number((0.7 - ((clamped - 28) / (MAX_LABOR_WALK_STEPS - 28)) * 0.35).toFixed(3));
+}
+
 export function allocateWorkforce(state: GameState): void {
   const n = state.gridSize;
   const byId = new Map<string, BuildingEntity>();
   let pop = 0;
   let patricianCount = 0;
-  const populatedHouses: BuildingEntity[] = [];
+  const occupiedHouses: BuildingEntity[] = [];
 
   for (const b of state.buildings) {
     byId.set(b.id, b);
     if (b.type === 'house' && b.houseTier >= 1 && b.residents > 0) {
       pop += b.residents;
-      populatedHouses.push(b);
-      // Classic Caesar 3 Patrician Labor Tension: Tier 5–6 Patrician Estates do not supply manual labor
-      if (b.houseTier >= 5) {
+      occupiedHouses.push(b);
+      // Classic Caesar 3 Patrician Labor Tension: Tier 10-12 Patrician Estates do not add manual labor
+      // to the global workforce pool, though occupied villas still count as residential road nodes
+      // so Patrician-quarter prefectures, markets, and venues can draw from the city's plebeian pool.
+      if (b.houseTier >= PATRICIAN_MIN_TIER) {
         patricianCount += b.residents;
       }
     }
@@ -1186,15 +1474,16 @@ export function allocateWorkforce(state: GameState): void {
 
   // Synchronize Population Age Demographics (Youth / Working Plebeian Adults / Elders / Patrician Elite)
   const youthPct = state.demographics?.youthPct ?? 26;
-  const workerPct = state.demographics?.workerPct ?? 60;
-  const elderPct = Math.max(5, 100 - youthPct - workerPct);
+  const rawWorkerPct = state.demographics?.workerPct ?? 60;
+  const elderPct = Math.max(5, 100 - youthPct - rawWorkerPct);
+  const workingPct = Math.max(40, 100 - youthPct - elderPct);
   const youthCount = Math.round((pop * youthPct) / 100);
   const elderCount = Math.round((pop * elderPct) / 100);
-  const adultCount = Math.max(0, pop - youthCount - elderCount);
-  const plebeianWorkers = Math.max(0, adultCount - Math.round(patricianCount * 0.75));
+  const plebeianPop = Math.max(0, pop - patricianCount);
+  const plebeianWorkers = Math.round((plebeianPop * workingPct) / 100);
   state.demographics = {
     youthPct,
-    workerPct: 100 - youthPct - elderPct,
+    workerPct: workingPct,
     elderPct,
     youthCount,
     workerCount: plebeianWorkers,
@@ -1206,11 +1495,11 @@ export function allocateWorkforce(state: GameState): void {
   const workforce = Math.floor(plebeianWorkers * levyMult);
   state.totalWorkforce = workforce;
 
-  // Authentic Caesar 3 Labor Access BFS:
-  // Any road tile within 2 tiles of a populated house seeds the labor road network (up to 52 road steps for large maps).
+  // Authentic Caesar 3 Road-Network Labor Access BFS (strictly follows roads/bridges — never Euclidean radius!):
+  // Any road tile within 2 tiles of an occupied house seeds the labor road network up to MAX_LABOR_WALK_STEPS.
   const laborRoadDist = new Map<number, number>();
   const bfsQueue: number[] = [];
-  for (const h of populatedHouses) {
+  for (const h of occupiedHouses) {
     const hsz = h.size ?? 1;
     for (let dz = -2; dz <= hsz + 1; dz++) {
       for (let dx = -2; dx <= hsz + 1; dx++) {
@@ -1240,7 +1529,7 @@ export function allocateWorkforce(state: GameState): void {
   while (head < bfsQueue.length) {
     const curIdx = bfsQueue[head++];
     const d = laborRoadDist.get(curIdx) ?? 0;
-    if (d >= 52) continue;
+    if (d >= MAX_LABOR_WALK_STEPS) continue;
     const cx = curIdx % n;
     const cz = (curIdx - cx) / n;
     for (const [dx, dz] of dirs) {
@@ -1259,38 +1548,147 @@ export function allocateWorkforce(state: GameState): void {
     }
   }
 
-  const prioritized = state.buildings
-    .filter((b) => BUILDINGS[b.type].workersRequired > 0)
-    .sort((a, b) => {
-      const pa = state.sectorPriority[BUILDINGS[a.type].category as BuildingCategory] ?? 3;
-      const pb = state.sectorPriority[BUILDINGS[b.type].category as BuildingCategory] ?? 3;
-      return pb - pa;
-    });
+  // Helper: detect if an occupied house sits directly next door (within 2 tiles of the workplace footprint)
+  const hasDoorstepHouse = (b: BuildingEntity): boolean => {
+    const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+    for (const h of occupiedHouses) {
+      const hsz = h.size ?? 1;
+      const dx = Math.max(0, h.x - (b.x + sz - 1), b.x - (h.x + hsz - 1));
+      const dz = Math.max(0, h.z - (b.z + sz - 1), b.z - (h.z + hsz - 1));
+      if (dx <= 2 && dz <= 2) return true;
+    }
+    return false;
+  };
 
+  const workplaces = state.buildings.filter((b) => BUILDINGS[b.type].workersRequired > 0);
   let totalRequired = 0;
-  for (const b of prioritized) {
+  for (const b of workplaces) {
     totalRequired += BUILDINGS[b.type].workersRequired;
+    if (ROAD_OPTIONAL_WORKPLACES.has(b.type)) {
+      // Authentic Caesar III: Fountains (and reservoirs) do not require road access and draw from global labor pool
+      b.roadConnected = true;
+      b.hasLaborAccess = true;
+      b.laborDistance = 0;
+      b.laborEfficiency = 1.0;
+      continue;
+    }
     const adjRoads = getAdjacentRoadsForBuilding(state, b, false, byId);
     b.roadConnected = adjRoads.length > 0;
-    const connectedToHousing = adjRoads.some((r) => laborRoadDist.has(tileIndex(r.x, r.z, n)));
+    let minRoadSteps = Infinity;
+    for (const r of adjRoads) {
+      const dist = laborRoadDist.get(tileIndex(r.x, r.z, n));
+      if (dist !== undefined && dist < minRoadSteps) {
+        minRoadSteps = dist;
+      }
+    }
+    // If an occupied house sits directly next door to a road-connected workplace, treat as 0 steps!
+    if (b.roadConnected && minRoadSteps > 0 && hasDoorstepHouse(b)) {
+      minRoadSteps = 0;
+    }
+    const connectedToHousing = minRoadSteps < Infinity;
     b.hasLaborAccess = b.roadConnected && (connectedToHousing || (b.laborAccessTimer ?? 0) > 0);
+    if (connectedToHousing) {
+      b.laborDistance = minRoadSteps;
+      b.laborEfficiency = computeLaborEfficiency(minRoadSteps);
+    } else if (b.hasLaborAccess) {
+      const walkedDist = b.laborDistance ?? 30;
+      b.laborDistance = walkedDist;
+      b.laborEfficiency = computeLaborEfficiency(walkedDist);
+    } else {
+      b.laborDistance = undefined;
+      b.laborEfficiency = 0;
+    }
   }
   state.totalJobsRequired = totalRequired;
 
+  // Group workplaces by priority tier (5 down to 1) and distribute labor proportionally within each tier
+  // so minor labor fluctuations scale sectors smoothly instead of abruptly dropping buildings to 0 workers.
+  const byPriority = new Map<number, BuildingEntity[]>();
+  for (const b of workplaces) {
+    const p = state.sectorPriority[BUILDINGS[b.type].category as BuildingCategory] ?? 3;
+    const list = byPriority.get(p);
+    if (list) list.push(b);
+    else byPriority.set(p, [b]);
+  }
+  const priorityLevels = [...byPriority.keys()].sort((a, b) => b - a);
+
   let remaining = workforce;
   let staffChanged = false;
-  for (const b of prioritized) {
-    const prevWorkers = b.workers;
-    if (!b.hasLaborAccess) {
-      b.workers = 0;
-    } else {
-      const req = BUILDINGS[b.type].workersRequired;
-      const assigned = Math.min(req, remaining);
-      b.workers = assigned;
-      remaining -= assigned;
+  for (const p of priorityLevels) {
+    const group = byPriority.get(p) ?? [];
+    const eligible: BuildingEntity[] = [];
+    for (const b of group) {
+      if (!b.hasLaborAccess) {
+        const prev = b.workers;
+        b.workers = 0;
+        if (prev !== 0) staffChanged = true;
+      } else {
+        eligible.push(b);
+      }
     }
-    if ((prevWorkers > 0) !== (b.workers > 0) || Math.abs(prevWorkers - b.workers) >= 1) {
-      staffChanged = true;
+    if (eligible.length === 0) continue;
+
+    // Sort deterministically: closer to housing first, then creation id
+    eligible.sort((a, b) => {
+      const da = a.laborDistance ?? 99;
+      const db = b.laborDistance ?? 99;
+      if (da !== db) return da - db;
+      return a.id.localeCompare(b.id);
+    });
+
+    const tierRequired = eligible.reduce((s, b) => s + BUILDINGS[b.type].workersRequired, 0);
+    const prevMap = new Map<string, number>();
+    for (const b of eligible) prevMap.set(b.id, b.workers);
+
+    if (remaining >= tierRequired) {
+      for (const b of eligible) {
+        const req = BUILDINGS[b.type].workersRequired;
+        b.workers = req;
+        remaining -= req;
+      }
+    } else if (remaining <= 0) {
+      for (const b of eligible) b.workers = 0;
+    } else {
+      // Proportional allocation within the tier, guaranteeing >=1 worker per building while workers remain
+      const ratio = remaining / tierRequired;
+      let allocated = 0;
+      const targets: { b: BuildingEntity; req: number; frac: number }[] = [];
+      for (const b of eligible) {
+        const req = BUILDINGS[b.type].workersRequired;
+        const exact = req * ratio;
+        const base = Math.min(req, Math.floor(exact));
+        b.workers = base;
+        allocated += base;
+        targets.push({ b, req, frac: exact - base });
+      }
+      let leftover = remaining - allocated;
+      // First pass: ensure buildings with 0 workers get 1 worker if any leftover exists
+      for (const t of targets) {
+        if (leftover <= 0) break;
+        if (t.b.workers === 0 && t.req > 0) {
+          t.b.workers = 1;
+          leftover--;
+        }
+      }
+      // Second pass: distribute remaining workers by highest fractional remainder
+      if (leftover > 0) {
+        targets.sort((a, b) => b.frac - a.frac);
+        for (const t of targets) {
+          if (leftover <= 0) break;
+          if (t.b.workers < t.req) {
+            t.b.workers += 1;
+            leftover--;
+          }
+        }
+      }
+      remaining = leftover;
+    }
+
+    for (const b of eligible) {
+      const prevWorkers = prevMap.get(b.id) ?? 0;
+      if ((prevWorkers > 0) !== (b.workers > 0) || Math.abs(prevWorkers - b.workers) >= 1) {
+        staffChanged = true;
+      }
     }
   }
 
@@ -1318,6 +1716,7 @@ export function getNextHouseRequirements(state: GameState, house: BuildingEntity
   const next = HOUSING_TIERS.find((t) => t.tier === house.houseTier + 1);
   if (!next) return { nextTierName: null, checks: [] };
   const cov = getHouseCoverage(state, house);
+  const servedGods = getServedGodsCount(state);
   const checks: { label: string; met: boolean }[] = [
     { label: `Appeal ${next.minDesirability}+`, met: cov.desirability >= next.minDesirability },
   ];
@@ -1331,6 +1730,12 @@ export function getNextHouseRequirements(state: GameState, house: BuildingEntity
     });
   }
   if (next.needsReligion) checks.push({ label: 'Temple', met: cov.religionCoverage });
+  if (next.minGods >= 2) {
+    checks.push({
+      label: `${next.minGods} Gods Served (${servedGods})`,
+      met: servedGods >= next.minGods,
+    });
+  }
   if (next.needsPottery) checks.push({ label: 'Pottery', met: house.potteryStock >= 15 });
   if (next.needsFurniture) checks.push({ label: 'Furniture', met: (house.furnitureStock ?? 0) >= 15 });
   if (next.needsBarber) checks.push({ label: 'Barber', met: cov.barberCoverage });
@@ -1341,13 +1746,20 @@ export function getNextHouseRequirements(state: GameState, house: BuildingEntity
   if (next.needsSchool) checks.push({ label: 'School', met: cov.schoolCoverage });
   if (next.needsEducation) checks.push({ label: 'Academy', met: cov.educationCoverage });
   if (next.needsEntertainment) checks.push({ label: 'Entertainment', met: cov.entertainmentCoverage });
+  if (next.needsGrandEntertainment) {
+    checks.push({ label: 'Grand Venue (Arena/Colosseum)', met: cov.grandEntertainmentCoverage });
+  }
   if (next.needsWine) checks.push({ label: 'Wine', met: house.wineStock >= 15 });
+  if (next.requiresMerge) {
+    checks.push({ label: '2×2 Merged Estate', met: (house.size ?? 1) >= 2 });
+  }
   return { nextTierName: next.name, checks };
 }
 
 export function getHouseDowngradeRisks(state: GameState, house: BuildingEntity): string[] {
   if (house.type !== 'house' || house.houseTier <= 1) return [];
   const curr = HOUSING_TIERS[house.houseTier - 1];
+  if (!curr) return [];
   const cov = getHouseCoverage(state, house);
   const risks: string[] = [];
   if (curr.needsFountainWater && cov.waterCoverage < 40) risks.push('Lost Fountain water');
@@ -1384,9 +1796,11 @@ function spawnWalker(
         ? 1.55
         : role === 'legionary'
           ? 2.15
-          : role === 'cart_pusher' || role === 'merchant'
-            ? 1.38
-            : 1.75,
+          : role === 'market_trader' || role === 'market_buyer'
+            ? 2.25
+            : role === 'cart_pusher' || role === 'merchant'
+              ? 1.45
+              : 1.8,
     stepsRemaining: role === 'legionary' ? 24 : role === 'merchant' ? 22 : 18,
     hp: role === 'legionary' ? 120 : role === 'raider' ? 85 : 40,
     maxHp: role === 'legionary' ? 120 : role === 'raider' ? 85 : 40,
@@ -1458,8 +1872,58 @@ function refreshTileServiceTimer(
       else if (service === 'school') t.schoolCoverage = true;
       else if (service === 'education') t.educationCoverage = true;
       else if (service === 'entertainment') t.entertainmentCoverage = true;
+      else if (service === 'grandEntertainment') {
+        t.entertainmentCoverage = true;
+        t.grandEntertainmentCoverage = true;
+      }
     }
   }
+}
+
+function completeWorkshopInputFetch(state: GameState, w: WalkerEntity): void {
+  const res = w.carryingResource;
+  if (!res || !w.destBuildingId || !w.homeBuildingId) return;
+  const srcB = state.buildings.find((tb) => tb.id === w.destBuildingId && !tb.onFire);
+  const homeB = state.buildings.find((hb) => hb.id === w.homeBuildingId && !hb.onFire);
+  if (!srcB || !homeB) return;
+  const avail = Math.floor(srcB.localInventory?.[res] ?? 0);
+  const space = Math.max(0, 4 - homeB.inputBuffer);
+  const pull = Math.min(3, avail, space);
+  if (pull <= 0) return;
+  if (srcB.localInventory) {
+    srcB.localInventory[res] = Math.max(0, (srcB.localInventory[res] ?? 0) - pull);
+  }
+  state.stockpile[res] = Math.max(0, state.stockpile[res] - pull);
+  homeB.inputBuffer += pull;
+  w.destBuildingId = undefined;
+}
+
+function completeCartOutputDelivery(state: GameState, w: WalkerEntity): void {
+  const res = w.carryingResource;
+  const amt = w.carryingAmount ?? 0;
+  if (!res || amt <= 0) return;
+  const destB = w.destBuildingId
+    ? state.buildings.find((tb) => tb.id === w.destBuildingId && !tb.onFire)
+    : null;
+  if (destB && (destB.type === 'granary' || destB.type === 'warehouse' || destB.type === 'harbor')) {
+    destB.localInventory ??= {};
+    const cap = BUILDINGS[destB.type].storageCapacity ?? 60;
+    const room = Math.max(0, cap - getWarehouseTotalUnits(destB));
+    const put = Math.min(amt, room);
+    if (put > 0) {
+      destB.localInventory[res] = (destB.localInventory[res] ?? 0) + put;
+      state.stockpile[res] += put;
+    }
+    const leftover = amt - put;
+    if (leftover > 0 && w.homeBuildingId) {
+      const homeB = state.buildings.find((hb) => hb.id === w.homeBuildingId && !hb.onFire);
+      if (homeB) homeB.outputBuffer = Math.min(10, homeB.outputBuffer + leftover);
+    }
+  } else if (w.homeBuildingId) {
+    const homeB = state.buildings.find((hb) => hb.id === w.homeBuildingId && !hb.onFire);
+    if (homeB) homeB.outputBuffer = Math.min(10, homeB.outputBuffer + amt);
+  }
+  w.carryingAmount = 0;
 }
 
 function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
@@ -1467,9 +1931,14 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   const gz = Math.round(w.z);
   const freePortMult = hasEdict(state, 'free_port') ? 0.85 : 1.0;
 
-  // Complete point-to-point Cart Pusher delivery into destination Granary/Warehouse on arrival
+  // Complete point-to-point Cart Pusher delivery OR workshop raw-input fetch on arrival
   if (w.role === 'cart_pusher' && w.destX !== undefined && w.destZ !== undefined) {
     if (Math.hypot(gx - w.destX, gz - w.destZ) <= 2.8) {
+      if (w.cartTask === 'fetch_input' && w.carryingResource) {
+        completeWorkshopInputFetch(state, w);
+        w.stepsRemaining = 0;
+        return;
+      }
       if (w.carryingResource && (w.carryingAmount ?? 0) > 0) {
         const destB = w.destBuildingId
           ? state.buildings.find((tb) => tb.id === w.destBuildingId && !tb.onFire)
@@ -1484,9 +1953,10 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
             state.stockpile[w.carryingResource] += put;
           }
           const leftover = w.carryingAmount! - put;
-          if (leftover > 0) depositToStorage(state, w.carryingResource, leftover);
-        } else {
-          depositToStorage(state, w.carryingResource, w.carryingAmount!);
+          if (leftover > 0 && w.homeBuildingId) {
+            const homeB = state.buildings.find((hb) => hb.id === w.homeBuildingId && !hb.onFire);
+            if (homeB) homeB.outputBuffer = Math.min(10, homeB.outputBuffer + leftover);
+          }
         }
         w.carryingAmount = 0;
       }
@@ -1505,8 +1975,8 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         homeMarket.localInventory ??= {};
         for (const fRes of FOOD_RESOURCES) {
           const cur = homeMarket.localInventory[fRes] ?? 0;
-          if (cur < 6) {
-            const pulled = withdrawFromStorage(state, fRes, Math.min(6, 12 - cur));
+          if (cur < 10) {
+            const pulled = withdrawFromStorage(state, fRes, Math.min(10, 16 - cur));
             if (pulled > 0) {
               homeMarket.localInventory[fRes] = cur + pulled;
             }
@@ -1514,8 +1984,8 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         }
         for (const gRes of ['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]) {
           const cur = homeMarket.localInventory[gRes] ?? 0;
-          if (cur < 4) {
-            const pulled = withdrawFromStorage(state, gRes, Math.min(4, 8 - cur));
+          if (cur < 6) {
+            const pulled = withdrawFromStorage(state, gRes, Math.min(6, 12 - cur));
             if (pulled > 0) {
               homeMarket.localInventory[gRes] = cur + pulled;
             }
@@ -1530,7 +2000,7 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   // Authentic Caesar 3 walker-driven service coverage: patrolling service walkers refresh tiles within 2 tiles!
   // Longer durations keep neighborhoods stable across larger 64×64–96×96 maps.
   const homeBuilding = w.homeBuildingId ? state.buildings.find((hb) => hb.id === w.homeBuildingId) : null;
-  if (w.role === 'market_trader') refreshTileServiceTimer(state, gx, gz, 'market', 180);
+  if (w.role === 'market_trader') refreshTileServiceTimer(state, gx, gz, 'market', 220);
   else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', 190);
   else if (w.role === 'bath_attendant') refreshTileServiceTimer(state, gx, gz, 'bath', 190);
   else if (w.role === 'doctor') {
@@ -1547,14 +2017,45 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
     w.role === 'festival_dancer'
   ) {
     refreshTileServiceTimer(state, gx, gz, 'entertainment', 200);
+    if (
+      w.role === 'gladiator' ||
+      w.role === 'lion_tamer' ||
+      homeBuilding?.type === 'amphitheater' ||
+      homeBuilding?.type === 'colosseum' ||
+      homeBuilding?.type === 'hippodrome'
+    ) {
+      refreshTileServiceTimer(state, gx, gz, 'grandEntertainment', 200);
+    }
   }
 
-  const seenBuildings = new Set<string>();
+  // Gather nearby buildings and sort fairly (closest to road first; for market_trader, hungriest & closest houses first!)
+  // Prevents directional dz=-2 loop bias where back-row houses consumed all food before front-row houses beside the road!
+  const nearbyMap = new Map<string, { b: BuildingEntity; distSq: number }>();
   for (let dz = -2; dz <= 2; dz++) {
     for (let dx = -2; dx <= 2; dx++) {
       const b = getBuildingAt(state, gx + dx, gz + dz);
-      if (!b || isWalkableRoadType(b.type) || seenBuildings.has(b.id)) continue;
-      seenBuildings.add(b.id);
+      if (!b || isWalkableRoadType(b.type)) continue;
+      const dSq = dx * dx + dz * dz;
+      const prev = nearbyMap.get(b.id);
+      if (!prev || dSq < prev.distSq) {
+        nearbyMap.set(b.id, { b, distSq: dSq });
+      }
+    }
+  }
+  const nearbyList = Array.from(nearbyMap.values());
+  if (w.role === 'market_trader') {
+    nearbyList.sort((a, c) => {
+      const aNeed = a.b.type === 'house' && a.b.houseTier >= 1 ? (a.b.foodStock < 40 ? 0 : 1) : 2;
+      const cNeed = c.b.type === 'house' && c.b.houseTier >= 1 ? (c.b.foodStock < 40 ? 0 : 1) : 2;
+      if (aNeed !== cNeed) return aNeed - cNeed;
+      if (a.distSq !== c.distSq) return a.distSq - c.distSq;
+      return a.b.foodStock - c.b.foodStock;
+    });
+  } else {
+    nearbyList.sort((a, c) => a.distSq - c.distSq);
+  }
+
+  for (const { b } of nearbyList) {
 
       if (w.role === 'prefect') {
         b.fireRisk = Math.max(0, b.fireRisk - 28);
@@ -1566,10 +2067,21 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
       } else if (w.role === 'engineer') {
         b.collapseRisk = Math.max(0, b.collapseRisk - 32);
         b.hp = Math.min(b.maxHp, b.hp + 18);
-      } else if (w.role === 'labor_seeker' && b.type === 'house' && b.houseTier >= 1 && b.residents > 0) {
+      } else if (
+        w.role === 'labor_seeker' &&
+        b.type === 'house' &&
+        b.houseTier >= 1 &&
+        b.residents > 0
+      ) {
         if (homeBuilding) {
+          const walked = Math.max(0, (w.maxSteps ?? MAX_LABOR_WALK_STEPS) - w.stepsRemaining);
           homeBuilding.hasLaborAccess = true;
-          homeBuilding.laborAccessTimer = 90;
+          homeBuilding.laborAccessTimer = 110;
+          homeBuilding.laborDistance =
+            homeBuilding.laborDistance !== undefined
+              ? Math.min(homeBuilding.laborDistance, walked)
+              : walked;
+          homeBuilding.laborEfficiency = computeLaborEfficiency(homeBuilding.laborDistance);
           allocateWorkforce(state);
         }
         w.stepsRemaining = 0;
@@ -1633,34 +2145,33 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           return withdrawFromStorage(state, res, 1) >= 1;
         };
         for (const fRes of FOOD_RESOURCES) {
-          if (b.foodStock < 90 || !b.foodTypes.includes(fRes)) {
+          if (b.foodStock < 78 || (!b.foodTypes.includes(fRes) && b.foodStock < 94)) {
             if (takeFromMarketOrStorage(fRes)) {
-              b.foodStock = Math.min(100, b.foodStock + (fRes === 'bread' || fRes === 'meat' ? 38 : 30));
+              b.foodStock = Math.min(100, b.foodStock + (fRes === 'bread' || fRes === 'meat' ? 42 : 34));
               if (!b.foodTypes.includes(fRes)) {
                 b.foodTypes.push(fRes);
               }
-              if (b.foodTypes.length >= 4 && b.foodStock >= 88) break;
+              if (b.foodTypes.length >= 4 && b.foodStock >= 84) break;
             }
           }
         }
         if (b.potteryStock < 78 && takeFromMarketOrStorage('pottery')) {
           b.potteryStock = Math.min(100, b.potteryStock + 60);
         }
-        if (b.houseTier >= 3 && (b.furnitureStock ?? 0) < 78 && takeFromMarketOrStorage('furniture')) {
+        if (b.houseTier >= 6 && (b.furnitureStock ?? 0) < 78 && takeFromMarketOrStorage('furniture')) {
           b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 60);
         }
-        if (b.houseTier >= 3 && b.oilStock < 78 && takeFromMarketOrStorage('olive_oil')) {
+        if (b.houseTier >= 7 && b.oilStock < 78 && takeFromMarketOrStorage('olive_oil')) {
           b.oilStock = Math.min(100, b.oilStock + 60);
         }
-        if (b.houseTier >= 4 && b.wineStock < 78 && takeFromMarketOrStorage('wine')) {
+        if (b.houseTier >= 8 && b.wineStock < 78 && takeFromMarketOrStorage('wine')) {
           b.wineStock = Math.min(100, b.wineStock + 60);
         }
       }
-    }
   }
 }
 
-const MAX_LOGISTICS_WALK_STEPS = 56;
+const MAX_LOGISTICS_WALK_STEPS = 68;
 
 function findRoadReachableBuilding(
   state: GameState,
@@ -1738,56 +2249,86 @@ function stepWalkers(state: GameState, dt: number): void {
       b.walkerCooldown -= dt;
       if (b.walkerCooldown > 0) continue;
 
-      // Understaffed or unlinked road-connected workplaces dispatch visible Labor Seekers (authentic Caesar 3!)
-      if (def.workersRequired > 0 && (b.workers < def.workersRequired * 0.4 || !b.hasLaborAccess)) {
+      // Understaffed, unlinked, or distant road-connected workplaces dispatch visible Labor Seekers (authentic Caesar 3!)
+      const needsSeeker =
+        def.workersRequired > 0 &&
+        !ROAD_OPTIONAL_WORKPLACES.has(b.type) &&
+        (b.workers < def.workersRequired * 0.5 ||
+          !b.hasLaborAccess ||
+          ((b.laborDistance ?? 0) > 14 && (b.laborAccessTimer ?? 0) <= 10));
+      if (needsSeeker) {
+        const hasOwnSeeker = state.walkers.some(
+          (w) => w.role === 'labor_seeker' && w.homeBuildingId === b.id && !w.koTimer,
+        );
         const adj = getAdjacentRoadsForBuilding(state, b, true, byId);
-        if (adj.length > 0 && state.walkers.filter((w) => w.role === 'labor_seeker').length < 12) {
-          spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, b.id, { stepsRemaining: 28 });
+        if (
+          !hasOwnSeeker &&
+          adj.length > 0 &&
+          state.walkers.filter((w) => w.role === 'labor_seeker' && !w.koTimer).length < 20
+        ) {
+          spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, b.id, {
+            stepsRemaining: MAX_LABOR_WALK_STEPS,
+            maxSteps: MAX_LABOR_WALK_STEPS,
+          });
         }
-        b.walkerCooldown = 8;
-        if (b.workers < Math.max(1, Math.floor(def.workersRequired * 0.2))) continue;
+        if (b.workers < Math.max(1, Math.floor(def.workersRequired * 0.2))) {
+          b.walkerCooldown = 7;
+          continue;
+        }
       }
 
       let role: WalkerRole | null = null;
-      let marketDest: BuildingEntity | undefined;
       let walkStepsOverride: number | undefined;
       if (b.type === 'market') {
-        const inv = b.localInventory ?? {};
-        const neededGoods = (['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]).filter(
-          (g) => (inv[g] ?? 0) < 3 && state.stockpile[g] >= 1,
-        );
-        const neededFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 4 && state.stockpile[f] >= 1);
-        const needsPickup = neededFoods.length > 0 || neededGoods.length > 0;
-        const reachableMatch = needsPickup
-          ? findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (sb) => {
-              if ((sb.type !== 'granary' && sb.type !== 'warehouse') || sb.onFire) return false;
-              const sInv = sb.localInventory;
-              if (!sInv) return getWarehouseTotalUnits(sb) > 0;
-              return (
-                neededFoods.some((f) => (sInv[f] ?? 0) > 0) ||
-                neededGoods.some((g) => (sInv[g] ?? 0) > 0)
+        // Authentic Caesar III: Market Buyer AND Market Trader operate concurrently — Buyer never starves Trader!
+        if (b.workers > 0) {
+          const inv = b.localInventory ?? {};
+          const neededGoods = (['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]).filter(
+            (g) => (inv[g] ?? 0) < 3 && state.stockpile[g] >= 1,
+          );
+          const neededFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 4 && state.stockpile[f] >= 1);
+          const needsPickup = neededFoods.length > 0 || neededGoods.length > 0;
+          const buyerOut = state.walkers.some(
+            (w) => w.homeBuildingId === b.id && w.role === 'market_buyer' && !w.koTimer,
+          );
+          if (needsPickup && !buyerOut) {
+            const reachableMatch =
+              findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (sb) => {
+                if ((sb.type !== 'granary' && sb.type !== 'warehouse') || sb.onFire) return false;
+                const sInv = sb.localInventory;
+                if (!sInv) return getWarehouseTotalUnits(sb) > 0;
+                return (
+                  neededFoods.some((f) => (sInv[f] ?? 0) > 0) ||
+                  neededGoods.some((g) => (sInv[g] ?? 0) > 0)
+                );
+              }) ??
+              findRoadReachableBuilding(
+                state,
+                b,
+                MAX_LOGISTICS_WALK_STEPS,
+                byId,
+                (sb) =>
+                  (sb.type === 'granary' || sb.type === 'warehouse') &&
+                  !sb.onFire &&
+                  getWarehouseTotalUnits(sb) > 0,
               );
-            }) ??
-            findRoadReachableBuilding(
-              state,
-              b,
-              MAX_LOGISTICS_WALK_STEPS,
-              byId,
-              (sb) =>
-                (sb.type === 'granary' || sb.type === 'warehouse') &&
-                !sb.onFire &&
-                getWarehouseTotalUnits(sb) > 0,
-            )
-          : null;
-        const stockSource = reachableMatch?.building;
-        const buyerOut = state.walkers.some((w) => w.homeBuildingId === b.id && w.role === 'market_buyer' && !w.koTimer);
-        if (needsPickup && stockSource && !buyerOut) {
-          role = 'market_buyer';
-          marketDest = stockSource;
-          walkStepsOverride = Math.max(24, (reachableMatch?.steps ?? 20) + 12);
-        } else {
-          role = 'market_trader';
+            if (reachableMatch) {
+              const buyerAdj = getAdjacentRoadsForBuilding(state, b, false, byId);
+              if (buyerAdj.length > 0) {
+                const startB = buyerAdj[0];
+                const dOff = ((reachableMatch.building.size ?? 1) - 1) * 0.5;
+                spawnWalker(state, 'market_buyer', startB.x, startB.z, b.id, {
+                  destX: reachableMatch.building.x + dOff,
+                  destZ: reachableMatch.building.z + dOff,
+                  destBuildingId: reachableMatch.building.id,
+                  stepsRemaining: Math.max(24, reachableMatch.steps + 12),
+                  thought: `Fetching fresh provisions from ${BUILDINGS[reachableMatch.building.type].name}.`,
+                });
+              }
+            }
+          }
         }
+        role = 'market_trader';
       } else if (b.type === 'prefecture') role = 'prefect';
       else if (b.type === 'engineer_post') role = 'engineer';
       else if (b.type === 'bathhouse') {
@@ -1816,7 +2357,9 @@ function stepWalkers(state: GameState, dt: number): void {
       else if (b.type === 'mission_post') role = 'missionary';
       else if (b.type === 'senate' || b.type === 'forum') role = 'tax_collector';
       else if (b.type === 'temple' || b.type === 'oracle') role = 'priest';
-      else if (def.produces && b.outputBuffer >= 1) role = 'cart_pusher';
+      else if (def.produces && (b.outputBuffer >= 1 || (def.consumes && b.inputBuffer < 2))) {
+        role = 'cart_pusher';
+      }
 
       if (!role) continue;
       if (def.workersRequired > 0 && b.workers <= 0) {
@@ -1834,43 +2377,104 @@ function stepWalkers(state: GameState, dt: number): void {
       const respectBlocks = ROADBLOCK_FILTERED_ROLES.includes(role);
       const adjRoads = getAdjacentRoadsForBuilding(state, b, respectBlocks, byId);
       if (adjRoads.length > 0) {
-        const start = adjRoads[0];
+        // Rotate spawn road corner across multi-road perimeters so traders/patrols cover every abutting street evenly!
+        const spawnIdx =
+          adjRoads.length > 1
+            ? Math.abs(Math.floor(state.simTime) + b.x * 3 + b.z * 7 + state.nextEntitySeq) % adjRoads.length
+            : 0;
+        const start = adjRoads[spawnIdx];
         let destX: number | undefined;
         let destZ: number | undefined;
         let destBuildingId: string | undefined;
+        let cartTask: 'deliver_output' | 'fetch_input' | undefined;
+        let carryingRes: ResourceId | undefined;
+        let cargoAmt: number | undefined;
+        let customThought: string | undefined;
+
         if (role === 'cart_pusher' && def.produces) {
-          const isFood = RESOURCES[def.produces].isFood;
-          const reachable = findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (t) =>
-            !t.onFire && (isFood ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor'),
-          );
-          if (!reachable) {
+          const wantsFetch = Boolean(def.consumes && b.inputBuffer < 2);
+          const wantsDeliver = b.outputBuffer >= 1;
+          const tryDeliverFirst = wantsDeliver && (!wantsFetch || b.outputBuffer >= 6 || b.inputBuffer >= 1);
+
+          const trySetupDeliver = (): boolean => {
+            if (!wantsDeliver) return false;
+            const outRes = def.produces!;
+            const isFood = RESOURCES[outRes].isFood;
+            const reachable = findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (t) =>
+              !t.onFire &&
+              (isFood ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor') &&
+              (t.storageOrders?.[outRes] ?? 'accept') !== 'refuse' &&
+              (t.storageOrders?.[outRes] ?? 'accept') !== 'empty' &&
+              getWarehouseTotalUnits(t) < (BUILDINGS[t.type].storageCapacity ?? 60),
+            );
+            if (!reachable) return false;
+            const dOff = ((reachable.building.size ?? 1) - 1) * 0.5;
+            destX = reachable.building.x + dOff;
+            destZ = reachable.building.z + dOff;
+            destBuildingId = reachable.building.id;
+            walkStepsOverride = Math.max(24, reachable.steps + 12);
+            cartTask = 'deliver_output';
+            carryingRes = outRes;
+            cargoAmt = Math.floor(b.outputBuffer);
+            customThought = `Hauling ${cargoAmt} ${RESOURCES[outRes].name} by road to ${BUILDINGS[reachable.building.type].name}.`;
+            return true;
+          };
+
+          const trySetupFetch = (): boolean => {
+            if (!wantsFetch || !def.consumes) return false;
+            const inRes = def.consumes;
+            const isFoodIn = RESOURCES[inRes].isFood;
+            const reachable = findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (t) =>
+              !t.onFire &&
+              (isFoodIn ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor') &&
+              (t.localInventory?.[inRes] ?? 0) >= 1,
+            );
+            if (!reachable) return false;
+            const fOff = ((reachable.building.size ?? 1) - 1) * 0.5;
+            destX = reachable.building.x + fOff;
+            destZ = reachable.building.z + fOff;
+            destBuildingId = reachable.building.id;
+            walkStepsOverride = Math.max(24, reachable.steps + 12);
+            cartTask = 'fetch_input';
+            carryingRes = inRes;
+            cargoAmt = 0;
+            customThought = `Fetching raw ${RESOURCES[inRes].name} along the road for the ${def.name}.`;
+            return true;
+          };
+
+          const ok = tryDeliverFirst ? trySetupDeliver() || trySetupFetch() : trySetupFetch() || trySetupDeliver();
+          if (!ok) {
             b.walkerCooldown = 5;
             continue;
           }
-          destX = reachable.building.x;
-          destZ = reachable.building.z;
-          destBuildingId = reachable.building.id;
-          walkStepsOverride = Math.max(24, reachable.steps + 12);
-        } else if (role === 'market_buyer' && marketDest) {
-          destX = marketDest.x;
-          destZ = marketDest.z;
-          destBuildingId = marketDest.id;
         }
-        const cargoAmt = role === 'cart_pusher' ? Math.floor(b.outputBuffer) : undefined;
-        spawnWalker(state, role, start.x, start.z, b.id, {
-          carryingResource: role === 'cart_pusher' ? def.produces : undefined,
+        const spawned = spawnWalker(state, role, start.x, start.z, b.id, {
+          carryingResource: carryingRes,
           carryingAmount: cargoAmt,
+          cartTask,
           destX,
           destZ,
           destBuildingId,
+          ...(customThought ? { thought: customThought } : {}),
           stepsRemaining:
-            walkStepsOverride ?? (role === 'cart_pusher' || role === 'market_buyer' ? 64 : 38),
+            walkStepsOverride ??
+            (role === 'cart_pusher'
+              ? 76
+              : role === 'market_trader'
+                ? 58
+                : 38),
           hp: role === 'prefect' ? 45 : undefined,
           maxHp: role === 'prefect' ? 45 : undefined,
           attack: role === 'prefect' ? 8 : undefined,
         });
-        if (role === 'cart_pusher' && cargoAmt) b.outputBuffer = Math.max(0, b.outputBuffer - cargoAmt);
-        b.walkerCooldown = role === 'market_buyer' ? 4 : 4.5 + (b.x % 3);
+        if (role === 'market_trader') {
+          applyWalkerRoadEffect(state, spawned);
+        }
+        if (role === 'cart_pusher' && cartTask === 'deliver_output' && cargoAmt) {
+          b.outputBuffer = Math.max(0, b.outputBuffer - cargoAmt);
+        }
+        const effDiv = Math.max(0.35, b.laborEfficiency ?? 1);
+        b.walkerCooldown = (4.5 + (b.x % 3)) / effDiv;
       } else {
         b.walkerCooldown = 5;
       }
@@ -2093,7 +2697,9 @@ function stepWalkers(state: GameState, dt: number): void {
         w.state = 'fighting';
         if (w.attackCooldown <= 0) {
           targetBuilding.hp -= w.role === 'siege_ram' ? 22 : 12;
-          targetBuilding.fireRisk = Math.min(100, targetBuilding.fireRisk + 18);
+          if (!FIREPROOF_BUILDINGS.has(targetBuilding.type) && BUILDINGS[targetBuilding.type].fireRiskRate > 0) {
+            targetBuilding.fireRisk = Math.min(100, targetBuilding.fireRisk + 18);
+          }
           state.ratings.peace = Math.max(10, state.ratings.peace - 2);
           w.attackCooldown = 1.4;
           if (targetBuilding.hp <= 0) {
@@ -2190,10 +2796,13 @@ function stepWalkers(state: GameState, dt: number): void {
       applyWalkerRoadEffect(state, w);
       w.stepsRemaining -= 1;
       if (w.stepsRemaining <= 0) {
-        // Ensure a cart_pusher dispatched to a road-reachable storage building delivers its cargo if it runs short on steps
-        if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource && (w.carryingAmount ?? 0) > 0) {
-          depositToStorage(state, w.carryingResource, w.carryingAmount!);
-          w.carryingAmount = 0;
+        // Ensure a cart_pusher dispatched to a road-reachable storage building completes its trip if it runs short on steps
+        if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource) {
+          if (w.cartTask === 'fetch_input') {
+            completeWorkshopInputFetch(state, w);
+          } else if ((w.carryingAmount ?? 0) > 0) {
+            completeCartOutputDelivery(state, w);
+          }
         }
         state.walkers.splice(i, 1);
         continue;
@@ -2205,9 +2814,12 @@ function stepWalkers(state: GameState, dt: number): void {
         w.targetX = next.x;
         w.targetZ = next.z;
       } else {
-        if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource && (w.carryingAmount ?? 0) > 0) {
-          depositToStorage(state, w.carryingResource, w.carryingAmount!);
-          w.carryingAmount = 0;
+        if (w.role === 'cart_pusher' && w.destBuildingId && w.carryingResource) {
+          if (w.cartTask === 'fetch_input') {
+            completeWorkshopInputFetch(state, w);
+          } else if ((w.carryingAmount ?? 0) > 0) {
+            completeCartOutputDelivery(state, w);
+          }
         }
         state.walkers.splice(i, 1);
       }
@@ -2264,6 +2876,66 @@ function stepStorageTransfers(state: GameState): void {
   }
 }
 
+/**
+ * Authentic Caesar III: 4 adjacent 1×1 Gardens merge into a 2×2 Grand Peristyle Garden,
+ * and 4 adjacent 1×1 Plazas (same elevation, no aqueduct/bridge ramp) merge into a 2×2 Grand Forum Plaza!
+ */
+export function tryMergeGardensAndPlazas(state: GameState): boolean {
+  let mergedAny = false;
+  const n = state.gridSize;
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const touchesBridge = (tx: number, tz: number): boolean =>
+    dirs.some(([dx, dz]) => {
+      const nb = getBuildingAt(state, tx + dx, tz + dz);
+      return Boolean(nb && BRIDGE_TYPES.has(nb.type));
+    });
+
+  for (const targetType of ['garden', 'plaza'] as const) {
+    for (let z = 0; z < n - 1; z++) {
+      for (let x = 0; x < n - 1; x++) {
+        const b00 = getBuildingAt(state, x, z);
+        const b10 = getBuildingAt(state, x + 1, z);
+        const b01 = getBuildingAt(state, x, z + 1);
+        const b11 = getBuildingAt(state, x + 1, z + 1);
+        if (!b00 || !b10 || !b01 || !b11) continue;
+        const group = [b00, b10, b01, b11];
+        if (new Set(group.map((b) => b.id)).size !== 4) continue;
+        if (!group.every((b) => b.type === targetType && (b.size ?? 1) === 1)) continue;
+
+        const t00 = state.tiles[tileIndex(x, z, n)];
+        const t10 = state.tiles[tileIndex(x + 1, z, n)];
+        const t01 = state.tiles[tileIndex(x, z + 1, n)];
+        const t11 = state.tiles[tileIndex(x + 1, z + 1, n)];
+        const tiles4 = [t00, t10, t01, t11];
+        const baseElev = t00.elevation;
+        if (!tiles4.every((t) => Math.abs(t.elevation - baseElev) <= 0.08 && !t.hasAqueduct && t.terrain !== 'ramp')) {
+          continue;
+        }
+        if (
+          targetType === 'plaza' &&
+          tiles4.some((t) => touchesBridge(t.x, t.z))
+        ) {
+          continue;
+        }
+
+        b00.size = 2;
+        const removeIds = new Set([b10.id, b01.id, b11.id]);
+        state.buildings = state.buildings.filter((b) => !removeIds.has(b.id));
+        t10.buildingId = b00.id;
+        t01.buildingId = b00.id;
+        t11.buildingId = b00.id;
+        mergedAny = true;
+      }
+    }
+  }
+  return mergedAny;
+}
+
 export function tryMergePatricianEstates(state: GameState): boolean {
   let mergedAny = false;
   const n = state.gridSize;
@@ -2276,13 +2948,13 @@ export function tryMergePatricianEstates(state: GameState): boolean {
       if (!h00 || !h10 || !h01 || !h11) continue;
       const group = [h00, h10, h01, h11];
       if (new Set(group.map((h) => h.id)).size !== 4) continue;
-      const eligible = group.every((h) => h.type === 'house' && (h.size ?? 1) === 1 && h.houseTier >= 4);
+      const eligible = group.every((h) => h.type === 'house' && (h.size ?? 1) === 1 && h.houseTier >= PATRICIAN_MIN_TIER - 1);
       if (!eligible) continue;
 
-      // Merge 4 adjacent Grand Domus/Villas into a single 2x2 Patrician Estate!
+      // Merge 4 adjacent Grand Insulae/Villas into a single 2x2 Patrician Estate!
       const maxTier = Math.max(...group.map((h) => h.houseTier));
       h00.size = 2;
-      h00.houseTier = Math.min(6, Math.max(5, maxTier));
+      h00.houseTier = Math.min(MAX_HOUSING_TIER, Math.max(PATRICIAN_MIN_TIER, maxTier));
       h00.residents = Math.min(
         getHouseMaxResidents(h00),
         group.reduce((s, h) => s + h.residents, 0),
@@ -2321,6 +2993,9 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
   if (Math.floor(state.simTime * 10) % 25 === 0) {
     stepStorageTransfers(state);
   }
+  if (Math.floor(state.simTime * 10) % 15 === 0) {
+    refreshBuildingLogisticsStatuses(state);
+  }
 
   // Decay walker-driven service coverage timers each tick and sync tile flags immediately on expiry
   // without wiping direct doorstep coverage provided by staffed, road-connected civic buildings.
@@ -2330,6 +3005,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const def = BUILDINGS[b.type];
       if (!def.serviceRadius) continue;
       const matches =
+        (key === 'market' && b.type === 'market') ||
         (key === 'religion' && (b.type === 'temple' || b.type === 'oracle')) ||
         (key === 'bath' && b.type === 'bathhouse' && b.watered !== false) ||
         (key === 'barber' && b.type === 'barber') ||
@@ -2339,6 +3015,9 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         (key === 'education' && b.type === 'academy') ||
         (key === 'entertainment' &&
           (b.type === 'theater' || b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') &&
+          b.feederReady !== false) ||
+        (key === 'grandEntertainment' &&
+          (b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') &&
           b.feederReady !== false);
       if (!matches) continue;
       const sz = b.size ?? def.footprint ?? 1;
@@ -2367,6 +3046,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         else if (key === 'school') t.schoolCoverage = false;
         else if (key === 'education') t.educationCoverage = false;
         else if (key === 'entertainment') t.entertainmentCoverage = false;
+        else if (key === 'grandEntertainment') t.grandEntertainmentCoverage = false;
       } else {
         t.serviceTimers[key] = nextVal;
       }
@@ -2392,7 +3072,11 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
     // Fire & Collapse Risk progression (rain dampens fires; arid provinces heighten fire hazard)
     const biomeFireMult = state.biome === 'arid' ? 1.25 : state.biome === 'northern' ? 0.85 : 1.0;
     const weatherFireMult = state.weather === 'rain' ? 0.25 : state.weather === 'sandstorm' ? 1.2 : 1.0;
-    if (!isVacantLot && def.fireRiskRate > 0) {
+    // Stone/water structures (reservoirs, fountains, wells, aqueducts, plazas, gardens, walls) are strictly fireproof!
+    if (FIREPROOF_BUILDINGS.has(b.type)) {
+      b.fireRisk = 0;
+      b.onFire = false;
+    } else if (!isVacantLot && def.fireRiskRate > 0) {
       b.fireRisk = Math.min(100, b.fireRisk + def.fireRiskRate * jupiterRiskMult * biomeFireMult * weatherFireMult * dt * 0.65);
       if (state.weather === 'rain') b.fireRisk = Math.max(0, b.fireRisk - dt * 1.4);
       if (b.fireRisk >= 98 && !b.onFire) {
@@ -2422,7 +3106,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
             if ((dx < 0 || dx >= sz) && (dz < 0 || dz >= sz)) continue;
             const nb = getBuildingAt(state, b.x + dx, b.z + dz);
             if (!nb || nb.id === b.id || spreadSeen.has(nb.id) || nb.onFire) continue;
-            if (BUILDINGS[nb.type].fireRiskRate <= 0) continue;
+            if (FIREPROOF_BUILDINGS.has(nb.type)) continue;
             spreadSeen.add(nb.id);
             nb.fireRisk = Math.min(100, nb.fireRisk + dt * 16);
             if (nb.fireRisk >= 98) {
@@ -2443,7 +3127,8 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
     if (def.produces && def.productionRate && staffRatio > 0.15 && !b.onFire) {
       const isAgri = def.category === 'agriculture';
       const mult = isAgri ? seasonAgriMult * ceresBonus : 1.0;
-      const deltaProgress = (def.productionRate / 10) * staffRatio * mult * dt;
+      const laborEff = Math.max(0.35, b.laborEfficiency ?? 1);
+      const deltaProgress = (def.productionRate / 10) * staffRatio * laborEff * mult * dt;
       const isFoodOut = RESOURCES[def.produces].isFood;
       const emitProduct = (qty: number) => {
         const resId = def.produces!;
@@ -2453,7 +3138,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
           return;
         }
         // Hold up to 10 in outputBuffer; never teleport overflow into disconnected storage.
-        // If a road-connected accepting storage building exists (e.g. while a cart is out on a run),
+        // If a road-connected accepting storage building with free capacity exists (e.g. while a cart is out),
         // spill the overflow directly into that reachable storage building so nothing is lost.
         b.outputBuffer = 10;
         const overflow = nextBuf - 10;
@@ -2463,19 +3148,22 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
             !t.onFire &&
             (isFoodOut ? t.type === 'granary' : t.type === 'warehouse' || t.type === 'harbor') &&
             (t.storageOrders?.[resId] ?? 'accept') !== 'refuse' &&
-            (t.storageOrders?.[resId] ?? 'accept') !== 'empty',
+            (t.storageOrders?.[resId] ?? 'accept') !== 'empty' &&
+            getWarehouseTotalUnits(t) < (BUILDINGS[t.type].storageCapacity ?? 60),
           );
         if (!reachable) return;
         const target = reachable.building;
+        const cap = BUILDINGS[target.type].storageCapacity ?? 60;
+        const room = Math.max(0, cap - getWarehouseTotalUnits(target));
+        const put = Math.min(overflow, room);
+        if (put <= 0) return;
         target.localInventory ??= {};
-        target.localInventory[resId] = (target.localInventory[resId] ?? 0) + overflow;
-        state.stockpile[resId] += overflow;
+        target.localInventory[resId] = (target.localInventory[resId] ?? 0) + put;
+        state.stockpile[resId] += put;
       };
 
       if (def.consumes) {
-        if (b.inputBuffer < 1 && withdrawFromStorage(state, def.consumes, 1) >= 1) {
-          b.inputBuffer += 1;
-        }
+        // Workshops consume raw inputs hauled into inputBuffer by road-connected cart pushers (no global teleport!)
         if (b.inputBuffer >= 1) {
           b.productionProgress += deltaProgress;
           if (b.productionProgress >= 1) {
@@ -2514,19 +3202,17 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const cov = getHouseCoverage(state, b);
       b.foodTypes ??= [];
 
-      // Balanced gradual consumption so markets smoothly sustain Tier 1–6 neighborhoods
-      b.foodStock = Math.max(0, b.foodStock - dt * (0.22 + b.houseTier * 0.05));
+      // Balanced gradual consumption so markets smoothly sustain Tier 1–12 neighborhoods
+      b.foodStock = Math.max(0, b.foodStock - dt * (0.18 + b.houseTier * 0.032));
       if (b.foodStock <= 0) {
         b.foodTypes = [];
       } else if (b.foodStock <= 2 && b.foodTypes.length > 1) {
         b.foodTypes = b.foodTypes.slice(0, b.foodTypes.length - 1);
       }
-      if (b.houseTier >= 3) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.09);
-      if (b.houseTier >= 4) {
-        b.oilStock = Math.max(0, b.oilStock - dt * 0.08);
-        b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.07);
-      }
-      if (b.houseTier >= 5) b.wineStock = Math.max(0, b.wineStock - dt * 0.07);
+      if (b.houseTier >= 5) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.08);
+      if (b.houseTier >= 8) b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.07);
+      if (b.houseTier >= 9) b.oilStock = Math.max(0, b.oilStock - dt * 0.075);
+      if (b.houseTier >= 10) b.wineStock = Math.max(0, b.wineStock - dt * 0.07);
 
       // Plague recovery or spread
       if ((b.plagueSeverity ?? 0) > 0) {
@@ -2542,31 +3228,46 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         }
       }
 
-      // Market proximity trickle backup (keeps covered blocks stably supplied with food variety & luxuries)
+      // Market proximity trickle backup: checks nearby staffed Market localInventory FIRST, then city storage!
       const nextTierPreview = HOUSING_TIERS[b.houseTier];
       const wantsVariety = nextTierPreview && b.foodTypes.length < nextTierPreview.minFoodTypes;
       if (cov.marketCoverage) {
+        const takeMarketSupply = (res: ResourceId): boolean => {
+          for (const mk of state.buildings) {
+            if (
+              mk.type === 'market' &&
+              !mk.onFire &&
+              mk.workers > 0 &&
+              mk.localInventory &&
+              (mk.localInventory[res] ?? 0) >= 1
+            ) {
+              mk.localInventory[res] = (mk.localInventory[res] ?? 0) - 1;
+              return true;
+            }
+          }
+          return withdrawFromStorage(state, res, 1) >= 1;
+        };
         if (b.foodStock < 42 || wantsVariety) {
           const missingFoods = FOOD_RESOURCES.filter((f) => !b.foodTypes.includes(f));
           const order = [...missingFoods, ...FOOD_RESOURCES];
           for (const f of order) {
-            if (withdrawFromStorage(state, f, 1) >= 1) {
+            if (takeMarketSupply(f)) {
               b.foodStock = Math.min(100, b.foodStock + (f === 'bread' || f === 'meat' ? 30 : 24));
               if (!b.foodTypes.includes(f)) b.foodTypes.push(f);
               break;
             }
           }
         }
-        if (b.houseTier >= 2 && b.potteryStock < 28 && withdrawFromStorage(state, 'pottery', 1) >= 1) {
+        if (b.houseTier >= 4 && b.potteryStock < 28 && takeMarketSupply('pottery')) {
           b.potteryStock = Math.min(100, b.potteryStock + 48);
         }
-        if (b.houseTier >= 3 && (b.furnitureStock ?? 0) < 28 && withdrawFromStorage(state, 'furniture', 1) >= 1) {
+        if (b.houseTier >= 7 && (b.furnitureStock ?? 0) < 28 && takeMarketSupply('furniture')) {
           b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 48);
         }
-        if (b.houseTier >= 3 && b.oilStock < 28 && withdrawFromStorage(state, 'olive_oil', 1) >= 1) {
+        if (b.houseTier >= 8 && b.oilStock < 28 && takeMarketSupply('olive_oil')) {
           b.oilStock = Math.min(100, b.oilStock + 48);
         }
-        if (b.houseTier >= 4 && b.wineStock < 28 && withdrawFromStorage(state, 'wine', 1) >= 1) {
+        if (b.houseTier >= 9 && b.wineStock < 28 && takeMarketSupply('wine')) {
           b.wineStock = Math.min(100, b.wineStock + 48);
         }
       }
@@ -2577,7 +3278,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const plaguePenalty = (b.plagueSeverity ?? 0) > 0 ? Math.round((b.plagueSeverity ?? 0) * 0.32) : 0;
       const crimePenalty = b.crimeRisk > 45 ? Math.round((b.crimeRisk - 45) * 0.3) : 0;
       const needsBasicWater = b.houseTier >= 2;
-      const needsBasicFood = b.houseTier >= 2;
+      const needsBasicFood = b.houseTier >= 3;
       const serviceScore =
         (cov.waterCoverage > 15 ? 14 : needsBasicWater ? -6 : 0) +
         (b.foodStock > 15 ? 16 : needsBasicFood ? -8 : 0) +
@@ -2643,9 +3344,10 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         );
       }
 
-      // Check evolution up (up to Tier 6 Imperial Palace)
+      // Check evolution up (up to Tier 12 Imperial Palace)
       const next = HOUSING_TIERS[b.houseTier];
       if (next) {
+        const servedGods = getServedGodsCount(state);
         const meetsAll =
           cov.desirability >= next.minDesirability &&
           (!next.needsWater || cov.waterCoverage > 15) &&
@@ -2653,6 +3355,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
           (!next.needsFood || b.foodStock >= 20) &&
           b.foodTypes.length >= next.minFoodTypes &&
           (!next.needsReligion || cov.religionCoverage) &&
+          servedGods >= next.minGods &&
           (!next.needsPottery || b.potteryStock >= 15) &&
           (!next.needsFurniture || (b.furnitureStock ?? 0) >= 15) &&
           (!next.needsHealth || cov.healthCoverage) &&
@@ -2663,16 +3366,18 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
           (!next.needsEducation || cov.educationCoverage) &&
           (!next.needsSchool || cov.schoolCoverage) &&
           (!next.needsEntertainment || cov.entertainmentCoverage) &&
+          (!next.needsGrandEntertainment || cov.grandEntertainmentCoverage) &&
           (!next.needsWine || b.wineStock >= 15) &&
+          (!next.requiresMerge || (b.size ?? 1) >= 2) &&
           (b.plagueSeverity ?? 0) < 10 &&
           b.crimeRisk < 55;
 
         if (meetsAll && b.happiness >= 60) {
           b.houseTier = next.tier;
           const cap = getHouseMaxResidents(b);
-          b.residents = Math.min(cap, b.residents + (b.size === 2 ? 16 : 6));
+          b.residents = Math.min(cap, b.residents + (b.size === 2 ? 16 : 4));
           houseChanged = true;
-          if (next.tier === 6) {
+          if (next.tier === MAX_HOUSING_TIER) {
             pushChronicle(state, 'civic', 'An Imperial Palace has arisen in Aurelia!');
           }
         }
@@ -2689,7 +3394,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
             b.downgradeTimer = 0;
             b.residents = Math.min(b.residents, getHouseMaxResidents(b));
             houseChanged = true;
-            if (prevTier >= 4) {
+            if (prevTier >= 7) {
               pushChronicle(
                 state,
                 'civic',
@@ -3119,56 +3824,145 @@ export function applyDivineInterventions(state: GameState, force = false): strin
     if (state.godInterventionTimer > 0) return null;
   }
 
-  // Wrath takes priority if any Roman deity is severely neglected (mood <= 20)
+  // Wrath takes priority if any Roman deity is severely neglected (mood <= 25) — angriest god curses first!
   const gods = state.gods;
-  if (gods.ceres.mood <= 20) {
-    const spoiled = Math.max(0, Math.floor(state.stockpile.wheat * 0.35));
-    if (spoiled > 0) withdrawFromStorage(state, 'wheat', spoiled);
-    for (const b of state.buildings) {
-      if (BUILDINGS[b.type].category === 'agriculture') b.productionProgress = 0;
-    }
+  const angryGods = (['ceres', 'mercury', 'mars', 'jupiter', 'venus'] as GodId[])
+    .filter((gid) => gods[gid].mood <= 25)
+    .sort((a, b) => gods[a].mood - gods[b].mood);
+
+  if (angryGods.length > 0) {
+    const cursedGod = angryGods[0];
     state.godInterventionTimer = 3;
-    pushChronicle(state, 'religion', `Wrath of Ceres! Blight withered harvests and spoiled ${spoiled} Wheat.`);
-    return 'ceres_wrath';
-  }
-  if (gods.mercury.mood <= 20) {
-    for (const r of ['pottery', 'olive_oil', 'wine'] as ResourceId[]) {
-      const lost = Math.floor(state.stockpile[r] * 0.25);
-      if (lost > 0) withdrawFromStorage(state, r, lost);
+
+    if (cursedGod === 'ceres') {
+      // Curse of Ceres: Harvest Blight — withers active farms and spoils 40% of stored food!
+      let totalSpoiled = 0;
+      for (const fRes of ['wheat', 'fruit', 'bread'] as ResourceId[]) {
+        const spoiled = Math.floor(state.stockpile[fRes] * 0.4);
+        if (spoiled > 0) {
+          withdrawFromStorage(state, fRes, spoiled);
+          totalSpoiled += spoiled;
+        }
+      }
+      for (const b of state.buildings) {
+        if (BUILDINGS[b.type].category === 'agriculture') {
+          b.productionProgress = 0;
+          b.outputBuffer = Math.floor(b.outputBuffer * 0.5);
+        }
+      }
+      pushChronicle(
+        state,
+        'religion',
+        `Curse of Ceres! Locust blight withered province farms and spoiled ${totalSpoiled} stored food!`,
+      );
+      return 'ceres_wrath';
     }
-    state.godInterventionTimer = 3;
-    pushChronicle(state, 'religion', 'Wrath of Mercury! Spoiled cargo and lost trade goods hit city warehouses.');
-    return 'mercury_wrath';
-  }
-  if (gods.mars.mood <= 20) {
-    for (const c of state.cohorts) c.morale = Math.max(25, c.morale - 15);
-    if ((state.sandboxConfig?.threatLevel ?? 'standard') !== 'peaceful') {
-      state.raidTimer = Math.max(12, state.raidTimer * 0.55);
+
+    if (cursedGod === 'mercury') {
+      // Curse of Mercury: Sunken Trade & Looted Warehouses — ruins trade goods, delays caravans & drains coffers!
+      let goodsLost = 0;
+      for (const r of ['pottery', 'furniture', 'olive_oil', 'wine', 'marble'] as ResourceId[]) {
+        const lost = Math.floor(state.stockpile[r] * 0.35);
+        if (lost > 0) {
+          withdrawFromStorage(state, r, lost);
+          goodsLost += lost;
+        }
+      }
+      for (const city of state.tradeCities) {
+        if (city.isOpen) city.nextCaravanTimer += 18;
+      }
+      const goldLoss = Math.min(240, Math.floor(Math.max(0, state.denarii) * 0.12));
+      if (goldLoss > 0) state.denarii -= goldLoss;
+      pushChronicle(
+        state,
+        'religion',
+        `Curse of Mercury! Storms ruined ${goodsLost} warehouse trade goods, delayed caravans, and cost ${goldLoss} Dn!`,
+      );
+      return 'mercury_wrath';
     }
-    state.godInterventionTimer = 3;
-    pushChronicle(state, 'religion', 'Wrath of Mars! Legion morale falters and barbarian scouts draw closer.');
-    return 'mars_wrath';
-  }
-  if (gods.jupiter.mood <= 20) {
-    state.ratings.favor = Math.max(0, state.ratings.favor - 6);
-    const flammable = state.buildings.find((b) => !b.onFire && BUILDINGS[b.type].fireRiskRate > 0 && b.houseTier > 0);
-    if (flammable) {
-      flammable.fireRisk = 100;
-      flammable.onFire = true;
+
+    if (cursedGod === 'mars') {
+      // Curse of Mars: Shattered Legions & Frontier Raiders!
+      for (const c of state.cohorts) {
+        c.morale = Math.max(15, c.morale - 25);
+      }
+      for (const b of state.buildings) {
+        if (BUILDINGS[b.type].category === 'military') {
+          b.collapseRisk = Math.min(90, b.collapseRisk + 25);
+        }
+      }
+      if ((state.sandboxConfig?.threatLevel ?? 'standard') !== 'peaceful') {
+        state.raidTimer = Math.min(state.raidTimer, 4);
+        pushChronicle(
+          state,
+          'religion',
+          'Curse of Mars! Legion morale collapses and furious barbarian raiders surge toward the city!',
+        );
+      } else {
+        const lostWeapons = Math.floor(state.stockpile.weapons * 0.35);
+        if (lostWeapons > 0) withdrawFromStorage(state, 'weapons', lostWeapons);
+        pushChronicle(
+          state,
+          'religion',
+          `Curse of Mars! Armories corrode (-${lostWeapons} Weapons) and garrison morale plummets!`,
+        );
+      }
+      return 'mars_wrath';
     }
-    state.godInterventionTimer = 3;
-    pushChronicle(state, 'religion', 'Wrath of Jupiter! A bolt from clear skies ignited a district (-6 Favor).');
-    return 'jupiter_wrath';
-  }
-  if (gods.venus.mood <= 20) {
+
+    if (cursedGod === 'jupiter') {
+      // Curse of Jupiter: Thunderbolts from Clear Skies — ignites up to 3 buildings & slashes Imperial Favor!
+      state.ratings.favor = Math.max(0, state.ratings.favor - 10);
+      const targets = state.buildings.filter(
+        (b) => !b.onFire && BUILDINGS[b.type].fireRiskRate > 0 && (b.type !== 'house' || b.houseTier > 0),
+      );
+      let struck = 0;
+      for (let i = 0; i < Math.min(3, targets.length); i++) {
+        const idx = (state.month * 7 + i * 13) % targets.length;
+        const target = targets[idx];
+        if (target && !target.onFire) {
+          target.fireRisk = 100;
+          target.onFire = true;
+          struck += 1;
+        }
+      }
+      pushChronicle(
+        state,
+        'religion',
+        `Curse of Jupiter! Thunderbolts ignited ${struck || 1} district structures and darkened Caesar's Favor (-10)!`,
+      );
+      return 'jupiter_wrath';
+    }
+
+    // Curse of Venus: Pestilence, Despair & Street Riots!
+    let infected = 0;
+    let riotRoad: { x: number; z: number } | null = null;
     for (const b of state.buildings) {
       if (b.type === 'house' && b.houseTier >= 1) {
-        b.happiness = Math.max(15, b.happiness - 14);
-        b.crimeRisk = Math.min(100, b.crimeRisk + 22);
+        b.happiness = Math.max(10, b.happiness - 18);
+        b.crimeRisk = Math.min(100, b.crimeRisk + 28);
+        if (infected < 4) {
+          b.plagueSeverity = Math.min(100, (b.plagueSeverity ?? 0) + 45);
+          infected += 1;
+        }
+        if (!riotRoad) {
+          const adj = getAdjacentRoads(state, b.x, b.z, false);
+          if (adj.length > 0) riotRoad = adj[0];
+        }
       }
     }
-    state.godInterventionTimer = 3;
-    pushChronicle(state, 'religion', 'Wrath of Venus! Gloom and street unrest sweep through residential blocks.');
+    state.diseaseRisk = Math.min(100, state.diseaseRisk + 20);
+    if (riotRoad && state.walkers.filter((w) => w.role === 'rioter' && !w.koTimer).length < 4) {
+      spawnWalker(state, 'rioter', riotRoad.x, riotRoad.z, null, {
+        stepsRemaining: 24,
+        thought: 'Venus has forsaken Aurelia! Fever and despair rule these streets!',
+      });
+    }
+    pushChronicle(
+      state,
+      'religion',
+      'Curse of Venus! Pestilence, gloom, and street unrest sweep through residential districts!',
+    );
     return 'venus_wrath';
   }
 
@@ -3460,7 +4254,7 @@ function stepMonthlyCycle(state: GameState): void {
   state.ratings.prosperity = Math.min(
     100,
     Math.round(
-      avgTier * 14 +
+      avgTier * 7 +
         (state.ledger.netBalance > 0 ? 15 : 0) +
         (state.denarii > 2000 ? 12 : 4) +
         avgHappy * 0.2 +
@@ -3829,6 +4623,9 @@ export function getCityAlerts(state: GameState): CityAlert[] {
       alerts.push({ id: `plague_${b.id}`, severity: 'critical', label: `Plague at (${b.x},${b.z})`, x: b.x, z: b.z });
     } else if (b.type === 'house' && b.crimeRisk >= 60) {
       alerts.push({ id: `crime_${b.id}`, severity: 'warning', label: `Unrest (${Math.round(b.crimeRisk)}%) at (${b.x},${b.z})`, x: b.x, z: b.z });
+    } else if (BUILDINGS[b.type].produces && b.logisticsStatus && b.logisticsStatus !== 'ok' && (b.workers > 0 || b.logisticsStatus === 'no_road')) {
+      const info = getBuildingLogisticsInfo(state, b);
+      alerts.push({ id: `logistics_${b.id}`, severity: 'warning', label: `${BUILDINGS[b.type].name}: ${info.label.replace(/^Blocked · /, '')}`, x: b.x, z: b.z });
     } else if (BUILDINGS[b.type].workersRequired > 0 && b.workers === 0) {
       alerts.push({ id: `staff_${b.id}`, severity: 'warning', label: `${BUILDINGS[b.type].name} needs workers`, x: b.x, z: b.z });
     }
@@ -4029,22 +4826,57 @@ export function fulfillEmperorRequest(state: GameState, requestId: string): { ok
   return { ok: true };
 }
 
-export function holdFestival(state: GameState, godId: GodId): { ok: boolean; reason?: string } {
+export function getTotalStoredFood(state: GameState): number {
+  let total = 0;
+  for (const f of FOOD_RESOURCES) {
+    total += Math.floor(state.stockpile[f] ?? 0);
+  }
+  return total;
+}
+
+export function holdFestival(
+  state: GameState,
+  godId: GodId,
+  size: FestivalSize = 'small',
+): { ok: boolean; reason?: string } {
   const god = state.gods[godId];
-  const cost = 160;
+  const tier = FESTIVAL_TIERS[size] ?? FESTIVAL_TIERS.small;
   if (!god) return { ok: false, reason: 'Unknown deity' };
   if (god.festivalCooldown > 0) return { ok: false, reason: `Wait ${god.festivalCooldown} month(s)` };
-  if (state.denarii - cost < getDebtLimit(state)) {
+  if (state.denarii - tier.cost < getDebtLimit(state)) {
     return { ok: false, reason: `Debt limit (${getDebtLimit(state)} Dn)` };
   }
+  const availableFood = getTotalStoredFood(state);
+  if (tier.foodCost > 0 && availableFood < tier.foodCost) {
+    return { ok: false, reason: `Need ${tier.foodCost} Food (have ${availableFood})` };
+  }
+  const availableWine = Math.floor(state.stockpile.wine ?? 0);
+  if (tier.wineCost > 0 && availableWine < tier.wineCost) {
+    return { ok: false, reason: `Need ${tier.wineCost} Wine (have ${availableWine})` };
+  }
 
-  state.denarii -= cost;
-  god.mood = Math.min(100, god.mood + 26);
-  god.festivalCooldown = 3;
+  state.denarii -= tier.cost;
+  if (tier.foodCost > 0) {
+    let rem = tier.foodCost;
+    for (const f of FOOD_RESOURCES) {
+      if (rem <= 0) break;
+      const pulled = withdrawFromStorage(state, f, rem);
+      rem -= pulled;
+    }
+  }
+  if (tier.wineCost > 0) {
+    withdrawFromStorage(state, 'wine', tier.wineCost);
+  }
+
+  god.mood = Math.min(100, god.mood + tier.moodGain);
+  god.festivalCooldown = tier.cooldownMonths;
+  if (tier.favorGain > 0) {
+    state.ratings.favor = Math.min(100, state.ratings.favor + tier.favorGain);
+  }
   for (const b of state.buildings) {
     if (b.type === 'house') {
-      b.happiness = Math.min(100, b.happiness + 10);
-      b.crimeRisk = Math.max(0, b.crimeRisk - 12);
+      b.happiness = Math.min(100, b.happiness + tier.happinessGain);
+      b.crimeRisk = Math.max(0, b.crimeRisk - tier.crimeReduction);
     }
   }
   // Launch celebratory Festival Parade dancers on Forum plazas/roads!
@@ -4052,14 +4884,18 @@ export function holdFestival(state: GameState, godId: GodId): { ok: boolean; rea
     state.buildings.find((b) => b.type === 'plaza') ??
     state.buildings.find((b) => b.type === 'road');
   if (paradeOrigin) {
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < tier.dancers; i++) {
       spawnWalker(state, 'festival_dancer', paradeOrigin.x, paradeOrigin.z, null, {
-        stepsRemaining: 22,
-        thought: `Festival parade in honor of ${god.name}! Long live Aurelia!`,
+        stepsRemaining: 22 + (size === 'grand' ? 10 : size === 'large' ? 5 : 0),
+        thought: `${tier.name} parade in honor of ${god.name}! Long live Aurelia!`,
       });
     }
   }
-  pushChronicle(state, 'religion', `Grand Festival & street parade held in honor of ${god.name}! Citizens rejoice.`);
+  pushChronicle(
+    state,
+    'religion',
+    `${tier.name} held in honor of ${god.name}! (+${tier.moodGain}% Mood, +${tier.happinessGain} Happiness${tier.favorGain > 0 ? `, +${tier.favorGain} Favor` : ''}).`,
+  );
   return { ok: true };
 }
 
@@ -4090,7 +4926,9 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
   parsed.cohorts = Array.isArray(parsed.cohorts) ? parsed.cohorts : [];
   parsed.animals = Array.isArray(parsed.animals) ? parsed.animals : [];
   parsed.campaigns = Array.isArray(parsed.campaigns) ? parsed.campaigns : createInitialCampaigns();
-  parsed.tradeCities = Array.isArray(parsed.tradeCities) ? parsed.tradeCities : createInitialTradeCities();
+  parsed.tradeCities = Array.isArray(parsed.tradeCities)
+    ? parsed.tradeCities
+    : createInitialTradeCities(parsed.scenarioId);
   parsed.emperorRequests = Array.isArray(parsed.emperorRequests) ? parsed.emperorRequests : [];
   parsed.chronicle = Array.isArray(parsed.chronicle) ? parsed.chronicle : [];
   parsed.combatProjectiles ??= [];
@@ -4151,6 +4989,14 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
     b.furnitureStock ??= 0;
     b.plagueSeverity ??= 0;
     b.foodTypes ??= b.foodStock > 0 ? ['bread'] : [];
+    // Ensure fireproof stone/water buildings (e.g. Reservoirs) never stay burning from older saves
+    if (FIREPROOF_BUILDINGS.has(b.type)) {
+      b.fireRisk = 0;
+      b.onFire = false;
+    }
+    if (b.type === 'house' && b.houseTier > MAX_HOUSING_TIER) {
+      b.houseTier = MAX_HOUSING_TIER;
+    }
   }
   for (const c of parsed.cohorts) {
     c.targetPos ??= null;
@@ -4162,6 +5008,7 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
     t.hospitalCoverage ??= false;
     t.educationCoverage ??= false;
     t.schoolCoverage ??= false;
+    t.grandEntertainmentCoverage ??= false;
     t.plagueInfected ??= false;
   }
   for (const id of Object.keys(GOD_TEMPLATES) as GodId[]) {
@@ -4180,20 +5027,55 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
   return parsed;
 }
 
-export function saveGameToSlot(state: GameState, slotId: SaveSlotId = 'autosave', label?: string): boolean {
+function buildSaveSlotMeta(state: GameState, slotId: SaveSlotId, label?: string): SaveSlotMeta {
+  const scen = SCENARIOS.find((s) => s.id === state.scenarioId) ?? SCENARIOS[0];
+  return {
+    slotId,
+    label: label ?? (slotId === 'autosave' ? 'Imperial Autosave' : `Province Charter ${slotId.replace('slot_', '')}`),
+    scenarioId: state.scenarioId,
+    scenarioName: scen.name,
+    dateLabel: formatDate(state.year, state.month),
+    population: state.totalPopulation,
+    denarii: Math.round(state.denarii),
+    savedAt: Date.now(),
+  };
+}
+
+export function exportSaveFileJson(state: GameState, label?: string): { json: string; filename: string } {
+  const meta = buildSaveSlotMeta(state, 'slot_1', label ?? 'Exported Charter');
+  const envelope: SaveFileEnvelope = {
+    format: 'aurelia-roman-city-save',
+    version: 2,
+    exportedAt: Date.now(),
+    meta,
+    payload: packGameStateCompact(state),
+  };
+  const safeScen = (state.scenarioId || 'aurelia').replace(/[^a-z0-9_-]/gi, '_');
+  const safeDate = meta.dateLabel.replace(/[^a-z0-9_-]/gi, '_');
+  return {
+    json: JSON.stringify(envelope),
+    filename: `aurelia_${safeScen}_${safeDate}.aurelia.json`,
+  };
+}
+
+export function importSaveFileJson(jsonText: string): GameState | null {
   try {
-    const scen = SCENARIOS.find((s) => s.id === state.scenarioId) ?? SCENARIOS[0];
-    const meta: SaveSlotMeta = {
-      slotId,
-      label: label ?? (slotId === 'autosave' ? 'Imperial Autosave' : `Province Charter ${slotId.replace('slot_', '')}`),
-      scenarioId: state.scenarioId,
-      scenarioName: scen.name,
-      dateLabel: formatDate(state.year, state.month),
-      population: state.totalPopulation,
-      denarii: Math.round(state.denarii),
-      savedAt: Date.now(),
-    };
-    localStorage.setItem(slotStorageKey(slotId), JSON.stringify(state));
+    const raw = JSON.parse(jsonText) as unknown;
+    const unpacked = unpackGameStateRaw(raw);
+    if (!unpacked) return null;
+    return hydrateLoadedState(unpacked);
+  } catch {
+    return null;
+  }
+}
+
+export function saveGameToSlot(state: GameState, slotId: SaveSlotId = 'autosave', label?: string): boolean {
+  const meta = buildSaveSlotMeta(state, slotId, label);
+  const compact = packGameStateCompact(state);
+  // Mirror into IndexedDB asynchronously when available (hundreds of MB quota!)
+  void idbPutSave({ slotId, meta, payload: compact });
+  try {
+    localStorage.setItem(slotStorageKey(slotId), JSON.stringify(compact));
     localStorage.setItem(`${slotStorageKey(slotId)}_meta`, JSON.stringify(meta));
     return true;
   } catch {
@@ -4201,17 +5083,54 @@ export function saveGameToSlot(state: GameState, slotId: SaveSlotId = 'autosave'
   }
 }
 
+export async function saveGameToSlotAsync(
+  state: GameState,
+  slotId: SaveSlotId = 'autosave',
+  label?: string,
+): Promise<boolean> {
+  const meta = buildSaveSlotMeta(state, slotId, label);
+  const compact = packGameStateCompact(state);
+  const idbOk = await idbPutSave({ slotId, meta, payload: compact });
+  let lsOk = false;
+  try {
+    localStorage.setItem(slotStorageKey(slotId), JSON.stringify(compact));
+    localStorage.setItem(`${slotStorageKey(slotId)}_meta`, JSON.stringify(meta));
+    lsOk = true;
+  } catch {
+    // If localStorage is full, remove its stale copy for this slot while IndexedDB holds the full archive cleanly!
+    try {
+      localStorage.removeItem(slotStorageKey(slotId));
+      localStorage.setItem(`${slotStorageKey(slotId)}_meta`, JSON.stringify(meta));
+    } catch {
+      // ignore
+    }
+  }
+  return idbOk || lsOk;
+}
+
 export function loadGameFromSlot(slotId: SaveSlotId = 'autosave'): GameState | null {
   try {
     const raw = localStorage.getItem(slotStorageKey(slotId));
     if (!raw) return null;
-    return hydrateLoadedState(JSON.parse(raw) as GameState);
+    const unpacked = unpackGameStateRaw(JSON.parse(raw));
+    if (!unpacked) return null;
+    return hydrateLoadedState(unpacked);
   } catch {
     return null;
   }
 }
 
+export async function loadGameFromSlotAsync(slotId: SaveSlotId = 'autosave'): Promise<GameState | null> {
+  const idbRec = await idbGetSave(slotId);
+  if (idbRec?.payload) {
+    const unpacked = unpackGameStateRaw(idbRec.payload);
+    if (unpacked) return hydrateLoadedState(unpacked);
+  }
+  return loadGameFromSlot(slotId);
+}
+
 export function deleteSaveSlot(slotId: SaveSlotId): boolean {
+  void idbDeleteSave(slotId);
   try {
     localStorage.removeItem(slotStorageKey(slotId));
     localStorage.removeItem(`${slotStorageKey(slotId)}_meta`);
@@ -4219,6 +5138,19 @@ export function deleteSaveSlot(slotId: SaveSlotId): boolean {
   } catch {
     return false;
   }
+}
+
+export async function deleteSaveSlotAsync(slotId: SaveSlotId): Promise<boolean> {
+  const idbOk = await idbDeleteSave(slotId);
+  let lsOk = false;
+  try {
+    localStorage.removeItem(slotStorageKey(slotId));
+    localStorage.removeItem(`${slotStorageKey(slotId)}_meta`);
+    lsOk = true;
+  } catch {
+    // ignore
+  }
+  return idbOk || lsOk;
 }
 
 export function listSaveSlots(): SaveSlotMeta[] {
@@ -4231,7 +5163,8 @@ export function listSaveSlots(): SaveSlotMeta[] {
       } else {
         const stateRaw = localStorage.getItem(slotStorageKey(slotId));
         if (stateRaw) {
-          const parsed = JSON.parse(stateRaw) as GameState;
+          const parsed = unpackGameStateRaw(JSON.parse(stateRaw));
+          if (!parsed) continue;
           const scen = SCENARIOS.find((s) => s.id === parsed.scenarioId) ?? SCENARIOS[0];
           results.push({
             slotId,
@@ -4251,6 +5184,23 @@ export function listSaveSlots(): SaveSlotMeta[] {
   }
   results.sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
   return results;
+}
+
+export async function listSaveSlotsAsync(): Promise<SaveSlotMeta[]> {
+  const merged = new Map<string, SaveSlotMeta>();
+  for (const m of listSaveSlots()) {
+    merged.set(m.slotId, m);
+  }
+  const idbMetas = await idbListSaveMetas();
+  for (const m of idbMetas) {
+    const prev = merged.get(m.slotId);
+    if (!prev || (m.savedAt ?? 0) >= (prev.savedAt ?? 0)) {
+      merged.set(m.slotId, m);
+    }
+  }
+  const list = Array.from(merged.values());
+  list.sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
+  return list;
 }
 
 export function saveGameToStorage(state: GameState): boolean {

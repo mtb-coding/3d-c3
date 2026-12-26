@@ -1,5 +1,5 @@
-import React from 'react';
-import { Trash2 } from 'lucide-react';
+import React, { useRef } from 'react';
+import { Download, Trash2, Upload } from 'lucide-react';
 import type { SaveSlotId } from '../game/simulation';
 import type { CareerProfile, GameState, SaveSlotMeta } from '../game/types';
 
@@ -12,6 +12,8 @@ interface StatusModalProps {
   onSaveSlot: (slotId: SaveSlotId) => void;
   onLoadSlot: (slotId: SaveSlotId) => void;
   onDeleteSlot: (slotId: SaveSlotId) => void;
+  onExportSaveFile: () => void;
+  onImportSaveFile: (file: File) => void;
   onRestart: () => void;
   onTitle: () => void;
   onContinueAfterVictory: () => void;
@@ -35,6 +37,8 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   onSaveSlot,
   onLoadSlot,
   onDeleteSlot,
+  onExportSaveFile,
+  onImportSaveFile,
   onRestart,
   onTitle,
   onContinueAfterVictory,
@@ -42,6 +46,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   savedSlotMessage,
   savedSlotIsError,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   if (state.screen !== 'paused' && state.screen !== 'victory' && state.screen !== 'defeat') {
     return null;
   }
@@ -159,6 +164,44 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   </div>
                 );
               })}
+            </div>
+
+            <div className="pt-2 mt-0.5 border-t border-[#c89d4a]/22 flex flex-col gap-1.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="export-save-file-btn"
+                  onClick={onExportSaveFile}
+                  className="py-1.5 px-2.5 rounded bg-[#273848] hover:bg-[#33495e] text-[#f3ece1] border border-[#6bc2e8]/35 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#8cd4f0]" aria-hidden="true" />
+                  <span>Export Save File</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="import-save-file-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="py-1.5 px-2.5 rounded bg-[#2c2419] hover:bg-[#3c3122] text-[#e4bc69] border border-[#c89d4a]/40 text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Import Save File</span>
+                </button>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,.aurelia.json,application/json"
+                aria-label="Import save file"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) onImportSaveFile(file);
+                }}
+              />
+              <div className="text-[10px] text-[#9e8f77] text-center">
+                Compact IndexedDB storage active · Export .json files for permanent offline backup
+              </div>
             </div>
           </div>
         )}

@@ -7,13 +7,18 @@ import {
   applyDivineInterventions,
   canPlaceBuilding,
   chooseNextRoadTile,
+  computeLaborEfficiency,
+  computeRoadFacingRotation,
   dedicateTemple,
+  MAX_LABOR_WALK_STEPS,
   deleteSaveSlot,
   demolishTile,
   depositToStorage,
   dispatchCampaign,
   donatePersonalFunds,
+  exportSaveFileJson,
   fulfillEmperorRequest,
+  getBuildingLogisticsInfo,
   getCityAlerts,
   getGovernorRankIndex,
   getHouseDowngradeRisks,
@@ -21,6 +26,7 @@ import {
   getNextCareerScenarioId,
   getNextHouseRequirements,
   holdFestival,
+  importSaveFileJson,
   listSaveSlots,
   loadCareerProfile,
   loadGameFromSlot,
@@ -46,7 +52,17 @@ import {
   triggerRaidWave,
   tryMergePatricianEstates,
 } from './simulation';
-import { BUILDINGS, DILEMMA_TEMPLATES, GRID_SIZE, SANDBOX_GRID_SIZE } from './catalog';
+import {
+  BUILDINGS,
+  DILEMMA_TEMPLATES,
+  FESTIVAL_TIERS,
+  GRID_SIZE,
+  HOUSING_TIERS,
+  MAX_HOUSING_TIER,
+  PATRICIAN_MIN_TIER,
+  SANDBOX_GRID_SIZE,
+  SCENARIOS,
+} from './catalog';
 import type { GameState, SandboxConfig, WalkerEntity } from './types';
 
 function clearGrassPatch(state: GameState, x0: number, z0: number, w: number, h: number): void {
@@ -282,25 +298,25 @@ test('Stone Wells enable Tier 2 Domus, Reservoir/Aqueduct powers Fountains, and 
   stepSimulation(state, 0.05);
   assert.equal(house.houseTier, 2, 'Well + Food should evolve Small Tent into Tier 2 Domus');
 
-  // Verify Tier 6 Imperial Palace checklist on a Tier 5 house
-  house.houseTier = 5;
-  const tier6Reqs = getNextHouseRequirements(state, house);
-  assert.equal(tier6Reqs.nextTierName, 'Imperial Palace');
-  assert.ok(tier6Reqs.checks.some((c) => c.label === 'Doctor'));
-  assert.ok(tier6Reqs.checks.some((c) => c.label === 'Academy'));
-  assert.ok(tier6Reqs.checks.some((c) => c.label === 'Fountain Water' && !c.met));
+  // Verify Tier 12 Imperial Palace checklist on a Tier 11 house
+  house.houseTier = 11;
+  const tier12Reqs = getNextHouseRequirements(state, house);
+  assert.equal(tier12Reqs.nextTierName, 'Imperial Palace');
+  assert.ok(tier12Reqs.checks.some((c) => c.label === 'Doctor'));
+  assert.ok(tier12Reqs.checks.some((c) => c.label === 'Academy'));
+  assert.ok(tier12Reqs.checks.some((c) => c.label === 'Fountain Water' && !c.met));
 
   // Verify downgrade hysteresis: brief spike does NOT immediately devolve, sustained crisis past 16s DOES devolve
   house.crimeRisk = 80;
   const risks = getHouseDowngradeRisks(state, house);
   assert.ok(risks.some((r) => r.includes('crime')));
   stepSimulation(state, 0.05);
-  assert.equal(house.houseTier, 5, 'Brief crisis tick must respect downgrade grace period');
+  assert.equal(house.houseTier, 11, 'Brief crisis tick must respect downgrade grace period');
   for (let i = 0; i < 340; i++) {
     house.crimeRisk = 85;
     stepSimulation(state, 0.05);
   }
-  assert.equal(house.houseTier, 4, 'House with sustained severe crime/missing water should downgrade after grace period');
+  assert.equal(house.houseTier, 10, 'House with sustained severe crime/missing water should downgrade after grace period');
 });
 
 test('Senate Edicts, Governor Personal Gifts/Donations, and Temple rededication work correctly', () => {
@@ -451,14 +467,14 @@ test('Stone Bridges require water, Fishing Wharves require coastal/riverbank lan
 
   clearGrassPatch(state, 22, roadZ - 2, 3, 2);
   const house = placeBuilding(state, 'house', 22, roadZ - 1).building!;
-  house.houseTier = 3;
+  house.houseTier = 6;
   house.foodStock = 40;
   house.foodTypes = ['bread'];
-  const tier4ReqsSingle = getNextHouseRequirements(state, house);
-  assert.ok(tier4ReqsSingle.checks.some((c) => c.label.includes('Food Types') && !c.met));
+  const tier7ReqsSingle = getNextHouseRequirements(state, house);
+  assert.ok(tier7ReqsSingle.checks.some((c) => c.label.includes('Food Types') && !c.met));
   house.foodTypes = ['bread', 'fruit'];
-  const tier4ReqsMulti = getNextHouseRequirements(state, house);
-  assert.ok(tier4ReqsMulti.checks.some((c) => c.label.includes('Food Types') && c.met));
+  const tier7ReqsMulti = getNextHouseRequirements(state, house);
+  assert.ok(tier7ReqsMulti.checks.some((c) => c.label.includes('Food Types') && c.met));
 });
 
 test('Per-warehouse storage orders route deposits and periodic transfers between Empty and Get yards', () => {
@@ -550,7 +566,7 @@ test('Timber & Furniture supply chain requires forest terrain and gates Tier 4+ 
   assert.equal(placeBuilding(state, 'furniture_workshop', 23, roadZ - 3).ok, true);
 
   const house = placeBuilding(state, 'house', 26, roadZ - 1).building!;
-  house.houseTier = 3;
+  house.houseTier = 7;
   house.furnitureStock = 0;
   assert.ok(getNextHouseRequirements(state, house).checks.some((c) => c.label === 'Furniture' && !c.met));
   house.furnitureStock = 35;
@@ -574,7 +590,7 @@ test('Unique Governor Villa, Triumphal Arch unlocking, and 2x2 Patrician Estate 
   assert.equal(placeBuilding(state, 'triumphal_arch', 28, roadZ - 4).ok, true);
   assert.equal(canPlaceBuilding(state, 'triumphal_arch', 28, roadZ - 2).ok, false);
 
-  // Build 2x2 block of Tier 4 houses within 2 tiles of the road -> merges into 2x2 Patrician Estate
+  // Build 2x2 block of Tier 9 Grand Insulae within 2 tiles of the road -> merges into 2x2 Tier 10 Patrician Estate
   const houses = [
     placeBuilding(state, 'house', 24, roadZ - 2).building!,
     placeBuilding(state, 'house', 25, roadZ - 2).building!,
@@ -582,7 +598,7 @@ test('Unique Governor Villa, Triumphal Arch unlocking, and 2x2 Patrician Estate 
     placeBuilding(state, 'house', 25, roadZ - 1).building!,
   ];
   for (const h of houses) {
-    h.houseTier = 4;
+    h.houseTier = PATRICIAN_MIN_TIER - 1;
     h.residents = 10;
     h.foodStock = 40;
     h.foodTypes = ['bread', 'fruit'];
@@ -592,6 +608,7 @@ test('Unique Governor Villa, Triumphal Arch unlocking, and 2x2 Patrician Estate 
   assert.equal(tryMergePatricianEstates(state), true);
   const estate = state.buildings.find((b) => b.type === 'house' && b.x === 24 && b.z === roadZ - 2)!;
   assert.equal(estate.size, 2);
+  assert.equal(estate.houseTier, PATRICIAN_MIN_TIER);
   assert.equal(state.tiles[tileIndex(25, roadZ - 1, state.gridSize)].buildingId, estate.id);
   assert.equal(getHouseMaxResidents(estate), 4 * getHouseMaxResidents({ ...estate, size: 1 }));
 });
@@ -781,10 +798,10 @@ test('Classic Caesar 3 Actor Colony, Lion House, 5x5 Colosseum, repeatable 2x2 F
   h1.houseTier = 2;
   h1.residents = 20;
   const h2 = placeBuilding(state, 'house', 27, roadZ - 1).building!;
-  h2.houseTier = 5;
+  h2.houseTier = PATRICIAN_MIN_TIER;
   h2.residents = 30;
   allocateWorkforce(state);
-  assert.equal(state.demographics.patricianCount, 30, 'Tier 5+ residents should be tracked as Patricians');
+  assert.equal(state.demographics.patricianCount, 30, 'Tier 10+ residents should be tracked as Patricians');
   assert.ok(state.totalWorkforce < 20, 'Patrician residents should not contribute manual Plebeian labor');
 });
 
@@ -886,8 +903,10 @@ test('Naval Pirate Raids, 3D Weather transitions, Endless Sandbox (no victory/de
   stepSimulation(sb, 0.1);
   assert.equal(sb.screen, 'playing', 'Endless sandbox must never end in defeat');
 
-  assert.equal(getNextCareerScenarioId('tarraco'), 'lutetia');
-  assert.equal(getNextCareerScenarioId('lutetia'), 'alexandria_nova');
+  assert.equal(getNextCareerScenarioId('tarraco'), 'massilia');
+  assert.equal(getNextCareerScenarioId('massilia'), 'lutetia');
+  assert.equal(getNextCareerScenarioId('lutetia'), 'londinium');
+  assert.equal(getNextCareerScenarioId('londinium'), 'alexandria_nova');
   assert.equal(getNextCareerScenarioId('alexandria_nova'), null);
 
   const store = new Map<string, string>();
@@ -1052,7 +1071,7 @@ test('Multi-tile buildings spread perimeter fire & collapse into full-footprint 
   // 2x2 Patrician Estate aggregates water/coverage from any of its 4 tiles
   const estate = placeBuilding(state, 'house', 24, roadZ - 2).building!;
   estate.size = 2;
-  estate.houseTier = 5;
+  estate.houseTier = 10;
   for (let dz = 0; dz < 2; dz++) {
     for (let dx = 0; dx < 2; dx++) {
       state.tiles[tileIndex(24 + dx, roadZ - 2 + dz, state.gridSize)].buildingId = estate.id;
@@ -1129,21 +1148,26 @@ test('Elevated hill plateaus with cliffs & natural stairs, strict farmland farms
     'Farm succeeds when all 9 tiles are farmland',
   );
 
-  // 3. Pottery Workshops can ONLY be built next to rivers/water
+  // 3. Clay Pits can ONLY be built next to rivers/water; Pottery Workshops can be built anywhere inland
   clearGrassPatch(state, 34, roadZ - 8, 5, 5);
   assert.equal(
-    canPlaceBuilding(state, 'pottery_workshop', 35, roadZ - 7).ok,
+    canPlaceBuilding(state, 'clay_pit', 35, roadZ - 7).ok,
     false,
-    'Pottery Workshop must be rejected inland away from rivers',
+    'Clay Pit must be rejected inland away from rivers',
   );
-  state.tiles[tileIndex(34, roadZ - 7, state.gridSize)].terrain = 'water';
   assert.equal(
     canPlaceBuilding(state, 'pottery_workshop', 35, roadZ - 7).ok,
     true,
-    'Pottery Workshop succeeds right next to a river tile',
+    'Pottery Workshop must be buildable anywhere inland (uses clay from nearby warehouse)',
+  );
+  state.tiles[tileIndex(34, roadZ - 7, state.gridSize)].terrain = 'water';
+  assert.equal(
+    canPlaceBuilding(state, 'clay_pit', 35, roadZ - 7).ok,
+    true,
+    'Clay Pit succeeds right next to a river tile',
   );
 
-  // 4. Iron Mines can be built NEXT TO rock/mountain tiles (and rejected far from rock)
+  // 4. Iron Mines & Marble Quarries can be built NEXT TO rock/mountain tiles, NEVER INSIDE mountain rock
   clearGrassPatch(state, 40, roadZ - 8, 6, 6);
   assert.equal(
     canPlaceBuilding(state, 'iron_mine', 41, roadZ - 7).ok,
@@ -1151,6 +1175,16 @@ test('Elevated hill plateaus with cliffs & natural stairs, strict farmland farms
     'Iron Mine must be rejected when not adjacent to rock or cliffs',
   );
   state.tiles[tileIndex(40, roadZ - 7, state.gridSize)].terrain = 'rock';
+  assert.equal(
+    canPlaceBuilding(state, 'iron_mine', 40, roadZ - 7).ok,
+    false,
+    'Iron Mine must be rejected when placed INSIDE mountain rock tiles',
+  );
+  assert.equal(
+    canPlaceBuilding(state, 'marble_quarry', 40, roadZ - 7).ok,
+    false,
+    'Marble Quarry must be rejected when placed INSIDE mountain rock tiles',
+  );
   assert.equal(
     canPlaceBuilding(state, 'iron_mine', 41, roadZ - 7).ok,
     true,
@@ -1554,19 +1588,18 @@ test('victoryAchieved guard, direct service timer preservation, disconnected far
     store.set('aurelia_roman_save_v1_slot_2_meta', JSON.stringify(m2));
     assert.equal(listSaveSlots()[0].slotId, 'slot_2', 'listSaveSlots must sort most recently saved first');
 
-    // Corrupt tile count -> loadGameFromSlot returns null
-    const bad = JSON.parse(store.get('aurelia_roman_save_v1_slot_1')!);
-    bad.tiles = bad.tiles.slice(0, 10);
-    store.set('aurelia_roman_save_v1_slot_1', JSON.stringify(bad));
+    // Corrupt tile count in legacy payload -> loadGameFromSlot returns null
+    const badLegacy = { ...s1, tiles: s1.tiles.slice(0, 10) };
+    store.set('aurelia_roman_save_v1_slot_1', JSON.stringify(badLegacy));
     assert.equal(loadGameFromSlot('slot_1'), null, 'Mismatched tiles.length must be rejected');
 
     // Missing optional/legacy arrays & objects -> hydrated safely
-    const legacy = JSON.parse(store.get('aurelia_roman_save_v1_slot_2')!);
-    delete legacy.walkers;
-    delete legacy.cohorts;
-    delete legacy.stockpile;
-    delete legacy.gods;
-    store.set('aurelia_roman_save_v1_slot_2', JSON.stringify(legacy));
+    const legacyRaw = JSON.parse(JSON.stringify(s2));
+    delete legacyRaw.walkers;
+    delete legacyRaw.cohorts;
+    delete legacyRaw.stockpile;
+    delete legacyRaw.gods;
+    store.set('aurelia_roman_save_v1_slot_2', JSON.stringify(legacyRaw));
     const hydrated = loadGameFromSlot('slot_2');
     assert.ok(hydrated, 'Legacy save missing collections should hydrate cleanly');
     assert.deepEqual(hydrated!.walkers, []);
@@ -1757,7 +1790,479 @@ test('connected production overflow spills into road-reachable accepting storage
   assert.equal(nearGranary.localInventory!.wheat, 2, 'Refusing granary inventory must not increase');
 });
 
+test('workshops fetch raw inputs via road-connected carts (never teleporting) and surface blocked logistics badges & alerts', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 25000;
+  const fz = s.entryPoint.z;
+  clearGrassPatch(s, 18, fz - 12, 24, 12);
+  for (let x = 18; x < 38; x++) {
+    const rt = s.tiles[tileIndex(x, fz, s.gridSize)];
+    if (!rt.buildingId) placeBuilding(s, 'road', x, fz);
+  }
 
+  // 1. Disconnected Bakery (no road adjacent) -> status 'no_road' and alert raised
+  const isoBakery = placeBuilding(s, 'bakery', 20, fz - 9).building!;
+  recomputeCityFields(s);
+  assert.equal(isoBakery.logisticsStatus, 'no_road', 'Roadless bakery must be flagged no_road');
+  const isoInfo = getBuildingLogisticsInfo(s, isoBakery);
+  assert.equal(isoInfo.status, 'no_road');
+  assert.ok(
+    getCityAlerts(s).some((a) => a.id === `logistics_${isoBakery.id}`),
+    'City alerts must surface roadless production building',
+  );
 
+  // 2. Road-connected Bakery (2x2 footprint -> z = fz-2..fz-1 bordering road at fz) with NO road-connected storage -> 'no_storage'
+  const bakery = placeBuilding(s, 'bakery', 22, fz - 2).building!;
+  const house = placeBuilding(s, 'house', 19, fz - 1).building!;
+  house.houseTier = 2;
+  house.residents = 40;
+  // Place a DISCONNECTED granary stocked with wheat far off the road
+  const farGranary = placeBuilding(s, 'granary', 34, fz - 9).building!;
+  farGranary.localInventory = { wheat: 24 };
+  s.stockpile.wheat = 24;
+  recomputeCityFields(s);
+  allocateWorkforce(s);
 
+  assert.equal(bakery.logisticsStatus, 'no_storage', 'Bakery with only disconnected granary must report no_storage');
+  // Stepping simulation must NOT teleport wheat from disconnected granary into bakery
+  for (let i = 0; i < 40; i++) {
+    stepSimulation(s, 0.25);
+  }
+  assert.equal(bakery.inputBuffer, 0, 'Disconnected granary must never teleport wheat to road-connected bakery');
+  assert.equal(bakery.outputBuffer, 0, 'Bakery without fetched wheat must not bake bread');
+  assert.equal(farGranary.localInventory.wheat, 24, 'Disconnected granary wheat must remain untouched');
+
+  // 3. Place a ROAD-CONNECTED empty Granary -> Bakery reports 'no_input'
+  const nearGranary = placeBuilding(s, 'granary', 25, fz - 3).building!;
+  nearGranary.localInventory = {};
+  recomputeCityFields(s);
+  assert.equal(bakery.logisticsStatus, 'no_input', 'Bakery with connected empty granary must report no_input');
+
+  // 4. Fill connected Granary to capacity -> Bakery reports 'storage_full'
+  nearGranary.localInventory = { olives: BUILDINGS.granary.storageCapacity ?? 80 };
+  recomputeCityFields(s);
+  assert.equal(bakery.logisticsStatus, 'storage_full', 'Bakery with full connected granary must report storage_full');
+
+  // 5. Put wheat inside connected Granary with room for bread -> status 'ok', cart fetches wheat, bakery bakes bread!
+  nearGranary.localInventory = { wheat: 10 };
+  s.stockpile.wheat = 34;
+  bakery.walkerCooldown = 0;
+  recomputeCityFields(s);
+  allocateWorkforce(s);
+  assert.equal(bakery.logisticsStatus, 'ok', 'Bakery with wheat & free room in connected granary must report ok');
+
+  let sawFetchCart = false;
+  for (let i = 0; i < 240; i++) {
+    stepSimulation(s, 0.25);
+    if (s.walkers.some((w) => w.role === 'cart_pusher' && w.cartTask === 'fetch_input' && w.homeBuildingId === bakery.id)) {
+      sawFetchCart = true;
+    }
+    if ((nearGranary.localInventory?.bread ?? 0) > 0) break;
+  }
+  assert.equal(sawFetchCart, true, 'Bakery must dispatch a visible fetch_input cart_pusher along roads');
+  assert.ok(
+    (nearGranary.localInventory?.wheat ?? 10) < 10,
+    'Connected granary wheat must be withdrawn when workshop fetch cart arrives',
+  );
+  assert.ok(
+    (nearGranary.localInventory?.bread ?? 0) > 0 || bakery.outputBuffer > 0 || bakery.inputBuffer > 0,
+    'Bakery must receive fetched wheat and produce bread via the road cart loop',
+  );
+});
+
+test('Five province campaigns include Massilia and Londinium with unique geography and non-duplicate trade cities', () => {
+  assert.equal(SCENARIOS.length, 5, 'Campaign should offer 5 distinct provinces');
+  const ids = SCENARIOS.map((sc) => sc.id);
+  assert.deepEqual(ids, ['tarraco', 'massilia', 'lutetia', 'londinium', 'alexandria_nova']);
+
+  for (const id of ['massilia', 'londinium', 'alexandria_nova']) {
+    const st = createInitialGameState(id);
+    assert.ok(
+      !st.tradeCities.some((c) => c.id === id),
+      `Province ${id} must not list itself as an external trade partner`,
+    );
+    const cliffs = st.tiles.filter((t) => t.terrain === 'cliff').length;
+    const ramps = st.tiles.filter((t) => t.terrain === 'ramp').length;
+    const fertile = st.tiles.filter((t) => t.terrain === 'fertile').length;
+    const bridges = st.buildings.filter((b) => b.type === 'bridge').length;
+    assert.ok(cliffs >= 24, `${id} should have cliff-ringed hill plateaus`);
+    assert.ok(ramps >= 4, `${id} should have carved stone staircases`);
+    assert.ok(fertile >= 180, `${id} should provide fertile valley farmland`);
+    assert.ok(bridges >= 2, `${id} Imperial Highway should span water crossings with stone bridges`);
+  }
+
+  // Massilia & Londinium swap in Tarraco as an external trade partner so every province has 8 trade partners
+  const massilia = createInitialGameState('massilia');
+  assert.equal(massilia.tradeCities.length, 8);
+  assert.ok(massilia.tradeCities.some((c) => c.id === 'tarraco'), 'Massilia should trade with Tarraco');
+
+  const londinium = createInitialGameState('londinium');
+  assert.equal(londinium.tradeCities.length, 8);
+  assert.ok(londinium.tradeCities.some((c) => c.id === 'tarraco'), 'Londinium should trade with Tarraco');
+});
+
+test('Three Caesar III bridge types (Wooden, High Stone Ship, Covered Viaduct) span rivers & lakes, upgrade in-place, and connect roads', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 25000;
+
+  // Verify Tarraco generates a natural inland lake in addition to its river
+  const lakeCx = Math.round(state.gridSize * 0.56);
+  const lakeCz = Math.round(state.gridSize * 0.66);
+  assert.equal(
+    state.tiles[tileIndex(lakeCx, lakeCz, state.gridSize)].terrain,
+    'water',
+    'Tarraco should generate an inland lake ready for bridge crossings',
+  );
+
+  // Carve a controlled 4×3 lake basin (x = 20..23, z = 11..13) surrounded by grass shores
+  clearGrassPatch(state, 18, 9, 8, 7);
+  for (let wz = 11; wz <= 13; wz++) {
+    for (let wx = 20; wx <= 23; wx++) {
+      state.tiles[tileIndex(wx, wz, state.gridSize)].terrain = 'water';
+      state.tiles[tileIndex(wx, wz, state.gridSize)].elevation = -0.24;
+    }
+  }
+
+  // Mid-lake tile not connected to shore or bridge must be rejected
+  assert.equal(
+    canPlaceBuilding(state, 'low_bridge', 21, 12).ok,
+    false,
+    'Bridge in middle of lake with no adjacent shore or bridge must be rejected',
+  );
+
+  // Span the entire lake from shore to shore using all 3 bridge types!
+  assert.equal(placeBuilding(state, 'road', 19, 12).ok, true);
+  assert.equal(placeBuilding(state, 'low_bridge', 20, 12).ok, true, 'Wooden bridge anchors to West lake shore');
+  assert.equal(placeBuilding(state, 'low_bridge', 21, 12).ok, true, 'Wooden bridge extends across lake from previous bridge');
+  assert.equal(placeBuilding(state, 'bridge', 22, 12).ok, true, 'High stone ship bridge connects to wooden bridge');
+  assert.equal(placeBuilding(state, 'covered_bridge', 23, 12).ok, true, 'Covered viaduct reaches East lake shore');
+  assert.equal(placeBuilding(state, 'road', 24, 12).ok, true);
+
+  // In-place upgrades: low_bridge -> bridge -> covered_bridge
+  const up1 = placeBuilding(state, 'bridge', 20, 12);
+  assert.equal(up1.ok, true, 'Wooden bridge should upgrade in-place to High Stone Ship Bridge');
+  assert.equal(up1.building?.type, 'bridge');
+
+  const up2 = placeBuilding(state, 'covered_bridge', 20, 12);
+  assert.equal(up2.ok, true, 'High Stone Ship Bridge should upgrade in-place to Covered Viaduct');
+  assert.equal(up2.building?.type, 'covered_bridge');
+
+  // Cannot place same bridge type on top of itself
+  assert.equal(
+    canPlaceBuilding(state, 'covered_bridge', 20, 12).ok,
+    false,
+    'Placing identical bridge type over itself should be rejected',
+  );
+
+  // Verify end-to-end road & labor BFS traversal across all 3 bridge types (covered_bridge -> low_bridge -> bridge -> covered_bridge)!
+  const houseWest = placeBuilding(state, 'house', 19, 11).building!;
+  houseWest.houseTier = 2;
+  houseWest.residents = 16;
+  const shopEast = placeBuilding(state, 'engineer_post', 24, 11).building!;
+  recomputeCityFields(state);
+  allocateWorkforce(state);
+  assert.equal(shopEast.roadConnected, true, 'East shore building adjacent to bridge road must be roadConnected');
+  assert.equal(
+    shopEast.hasLaborAccess,
+    true,
+    'Labor access must traverse across Wooden, High Stone, and Covered Viaduct bridges',
+  );
+});
+
+test('Reservoirs & Fountains need no road access, Fountains draw global workers, fair front-row Market access, Labor Seeker efficiency, and 5 distinct god curses', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 30000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 12, rz - 14, 38, 14);
+
+  // 1. Reservoir (0 workers, no road) & Fountain (4 workers from global workforce, no road)
+  assert.equal(BUILDINGS.reservoir.workersRequired, 0, 'Reservoir requires 0 workers');
+  assert.equal(BUILDINGS.fountain.workersRequired, 4, 'Fountain requires 4 workers');
+
+  state.tiles[tileIndex(15, rz - 12, state.gridSize)].terrain = 'water';
+  const res = placeBuilding(state, 'reservoir', 16, rz - 12).building!;
+  const ftn = placeBuilding(state, 'fountain', 24, rz - 11).building!; // Isolated far from road, at edge of reservoir pipe range!
+  recomputeCityFields(state);
+  allocateWorkforce(state);
+  assert.equal(res.watered, true, 'Riverside reservoir pressurizes with no road and 0 workers');
+  assert.equal(ftn.roadConnected, true, 'Fountain never requires road access');
+  assert.equal(ftn.hasLaborAccess, true, 'Fountain draws from global labor pool without a road');
+  assert.equal(ftn.workers, 0, 'Fountain has 0 workers when city has 0 population');
+  assert.equal(
+    state.tiles[tileIndex(27, rz - 11, state.gridSize)].waterCoverage,
+    0,
+    'Unstaffed fountain must stay dry and not water tiles outside reservoir radius',
+  );
+
+  // Add a populated house far away along the road -> Fountain automatically gets staffed from global pool!
+  const workerHome = placeBuilding(state, 'house', 14, rz - 1).building!;
+  workerHome.houseTier = 2;
+  workerHome.residents = 32;
+  allocateWorkforce(state);
+  recomputeCityFields(state);
+  assert.equal(ftn.workers, 4, 'Fountain must draw 4 workers from global labor pool with no road');
+  assert.ok(
+    state.tiles[tileIndex(27, rz - 11, state.gridSize)].waterCoverage >= 60,
+    'Staffed piped fountain must water surrounding tiles',
+  );
+
+  // 2. Fair Market Trader food delivery: front-row house (dz = -1) is NOT starved while back-row (dz = -2) eats!
+  const frontHouse = placeBuilding(state, 'house', 22, rz - 1).building!;
+  const backHouse = placeBuilding(state, 'house', 22, rz - 2).building!;
+  frontHouse.houseTier = 1;
+  frontHouse.residents = 8;
+  frontHouse.foodStock = 0;
+  backHouse.houseTier = 1;
+  backHouse.residents = 8;
+  backHouse.foodStock = 0;
+
+  const mkt = placeBuilding(state, 'market', 20, rz - 2).building!;
+  mkt.localInventory = { wheat: 1 }; // Scarce single unit of food!
+  state.stockpile.wheat = 0;
+  // Spawn a market trader directly at (22, rz) adjacent to frontHouse (dz=-1) and backHouse (dz=-2)
+  state.walkers.push({
+    id: 'w_fair_test',
+    role: 'market_trader',
+    x: 22,
+    z: rz,
+    targetX: 22,
+    targetZ: rz,
+    prevX: 21,
+    prevZ: rz,
+    homeBuildingId: mkt.id,
+    speed: 2.25,
+    stepsRemaining: 20,
+    hp: 10,
+    maxHp: 10,
+    attack: 0,
+    attackCooldown: 0,
+    state: 'roaming',
+  });
+  stepSimulation(state, 0.05);
+  assert.ok(
+    frontHouse.foodStock > 0,
+    'Front-row house right beside the road must receive scarce market food before back-row house',
+  );
+
+  // 3. Road-network Labor Seeker & commute efficiency degradation
+  assert.equal(computeLaborEfficiency(8), 1.0);
+  assert.ok(computeLaborEfficiency(24) < 0.85 && computeLaborEfficiency(24) > 0.7);
+  assert.ok(computeLaborEfficiency(40) < 0.5 && computeLaborEfficiency(40) >= 0.35);
+
+  // Place a nearby workplace vs a distant workplace along the Imperial Highway
+  const nearShop = placeBuilding(state, 'pottery_workshop', 16, rz - 2).building!;
+  const farShop = placeBuilding(state, 'pottery_workshop', 46, rz - 2).building!;
+  assert.ok(
+    state.walkers.some((w) => w.role === 'labor_seeker' && w.homeBuildingId === farShop.id),
+    'Placing a road-connected workplace must immediately dispatch a visible Labor Seeker walker',
+  );
+  allocateWorkforce(state);
+  assert.equal(nearShop.laborEfficiency, 1.0, 'Nearby workplace along road gets 100% labor efficiency');
+  assert.ok(
+    (farShop.laborDistance ?? 0) > 20 && (farShop.laborEfficiency ?? 1) < 0.88,
+    `Distant workplace (${farShop.laborDistance} rd) must suffer road-network efficiency penalty (got ${farShop.laborEfficiency})`,
+  );
+  assert.ok(MAX_LABOR_WALK_STEPS >= 40);
+
+  // 4. All 5 distinct Roman god curses enact unique penalties!
+  const resetGods = () => {
+    for (const g of Object.values(state.gods)) g.mood = 60;
+  };
+
+  // Ceres wrath -> spoils stored food
+  resetGods();
+  state.gods.ceres.mood = 10;
+  state.stockpile.wheat = 50;
+  applyDivineInterventions(state, true);
+  assert.ok(state.stockpile.wheat < 50, 'Ceres wrath must spoil stored grain/food');
+
+  // Mercury wrath -> ruins trade goods & drains denarii
+  resetGods();
+  state.gods.mercury.mood = 10;
+  state.stockpile.pottery = 30;
+  const denBeforeMerc = state.denarii;
+  applyDivineInterventions(state, true);
+  assert.ok(state.stockpile.pottery < 30 && state.denarii < denBeforeMerc, 'Mercury wrath must ruin trade goods & drain denarii');
+
+  // Mars wrath -> corrodes weapons or weakens legions
+  resetGods();
+  state.gods.mars.mood = 10;
+  state.stockpile.weapons = 20;
+  const fort = placeBuilding(state, 'fort', 28, rz - 4).building!;
+  const cohort = state.cohorts.find((c) => c.fortId === fort.id)!;
+  cohort.morale = 90;
+  applyDivineInterventions(state, true);
+  assert.ok(cohort.morale < 90, 'Mars wrath must sap cohort morale');
+
+  // Jupiter wrath -> thunderbolts slash Imperial Favor & ignite buildings
+  resetGods();
+  state.gods.jupiter.mood = 10;
+  state.ratings.favor = 70;
+  applyDivineInterventions(state, true);
+  assert.ok(state.ratings.favor < 70, 'Jupiter wrath must slash Caesar’s Favor');
+
+  // Venus wrath -> unleashes plague/unrest & drops residential happiness
+  resetGods();
+  state.gods.venus.mood = 10;
+  workerHome.happiness = 85;
+  applyDivineInterventions(state, true);
+  assert.ok(workerHome.happiness < 85 && (workerHome.plagueSeverity ?? 0) > 0, 'Venus wrath must unleash plague and unrest');
+
+  // 5. Buildings automatically orient their front face (+Z) toward adjacent roads (and coin-flip on corners)
+  // Road runs East-West along z = rz:
+  //   - Building north of road (z = rz - 1) has road on its South (+Z) -> rotation 0
+  //   - Building south of road (z = rz + 1) has road on its North (-Z) -> rotation 2
+  clearGrassPatch(state, 16, rz + 1, 8, 4);
+  const northSideBldg = placeBuilding(state, 'prefecture', 19, rz - 1).building!;
+  const southSideBldg = placeBuilding(state, 'prefecture', 19, rz + 1).building!;
+  assert.equal(northSideBldg.rotation, 0, 'Building north of E-W road must face South (+Z, rot 0)');
+  assert.equal(southSideBldg.rotation, 2, 'Building south of E-W road must face North (-Z, rot 2)');
+
+  // Build a N-S side street at x = 21 going south -> building at (20, rz+2) faces East (+X, rot 1); (22, rz+2) faces West (-X, rot 3)
+  placeBuilding(state, 'road', 21, rz + 1);
+  placeBuilding(state, 'road', 21, rz + 2);
+  placeBuilding(state, 'road', 21, rz + 3);
+  assert.equal(computeRoadFacingRotation(state, 20, rz + 2, 1), 1, 'Building west of N-S road must face East (+X, rot 1)');
+  assert.equal(computeRoadFacingRotation(state, 22, rz + 2, 1), 3, 'Building east of N-S road must face West (-X, rot 3)');
+  const cornerRot = computeRoadFacingRotation(state, 20, rz + 1, 1);
+  assert.ok(cornerRot === 1 || cornerRot === 2, `Corner building touching North & East roads must pick 1 or 2, got ${cornerRot}`);
+});
+
+test('Market doorstep access, fireproof reservoirs, 3 festival tiers, 12 housing tiers, 2x2 garden/plaza merge, compact file save, and stable employment', () => {
+  const state = createInitialGameState('tarraco');
+  state.screen = 'playing';
+  state.denarii = 20000;
+  const rz = state.entryPoint.z;
+  clearGrassPatch(state, 16, rz - 8, 22, 8);
+  clearGrassPatch(state, 16, rz + 1, 22, 8);
+
+  // 1. 12 Housing Tiers progression check
+  assert.equal(HOUSING_TIERS.length, 12, 'Must have 12 Caesar III housing tiers');
+  assert.equal(MAX_HOUSING_TIER, 12);
+  assert.equal(PATRICIAN_MIN_TIER, 10);
+  assert.equal(HOUSING_TIERS[0].name, 'Small Tent');
+  assert.equal(HOUSING_TIERS[11].name, 'Imperial Palace');
+
+  // 2. Market directly across street from tents reliably delivers food & sets marketCoverage
+  //    even while a Market Buyer is also active!
+  const tent = placeBuilding(state, 'house', 19, rz - 1).building!;
+  tent.houseTier = 1;
+  tent.residents = 10;
+  tent.foodStock = 0;
+  const tent2 = placeBuilding(state, 'house', 20, rz - 1).building!;
+  tent2.houseTier = 1;
+  tent2.residents = 10;
+  tent2.foodStock = 0;
+  const mkt = placeBuilding(state, 'market', 19, rz + 1).building!;
+  const gran = placeBuilding(state, 'granary', 23, rz + 1).building!;
+  gran.localInventory = { wheat: 25 };
+  state.stockpile.wheat = 25;
+  mkt.localInventory = { wheat: 8 };
+  allocateWorkforce(state);
+  assert.ok(mkt.workers > 0, 'Market next to tents must be staffed');
+  mkt.walkerCooldown = 0;
+  for (let i = 0; i < 40; i++) {
+    stepSimulation(state, 0.25);
+  }
+  const tentTile = state.tiles[tileIndex(19, rz - 1, state.gridSize)];
+  assert.equal(tentTile.marketCoverage, true, 'Tent directly across the street from a staffed Market must have market access');
+  assert.ok(tent.foodStock > 0, 'Tent across the street from stocked Market must receive food');
+
+  // 3. Reservoirs are strictly fireproof even right beside a burning building!
+  const res = placeBuilding(state, 'reservoir', 28, rz - 4).building!;
+  const burningHome = placeBuilding(state, 'house', 27, rz - 2).building!;
+  burningHome.houseTier = 2;
+  burningHome.residents = 8;
+  burningHome.onFire = true;
+  burningHome.fireRisk = 100;
+  burningHome.hp = 60;
+  res.fireRisk = 50;
+  res.onFire = true;
+  for (let i = 0; i < 20; i++) {
+    stepSimulation(state, 0.1);
+  }
+  assert.equal(res.fireRisk, 0, 'Reservoir must always stay at 0% fire risk');
+  assert.equal(res.onFire, false, 'Reservoir must never catch fire');
+
+  // 4. Three Caesar III Festival Tiers (Small, Large, Grand) with escalating resource costs & rewards
+  state.gods.jupiter.mood = 30;
+  state.gods.jupiter.festivalCooldown = 0;
+  state.stockpile.wheat = 0;
+  state.stockpile.wine = 0;
+  assert.equal(holdFestival(state, 'jupiter', 'large').ok, false, 'Large Festival must require stored Food');
+  assert.equal(holdFestival(state, 'jupiter', 'grand').ok, false, 'Grand Festival must require Food & Wine');
+  assert.equal(holdFestival(state, 'jupiter', 'small').ok, true, 'Small Festival only requires Denarii');
+  assert.equal(state.gods.jupiter.mood, 30 + FESTIVAL_TIERS.small.moodGain);
+
+  state.gods.ceres.mood = 30;
+  state.gods.ceres.festivalCooldown = 0;
+  state.stockpile.wheat = 25;
+  state.stockpile.wine = 8;
+  const denBeforeGrand = state.denarii;
+  assert.equal(holdFestival(state, 'ceres', 'grand').ok, true, 'Grand Festival succeeds with Denarii + Food + Wine');
+  assert.equal(state.gods.ceres.mood, 30 + FESTIVAL_TIERS.grand.moodGain);
+  assert.equal(state.denarii, denBeforeGrand - FESTIVAL_TIERS.grand.cost);
+  assert.equal(state.stockpile.wine, 8 - FESTIVAL_TIERS.grand.wineCost);
+
+  // 5. 2x2 Garden & 2x2 Plaza Auto-Merging (and merged Plaza stays walkable!)
+  placeBuilding(state, 'garden', 17, rz + 4);
+  placeBuilding(state, 'garden', 18, rz + 4);
+  placeBuilding(state, 'garden', 17, rz + 5);
+  placeBuilding(state, 'garden', 18, rz + 5);
+  const mergedGarden = state.buildings.find((b) => b.type === 'garden' && b.x === 17 && b.z === rz + 4);
+  assert.ok(mergedGarden && mergedGarden.size === 2, 'Four 1x1 Gardens in a 2x2 square must merge into a 2x2 Grand Garden');
+  assert.equal(state.tiles[tileIndex(18, rz + 5, state.gridSize)].buildingId, mergedGarden!.id);
+
+  placeBuilding(state, 'road', 21, rz + 4);
+  placeBuilding(state, 'road', 22, rz + 4);
+  placeBuilding(state, 'road', 21, rz + 5);
+  placeBuilding(state, 'road', 22, rz + 5);
+  placeBuilding(state, 'plaza', 21, rz + 4);
+  placeBuilding(state, 'plaza', 22, rz + 4);
+  placeBuilding(state, 'plaza', 21, rz + 5);
+  placeBuilding(state, 'plaza', 22, rz + 5);
+  const mergedPlaza = state.buildings.find((b) => b.type === 'plaza' && b.x === 21 && b.z === rz + 4);
+  assert.ok(mergedPlaza && mergedPlaza.size === 2, 'Four 1x1 Plazas in a 2x2 square must merge into a 2x2 Grand Plaza');
+  assert.equal(state.tiles[tileIndex(22, rz + 5, state.gridSize)].buildingId, mergedPlaza!.id);
+
+  // 6. Compact Save File Export & Import (50x+ smaller than raw tiles JSON & round-trips cleanly!)
+  const rawSize = JSON.stringify(state).length;
+  const exported = exportSaveFileJson(state);
+  assert.ok(
+    exported.json.length < rawSize * 0.25,
+    `Compact save (${exported.json.length} B) must be dramatically smaller than raw state (${rawSize} B)`,
+  );
+  const imported = importSaveFileJson(exported.json);
+  assert.ok(imported, 'Exported save JSON must import cleanly');
+  assert.equal(imported!.denarii, state.denarii);
+  assert.equal(imported!.buildings.length, state.buildings.length);
+  assert.equal(imported!.tiles.length, state.gridSize * state.gridSize);
+
+  // 7. Stable Employment Regression: buildings next to houses must NOT randomly drop to 0 workers
+  //    when nearby houses upgrade to Patrician Villas OR during slight citywide labor shortages!
+  const empState = createInitialGameState('tarraco');
+  empState.screen = 'playing';
+  empState.denarii = 15000;
+  const erz = empState.entryPoint.z;
+  clearGrassPatch(empState, 16, erz - 4, 16, 4);
+  const plebHouse = placeBuilding(empState, 'house', 17, erz - 1).building!;
+  plebHouse.houseTier = 4;
+  plebHouse.residents = 30;
+  const villa = placeBuilding(empState, 'house', 24, erz - 1).building!;
+  villa.houseTier = PATRICIAN_MIN_TIER; // Patrician estate next to prefecture!
+  villa.residents = 24;
+  const p1 = placeBuilding(empState, 'prefecture', 25, erz - 1).building!;
+  const p2 = placeBuilding(empState, 'prefecture', 26, erz - 1).building!;
+  const p3 = placeBuilding(empState, 'prefecture', 27, erz - 1).building!;
+  const p4 = placeBuilding(empState, 'prefecture', 28, erz - 1).building!;
+  allocateWorkforce(empState);
+  assert.equal(p1.hasLaborAccess, true, 'Prefecture next to Patrician Villa must retain road labor access');
+  assert.ok(
+    p1.workers > 0 && p2.workers > 0 && p3.workers > 0 && p4.workers > 0,
+    `Under mild labor shortage (${empState.totalWorkforce}/${empState.totalJobsRequired}), proportional staffing must keep all nearby prefectures active instead of dropping trailing ones to 0 (${[p1.workers, p2.workers, p3.workers, p4.workers].join(',')})`,
+  );
+});
 

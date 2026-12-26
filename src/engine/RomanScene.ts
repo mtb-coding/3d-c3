@@ -1,7 +1,12 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { BUILDINGS, GRID_SIZE, TILE_SIZE } from '../game/catalog';
-import { canPlaceBuilding, getGovernorRankIndex, getWarehouseTotalUnits, isNearRoad } from '../game/simulation';
+import {
+  canPlaceBuilding,
+  computeRoadFacingRotation,
+  getGovernorRankIndex,
+  getWarehouseTotalUnits,
+  isNearRoad,
+} from '../game/simulation';
 import type {
   BuildingEntity,
   BuildingType,
@@ -14,6 +19,11 @@ import type {
 } from '../game/types';
 import { inBounds, tileIndex } from '../game/worldGen';
 import { createAnimalMesh } from './animalMeshes';
+import {
+  getBridgeSpanAxis,
+  getRoadBridgeRampInfo,
+  sampleWalkableElevation,
+} from './bridgeElevation';
 import { createAlertBeacon, createBuildingMesh, createFireIndicator, createShipMesh } from './buildingMeshes';
 import { createMaterialPalette, type MaterialPalette } from './materials';
 import {
@@ -46,6 +56,7 @@ export interface SceneCallbacks {
   getState: () => GameState;
   getTool: () => BuildingType | 'inspect' | 'demolish' | 'rally' | 'pipette';
   getRotation: () => number;
+  getManualRotation?: () => boolean;
   getOverlay: () => OverlayMode;
   getLightingMood?: () => LightingMood;
   getTempleGod?: () => GodId | undefined;
@@ -90,6 +101,56 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+/**
+ * Generates an outdoor Mediterranean Sky + Warm Horizon + Golden Sun + Tuscan Earth PMREM environment map.
+ * Replaces indoor white-box studio reflections so bronze, gold, verdigris copper, marble, and water
+ * reflect authentic azure sky and sunlit Tuscan ground bounce.
+ */
+function buildMediterraneanEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  const skyGeo = new THREE.SphereGeometry(40, 24, 16);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vDir;
+      void main() {
+        vec3 d = normalize(vDir);
+        vec3 sunDir = normalize(vec3(56.0, 36.0, -34.0));
+        vec3 zenith = vec3(0.18, 0.44, 0.78);
+        vec3 midSky = vec3(0.56, 0.74, 0.88);
+        vec3 horizon = vec3(0.95, 0.85, 0.68);
+        vec3 ground = vec3(0.42, 0.36, 0.25);
+        vec3 col;
+        if (d.y >= 0.0) {
+          col = mix(horizon, midSky, smoothstep(0.0, 0.28, d.y));
+          col = mix(col, zenith, smoothstep(0.22, 0.82, d.y));
+        } else {
+          col = mix(horizon * 0.72, ground, smoothstep(0.0, 0.35, -d.y));
+        }
+        float sunDot = max(0.0, dot(d, sunDir));
+        col += vec3(1.0, 0.88, 0.65) * (pow(sunDot, 10.0) * 0.45 + pow(sunDot, 72.0) * 1.4);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const envMesh = new THREE.Mesh(skyGeo, skyMat);
+  envScene.add(envMesh);
+  const rt = pmrem.fromScene(envScene, 0.035);
+  skyGeo.dispose();
+  skyMat.dispose();
+  pmrem.dispose();
+  return rt.texture;
+}
+
 // Pre-allocated scratch helpers (zero GC inside render loop)
 const _v2 = new THREE.Vector2();
 const _v3 = new THREE.Vector3();
@@ -101,6 +162,9 @@ const _seasonColor = new THREE.Color();
 const _cropSproutColor = new THREE.Color(0x5d8c34);
 const _cropGoldColor = new THREE.Color(0xe0b748);
 const _cropDormantColor = new THREE.Color(0x6e7645);
+const _fruitUnripeColor = new THREE.Color(0x7eb044);
+const _fruitMidColor = new THREE.Color(0xe8b638);
+const _fruitRipeColor = new THREE.Color(0xe46d22);
 const _skyTarget = new THREE.Color();
 const _zenithTarget = new THREE.Color();
 const _midSkyTarget = new THREE.Color();
@@ -111,16 +175,76 @@ const _sunPosTarget = new THREE.Vector3();
 const _sunDirNorm = new THREE.Vector3();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-const DRAG_LINE_TOOLS: ReadonlySet<string> = new Set(['road', 'plaza', 'bridge', 'wall', 'aqueduct']);
-const DRAG_RECT_TOOLS: ReadonlySet<string> = new Set(['house', 'demolish']);
+const DRAG_LINE_TOOLS: ReadonlySet<string> = new Set([
+  'road',
+  'plaza',
+  'low_bridge',
+  'bridge',
+  'covered_bridge',
+  'wall',
+  'aqueduct',
+]);
+const DRAG_RECT_TOOLS: ReadonlySet<string> = new Set(['house', 'garden', 'demolish']);
 
-const ROAD_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['road', 'plaza', 'bridge', 'gatehouse', 'roadblock']);
+const BRIDGE_SET: ReadonlySet<BuildingType> = new Set(['low_bridge', 'bridge', 'covered_bridge']);
+const ROAD_CONNECT_SET: ReadonlySet<BuildingType> = new Set([
+  'road',
+  'plaza',
+  'low_bridge',
+  'bridge',
+  'covered_bridge',
+  'gatehouse',
+  'roadblock',
+]);
 const WALL_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['wall', 'gatehouse', 'watchtower']);
 const AQUEDUCT_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['aqueduct', 'reservoir', 'fountain']);
 
+const AQUEDUCT_LINK_SET: ReadonlySet<BuildingType> = new Set(['aqueduct', 'reservoir']);
+
+function hasAqueductLinkAt(state: GameState, nx: number, nz: number, byId: Map<string, BuildingEntity>): boolean {
+  if (!inBounds(nx, nz, state.gridSize)) return false;
+  const nt = state.tiles[tileIndex(nx, nz, state.gridSize)];
+  if (nt.hasAqueduct) return true;
+  if (!nt.buildingId) return false;
+  const nb = byId.get(nt.buildingId);
+  return Boolean(nb && AQUEDUCT_LINK_SET.has(nb.type));
+}
+
+function computeAqueductNeighborMask(
+  state: GameState,
+  x: number,
+  z: number,
+  byId: Map<string, BuildingEntity>,
+): number {
+  let mask = 0;
+  if (hasAqueductLinkAt(state, x, z - 1, byId)) mask |= 1; // N
+  if (hasAqueductLinkAt(state, x + 1, z, byId)) mask |= 2; // E
+  if (hasAqueductLinkAt(state, x, z + 1, byId)) mask |= 4; // S
+  if (hasAqueductLinkAt(state, x - 1, z, byId)) mask |= 8; // W
+  return mask;
+}
+
 function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<string, BuildingEntity>): number {
   let set: ReadonlySet<BuildingType> | null = null;
-  if (b.type === 'road' || b.type === 'plaza' || b.type === 'bridge') set = ROAD_CONNECT_SET;
+  const isBridge = BRIDGE_SET.has(b.type);
+  if (isBridge) {
+    return getBridgeSpanAxis(state, b, byId) === 'EW' ? 10 : 5;
+  }
+
+  // 3x3 Reservoir: 12-bit sluice mask (bits 0..2 N, 3..5 E, 6..8 S, 9..11 W)
+  if (b.type === 'reservoir') {
+    const sz = b.size ?? 3;
+    let mask = 0;
+    for (let i = 0; i < sz; i++) {
+      if (hasAqueductLinkAt(state, b.x + i, b.z - 1, byId)) mask |= 1 << i;
+      if (hasAqueductLinkAt(state, b.x + sz, b.z + i, byId)) mask |= 1 << (3 + i);
+      if (hasAqueductLinkAt(state, b.x + i, b.z + sz, byId)) mask |= 1 << (6 + i);
+      if (hasAqueductLinkAt(state, b.x - 1, b.z + i, byId)) mask |= 1 << (9 + i);
+    }
+    return mask;
+  }
+
+  if (b.type === 'road' || b.type === 'plaza') set = ROAD_CONNECT_SET;
   else if (b.type === 'wall') set = WALL_CONNECT_SET;
   else if (b.type === 'aqueduct') set = AQUEDUCT_CONNECT_SET;
   if (!set) return 0;
@@ -134,9 +258,12 @@ function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<string, 
       return;
     }
     const bid = nt.buildingId;
-    if (!bid) return;
-    const nb = byId.get(bid);
-    if (nb && set!.has(nb.type)) mask |= bit;
+    if (bid) {
+      const nb = byId.get(bid);
+      if (nb && set!.has(nb.type)) {
+        mask |= bit;
+      }
+    }
   };
   check(b.x, b.z - 1, 1); // N
   check(b.x + 1, b.z, 2); // E
@@ -176,7 +303,7 @@ export class RomanSceneController {
     uCloudStrength: { value: number };
     uSunDir: { value: THREE.Vector3 };
   } | null = null;
-  private sunOffset = new THREE.Vector3(68, 28, 26);
+  private sunOffset = new THREE.Vector3(56, 36, -34);
   private boundaryBuffers: TerrainGridBuffers | null = null;
   private boundaryCfg: BoundaryTerrainConfig | null = null;
 
@@ -197,8 +324,10 @@ export class RomanSceneController {
       stockLevel: number;
       watered: boolean;
       hasAqueduct: boolean;
+      aqueductConnMask: number;
       invSig: string;
-      alertKind: 'none' | 'crime' | 'workers' | 'plague';
+      rampSig: string;
+      alertKind: 'none' | 'crime' | 'workers' | 'plague' | 'blocked';
     }
   >();
   private buildingStateMap = new Map<string, BuildingEntity>();
@@ -214,6 +343,7 @@ export class RomanSceneController {
   private terrainMesh: THREE.Mesh | null = null;
   private terrainBlendCanvas: HTMLCanvasElement | null = null;
   private terrainBlendTex: THREE.CanvasTexture | null = null;
+  private waterDepthTex: THREE.DataTexture | null = null;
   private gridHelper: THREE.GridHelper | null = null;
   private lastPropsSignature = '';
   private currentBiome: ProvinceBiome = 'mediterranean';
@@ -233,12 +363,15 @@ export class RomanSceneController {
   private mapWaterMesh: THREE.Mesh | null = null;
   private ghostGroup: THREE.Group | null = null;
   private ghostType: BuildingType | null = null;
+  private ghostGod: GodId | undefined = undefined;
 
   // Camera state
   private targetPos = new THREE.Vector3(0, 0, 0);
   private currentTarget = new THREE.Vector3(0, 0, 0);
   private yaw = Math.PI * 0.25;
   private targetYaw = Math.PI * 0.25;
+  private pitch = 0.72;
+  private targetPitch = 0.72;
   private zoomDist = 42;
   private targetZoom = 42;
   private orbitAngleTitle = 0.58;
@@ -276,7 +409,7 @@ export class RomanSceneController {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -287,9 +420,9 @@ export class RomanSceneController {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    const skyHorizon = new THREE.Color(0xd9caa9);
+    const skyHorizon = new THREE.Color(0xdfd0b6);
     this.scene.background = skyHorizon;
-    this.scene.fog = new THREE.FogExp2(0xd9caa9, 0.0021);
+    this.scene.fog = new THREE.FogExp2(0xdfd0b6, 0.0018);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -297,11 +430,9 @@ export class RomanSceneController {
     this.centerCameraOnProvince(initState, true);
     this.renderer.setSize(w, h, false);
 
-    // Studio PBR environment reflections
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.5;
-    pmrem.dispose();
+    // Outdoor Mediterranean sky & Tuscan earth IBL reflections (no white studio-box glare!)
+    this.scene.environment = buildMediterraneanEnvMap(this.renderer);
+    this.scene.environmentIntensity = 0.58;
 
     this.palette = createMaterialPalette(this.renderer);
     for (const val of Object.values(this.palette)) {
@@ -358,49 +489,50 @@ export class RomanSceneController {
     const wp = gridToWorld(midX, midZ, state.gridSize);
     this.targetPos.set(wp.x, 0, wp.z);
     this.targetYaw = Math.PI * 0.25;
+    this.targetPitch = 0.72;
     this.targetZoom = state.gridSize >= 60 ? 50 : 42;
     if (immediate) {
       this.currentTarget.copy(this.targetPos);
       this.yaw = this.targetYaw;
+      this.pitch = this.targetPitch;
       this.zoomDist = this.targetZoom;
-      const pitch = 0.72;
       this.camera.position.set(
-        this.currentTarget.x + Math.sin(this.yaw) * Math.cos(pitch) * this.zoomDist,
-        Math.sin(pitch) * this.zoomDist,
-        this.currentTarget.z + Math.cos(this.yaw) * Math.cos(pitch) * this.zoomDist,
+        this.currentTarget.x + Math.sin(this.yaw) * Math.cos(this.pitch) * this.zoomDist,
+        Math.sin(this.pitch) * this.zoomDist,
+        this.currentTarget.z + Math.cos(this.yaw) * Math.cos(this.pitch) * this.zoomDist,
       );
       this.camera.lookAt(this.currentTarget.x, 0.5, this.currentTarget.z);
     }
   }
 
   private setupLighting(): void {
-    // Rich Mediterranean sunlight key with camera-tracking 2K soft shadows
-    const sun = new THREE.DirectionalLight(0xffcf86, 2.85);
+    // Dramatic raking Mediterranean golden sun (~84° cross-lighting across camera for crisp sunlit-vs-shadow sculpting!)
+    const sun = new THREE.DirectionalLight(0xffda96, 3.45);
     sun.position.copy(this.sunOffset);
     sun.castShadow = !this.isSoftwareGl;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 6;
     sun.shadow.camera.far = 210;
-    const d = 58;
+    const d = 48;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
     sun.shadow.camera.bottom = -d;
-    sun.shadow.radius = 2.4;
-    sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.024;
+    sun.shadow.radius = 2.6;
+    sun.shadow.bias = -0.00035;
+    sun.shadow.normalBias = 0.028;
     this.sunLight = sun;
     this.scene.add(sun);
     this.scene.add(sun.target);
 
-    // Cool sky / warm terracotta earth hemisphere fill for sculpted sunlit-vs-shadow contrast
-    const hemi = new THREE.HemisphereLight(0x6ca4e2, 0x70492c, 0.48);
+    // Cool azure sky / warm Tuscan earth hemisphere fill (calibrated so shadowed facades keep rich cool depth)
+    const hemi = new THREE.HemisphereLight(0x6aa6e6, 0x6e4e34, 0.44);
     this.hemiLight = hemi;
     this.scene.add(hemi);
 
-    // Atmospheric cerulean backlight opposite the sun for crisp 3D mountain & marble relief
-    const rim = new THREE.DirectionalLight(0x7eaee8, 0.34);
-    rim.position.set(-54, 22, -32);
+    // Subtle cool sky rim opposite the sun so shadow-side masonry & arches stay readable without flattening contrast
+    const rim = new THREE.DirectionalLight(0x6ca4e2, 0.24);
+    rim.position.set(-56, 26, 40);
     this.rimLight = rim;
     this.scene.add(rim);
   }
@@ -486,6 +618,10 @@ export class RomanSceneController {
     if (this.terrainBlendTex) {
       this.terrainBlendTex.dispose();
       this.terrainBlendTex = null;
+    }
+    if (this.waterDepthTex) {
+      this.waterDepthTex.dispose();
+      this.waterDepthTex = null;
     }
     this.mapWaterMesh = null;
     this.waterUniforms = null;
@@ -703,11 +839,14 @@ export class RomanSceneController {
               diffuseColor.rgb = outCol * aoShade;
             }
 
-            // Unified world-space dual-scale painterly surface grain across BOTH map and surrounding hills
-            vec3 dHi = texture2D(uDetailMap, wp * 0.24).rgb;
-            vec3 dLo = texture2D(uDetailMap, wp * 0.089 + vec2(0.31, 0.59)).rgb;
-            vec3 detailMul = mix(vec3(1.0), dHi * dLo * 1.24, 0.84);
-            diffuseColor.rgb *= detailMul;
+            // Unified world-space dual-scale painterly surface grain + warm meadow variation across map & hills
+            vec3 dHi = texture2D(uDetailMap, wp * 0.28).rgb;
+            vec3 dLo = texture2D(uDetailMap, wp * 0.082 + vec2(0.31, 0.59)).rgb;
+            vec3 detailMul = mix(vec3(1.0), dHi * dLo * 1.28, 0.92);
+            float meadowPatch = terrNoise(wp * 0.055 + vec2(11.3, 4.7));
+            float fineClover = terrNoise(wp * 0.42 + vec2(2.1, 17.9));
+            vec3 warmTint = mix(vec3(0.95, 0.98, 0.92), vec3(1.06, 1.02, 0.90), meadowPatch);
+            diffuseColor.rgb *= detailMul * warmTint * (0.94 + fineClover * 0.12);
 
             // Gentle drifting cloud shadows across valley & foothills + directional sunlit ridge warmth
             vec2 cUv = wp * 0.015 + vec2(uTime * 0.012, uTime * 0.007);
@@ -716,7 +855,7 @@ export class RomanSceneController {
             float cloudMask = smoothstep(0.42, 0.82, c1 * 0.66 + c2 * 0.34);
             diffuseColor.rgb *= mix(1.0, 0.78, cloudMask * uCloudStrength);
             float sunSlope = clamp(dot(normalize(vTerrWorldNorm), normalize(uSunDir)), -0.3, 1.0);
-            diffuseColor.rgb *= mix(0.92, 1.07, smoothstep(-0.2, 0.85, sunSlope));
+            diffuseColor.rgb *= mix(0.88, 1.09, smoothstep(-0.2, 0.85, sunSlope));
 
             // Whisper-subtle Roman surveyor boundary marker along the playable province edge (brighter when placing)
             float edgeMetric = max(abs(wp.x), abs(wp.y));
@@ -765,8 +904,67 @@ export class RomanSceneController {
     this.lastPropsSignature = '';
     this.syncTerrainProps(state, true);
 
-    // ONE seamless continuous shimmering Mediterranean water sheet (fills playable rivers, off-map river canyons & southern sea)
-    const waterColorHex = biome === 'arid' ? 0x137d96 : biome === 'northern' ? 0x1c5775 : 0x17698f;
+    // ONE seamless continuous depth-aware shimmering Mediterranean water sheet
+    // Computes a blurred shoreline depth field directly from buffers.water so every lake, river & sea coast
+    // renders translucent turquoise shallows, deep sapphire centers, gentle animated shore foam & sky reflections!
+    const gs = this.gridSize;
+    const depthGrid = new Float32Array(gs * gs);
+    const depthTmp = new Float32Array(gs * gs);
+    for (let i = 0; i < gs * gs; i++) {
+      depthGrid[i] = buffers.water[i];
+    }
+    // 3-pass separable box blur produces a smooth shore-to-deep distance gradient
+    for (let pass = 0; pass < 3; pass++) {
+      for (let z = 0; z < gs; z++) {
+        for (let x = 0; x < gs; x++) {
+          let sum = 0;
+          let cnt = 0;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = Math.max(0, Math.min(gs - 1, x + dx));
+            sum += depthGrid[z * gs + nx];
+            cnt++;
+          }
+          depthTmp[z * gs + x] = sum / cnt;
+        }
+      }
+      for (let z = 0; z < gs; z++) {
+        for (let x = 0; x < gs; x++) {
+          let sum = 0;
+          let cnt = 0;
+          for (let dz = -1; dz <= 1; dz++) {
+            const nz = Math.max(0, Math.min(gs - 1, z + dz));
+            sum += depthTmp[nz * gs + x];
+            cnt++;
+          }
+          depthGrid[z * gs + x] = sum / cnt;
+        }
+      }
+    }
+    const depthBytes = new Uint8Array(gs * gs * 4);
+    for (let i = 0; i < gs * gs; i++) {
+      const v = Math.max(0, Math.min(255, Math.round(depthGrid[i] * 255)));
+      depthBytes[i * 4] = v;
+      depthBytes[i * 4 + 1] = v;
+      depthBytes[i * 4 + 2] = v;
+      depthBytes[i * 4 + 3] = 255;
+    }
+    const waterDepthTex = new THREE.DataTexture(depthBytes, gs, gs, THREE.RGBAFormat);
+    waterDepthTex.wrapS = THREE.ClampToEdgeWrapping;
+    waterDepthTex.wrapT = THREE.ClampToEdgeWrapping;
+    waterDepthTex.magFilter = THREE.LinearFilter;
+    waterDepthTex.minFilter = THREE.LinearFilter;
+    waterDepthTex.needsUpdate = true;
+    this.waterDepthTex = waterDepthTex;
+
+    const shallowCol = new THREE.Color(
+      biome === 'arid' ? 0x38b3b0 : biome === 'northern' ? 0x3b8698 : 0x38a6ad,
+    );
+    const deepCol = new THREE.Color(
+      biome === 'arid' ? 0x0e5e78 : biome === 'northern' ? 0x164462 : 0x14527a,
+    );
+    const skyReflCol = new THREE.Color(
+      biome === 'arid' ? 0xd9cfa8 : biome === 'northern' ? 0x9cb4c9 : 0xa5cde6,
+    );
     const waterTimeUniform = { value: 0 };
     const waterSunDirUniform = { value: this.sunOffset.clone().normalize() };
     const waterSunColUniform = { value: new THREE.Color(0xffe0a8) };
@@ -777,18 +975,25 @@ export class RomanSceneController {
     };
 
     const seaMat = new THREE.MeshStandardMaterial({
-      color: waterColorHex,
-      roughness: 0.44,
-      metalness: 0.04,
-      envMapIntensity: 0.14,
+      color: 0xffffff,
+      roughness: 0.24,
+      metalness: 0.08,
+      envMapIntensity: 0.65,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.93,
     });
-    seaMat.customProgramCacheKey = () => `aurelia_shimmer_water_v2_${biome}`;
+    const worldSpanVal = this.worldSpan;
+    seaMat.customProgramCacheKey = () => `aurelia_shimmer_water_v3_${biome}`;
     seaMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = waterTimeUniform;
       shader.uniforms.uSunDir = waterSunDirUniform;
       shader.uniforms.uSunColor = waterSunColUniform;
+      shader.uniforms.uDepthMap = { value: waterDepthTex };
+      shader.uniforms.uHalfWorld = { value: halfW };
+      shader.uniforms.uWorldSpan = { value: worldSpanVal };
+      shader.uniforms.uShallowCol = { value: shallowCol };
+      shader.uniforms.uDeepCol = { value: deepCol };
+      shader.uniforms.uSkyReflCol = { value: skyReflCol };
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -807,27 +1012,56 @@ export class RomanSceneController {
           uniform float uTime;
           uniform vec3 uSunDir;
           uniform vec3 uSunColor;
+          uniform sampler2D uDepthMap;
+          uniform float uHalfWorld;
+          uniform float uWorldSpan;
+          uniform vec3 uShallowCol;
+          uniform vec3 uDeepCol;
+          uniform vec3 uSkyReflCol;
           varying vec3 vWaterWorldPos;`,
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
           vec2 wp = vWaterWorldPos.xz;
-          float w1 = sin(wp.x * 0.72 + wp.y * 0.45 + uTime * 1.45);
-          float w2 = cos(wp.x * 0.48 - wp.y * 0.86 + uTime * 1.15);
-          float w3 = sin((wp.x - wp.y) * 1.35 - uTime * 1.9);
-          float ripple = (w1 * 0.45 + w2 * 0.35 + w3 * 0.2);
+          vec2 mapUv = (wp + vec2(uHalfWorld)) / uWorldSpan;
+          float inMap = step(0.0, mapUv.x) * step(mapUv.x, 1.0) * step(0.0, mapUv.y) * step(mapUv.y, 1.0);
+          float depthSample = texture2D(uDepthMap, clamp(mapUv, 0.0, 1.0)).r;
+          float shoreDepth = mix(0.95, depthSample, inMap);
 
-          // Subtle turquoise sunlit wave crests & deeper troughs
-          diffuseColor.rgb *= (0.94 + ripple * 0.08);
-          diffuseColor.rgb += vec3(0.018, 0.055, 0.062) * max(0.0, ripple);
+          // Multi-layered Mediterranean capillary waves & gentle river current
+          float w1 = sin(wp.x * 0.92 + wp.y * 0.56 + uTime * 1.45);
+          float w2 = cos(wp.x * 0.62 - wp.y * 1.08 + uTime * 1.12);
+          float w3 = sin((wp.x - wp.y) * 1.85 - uTime * 2.05);
+          float w4 = cos((wp.x * 1.4 + wp.y * 2.1) + uTime * 1.65);
+          float ripple = w1 * 0.35 + w2 * 0.3 + w3 * 0.2 + w4 * 0.15;
 
-          // Sparkling sunlit Mediterranean ripples (crisp highlights, no flat haze patch)
-          vec3 wNorm = normalize(vec3(w1 * 0.11 + w3 * 0.06, 1.0, w2 * 0.11 - w3 * 0.06));
+          // Translucent turquoise shallows near banks blending into deep sapphire centers
+          float deepT = smoothstep(0.24, 0.88, shoreDepth + ripple * 0.06);
+          vec3 waterBase = mix(uShallowCol, uDeepCol, deepT);
+
+          // Subtle luminous submerged caustic lattice in shallow turquoise water
+          float caustic = pow(max(0.0, sin(wp.x * 2.4 + w2 * 1.2 + uTime) * sin(wp.y * 2.4 + w1 * 1.2 - uTime * 0.8)), 2.0);
+          waterBase += vec3(0.09, 0.16, 0.15) * caustic * (1.0 - deepT) * 0.85;
+
+          // Soft animated shoreline foam laps kissing riverbanks and lakeshores
+          float foamBand = smoothstep(0.54, 0.22, shoreDepth + ripple * 0.075) * smoothstep(0.05, 0.22, shoreDepth);
+          float foamLace = smoothstep(0.05, 0.72, sin(shoreDepth * 26.0 - uTime * 2.2 + ripple * 2.8) * 0.5 + 0.5);
+          waterBase = mix(waterBase, vec3(0.92, 0.95, 0.96), foamBand * (0.36 + foamLace * 0.42));
+
+          // Fresnel Mediterranean sky reflection + crisp sunlit wave sparkles
+          vec3 wNorm = normalize(vec3(w1 * 0.14 + w3 * 0.09, 1.0, w2 * 0.14 - w4 * 0.09));
           vec3 viewDirW = normalize(cameraPosition - vWaterWorldPos);
+          float fresnel = pow(1.0 - max(0.0, dot(wNorm, viewDirW)), 3.2);
+          waterBase = mix(waterBase, uSkyReflCol, clamp(fresnel * 0.52, 0.0, 0.45));
+
           vec3 halfV = normalize(normalize(uSunDir) + viewDirW);
-          float glint = pow(max(0.0, dot(wNorm, halfV)), 110.0);
-          diffuseColor.rgb += uSunColor * glint * 0.42;`,
+          float glint = pow(max(0.0, dot(wNorm, halfV)), 84.0);
+          float broadSheen = pow(max(0.0, dot(wNorm, halfV)), 18.0);
+          waterBase += uSunColor * (glint * 0.72 + broadSheen * 0.14);
+
+          diffuseColor.rgb = waterBase;
+          diffuseColor.a = mix(0.62, 0.96, smoothstep(0.10, 0.48, shoreDepth));`,
         );
     };
 
@@ -913,12 +1147,19 @@ export class RomanSceneController {
       const child = this.propsGroup.children[0] as THREE.Mesh;
       this.propsGroup.remove(child);
       child.geometry?.dispose?.();
+      if (Array.isArray(child.material)) {
+        for (const m of child.material) {
+          if (!this.paletteMaterials.has(m)) m.dispose();
+        }
+      } else if (child.material && !this.paletteMaterials.has(child.material)) {
+        child.material.dispose();
+      }
     }
 
     const biome = this.currentBiome;
     const rockPositions: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number }[] = [];
     const cliffPositions: { x: number; y: number; z: number; s: number; jx: number; jz: number }[] = [];
-    const rampTiles: { x: number; y: number; z: number; dir: 'n' | 's' | 'e' | 'w' }[] = [];
+    const rampTiles: { gx: number; gz: number; x: number; y: number; z: number; dir: 'n' | 's' | 'e' | 'w' }[] = [];
     const treePositions: { x: number; y: number; z: number; s: number }[] = [];
 
     for (let i = 0; i < state.tiles.length; i++) {
@@ -938,7 +1179,7 @@ export class RomanSceneController {
         continue;
       }
       if (t.terrain === 'ramp') {
-        rampTiles.push({ x: pos.x, y, z: pos.z, dir: t.rampDir ?? 'n' });
+        rampTiles.push({ gx: t.x, gz: t.z, x: pos.x, y, z: pos.z, dir: t.rampDir ?? 'n' });
         continue;
       }
       if (t.buildingId) continue;
@@ -1024,156 +1265,466 @@ export class RomanSceneController {
     }
 
     if (treePositions.length > 0) {
+      // Sculpted multi-tier Mediterranean Stone Pines, Tuscan Cypresses & Alpine Firs with smooth sunlit foliage
       const trunkGeo =
         biome === 'arid'
-          ? new THREE.CylinderGeometry(0.1, 0.16, 1.5, 6)
-          : new THREE.CylinderGeometry(0.11, 0.15, 0.7, 6);
-      const canopyGeo =
+          ? new THREE.CylinderGeometry(0.09, 0.16, 1.55, 8)
+          : new THREE.CylinderGeometry(0.09, 0.15, 1.18, 8);
+      const lowerCanopyGeo =
         biome === 'arid'
-          ? new THREE.DodecahedronGeometry(0.68, 0)
+          ? new THREE.SphereGeometry(0.76, 12, 9)
           : biome === 'northern'
-            ? new THREE.ConeGeometry(0.62, 2.3, 6)
-            : new THREE.ConeGeometry(0.42, 2.2, 7);
+            ? new THREE.ConeGeometry(0.74, 1.35, 10)
+            : new THREE.SphereGeometry(0.74, 12, 9);
+      const upperCanopyGeo =
+        biome === 'arid'
+          ? new THREE.SphereGeometry(0.56, 12, 9)
+          : biome === 'northern'
+            ? new THREE.ConeGeometry(0.52, 1.25, 10)
+            : new THREE.SphereGeometry(0.56, 12, 9);
+      const crownGeo =
+        biome === 'arid'
+          ? new THREE.SphereGeometry(0.38, 10, 8)
+          : biome === 'northern'
+            ? new THREE.ConeGeometry(0.32, 0.95, 8)
+            : new THREE.SphereGeometry(0.4, 10, 8);
+
+      // White-base foliage materials so per-instance setColorAt yields true luminous Tuscan greens (no double-darkening!)
+      const foliageLowerMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.86,
+        metalness: 0.01,
+      });
+      const foliageUpperMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.84,
+        metalness: 0.01,
+      });
+
       const trunkInst = new THREE.InstancedMesh(trunkGeo, this.palette.timberDark, treePositions.length);
-      const canopyInst = new THREE.InstancedMesh(
-        canopyGeo,
-        biome === 'arid' ? this.palette.foliageOlive : this.palette.foliageCypress,
-        treePositions.length,
-      );
-      canopyInst.castShadow = !this.isSoftwareGl;
-      const shadowGeo = new THREE.CircleGeometry(0.68, 10);
+      const lowerInst = new THREE.InstancedMesh(lowerCanopyGeo, foliageLowerMat, treePositions.length);
+      const upperInst = new THREE.InstancedMesh(upperCanopyGeo, foliageUpperMat, treePositions.length);
+      const crownInst = new THREE.InstancedMesh(crownGeo, foliageUpperMat, treePositions.length);
+      lowerInst.castShadow = !this.isSoftwareGl;
+      upperInst.castShadow = !this.isSoftwareGl;
+      lowerInst.receiveShadow = true;
+      upperInst.receiveShadow = true;
+
+      const shadowGeo = new THREE.CircleGeometry(1.08, 14);
       shadowGeo.rotateX(-Math.PI / 2);
       const shadowInst = new THREE.InstancedMesh(
         shadowGeo,
         this.palette.contactShadow,
         treePositions.length,
       );
+
       treePositions.forEach((p, idx) => {
-        const trunkH = biome === 'arid' ? 0.75 : 0.35;
+        const isCypress = biome === 'mediterranean' && idx % 3 === 0;
+        const rotY = idx * 1.37;
+        const leanX = ((idx % 5) - 2) * 0.025;
+        const leanZ = (((idx * 3) % 5) - 2) * 0.025;
+
+        const trunkH = biome === 'arid' ? 0.78 : isCypress ? 0.44 : 0.62;
         _dummy.position.set(p.x, p.y + trunkH * p.s, p.z);
-        _dummy.scale.set(p.s, p.s, p.s);
-        _dummy.rotation.set(0, idx * 1.1, 0);
+        _dummy.scale.set(p.s * (isCypress ? 0.85 : 1.0), p.s * (isCypress ? 0.82 : 1.08), p.s * (isCypress ? 0.85 : 1.0));
+        _dummy.rotation.set(leanX, rotY, leanZ);
         _dummy.updateMatrix();
         trunkInst.setMatrixAt(idx, _dummy.matrix);
 
-        _dummy.position.set(p.x, p.y + (biome === 'arid' ? 1.65 : 1.45) * p.s, p.z);
-        if (biome === 'arid') _dummy.scale.set(p.s * 1.15, p.s * 0.55, p.s * 1.15);
-        _dummy.updateMatrix();
-        canopyInst.setMatrixAt(idx, _dummy.matrix);
-        const baseHex = biome === 'arid' ? 0x4f7832 : biome === 'northern' ? 0x22442e : 0x2f5228;
-        _color.setHex(baseHex).offsetHSL(((idx % 5) - 2) * 0.01, 0, (idx % 3) * 0.025);
-        canopyInst.setColorAt(idx, _color);
+        const baseHex =
+          biome === 'arid'
+            ? 0x6f8e48
+            : biome === 'northern'
+              ? 0x3b6346
+              : isCypress
+                ? 0x3f6537
+                : 0x5c8042;
+        const hueShift = ((idx % 5) - 2) * 0.014;
+        const lightShift = ((idx % 3) - 1) * 0.035;
 
-        _dummy.position.set(p.x + 0.16 * p.s, p.y + 0.05, p.z + 0.08 * p.s);
-        _dummy.scale.set(p.s * (biome === 'arid' ? 1.3 : 0.95), 1, p.s * (biome === 'arid' ? 1.3 : 0.95));
+        if (isCypress) {
+          // Tapered 3-tier organic Tuscan cypress silhouette
+          _dummy.position.set(p.x, p.y + 1.08 * p.s, p.z);
+          _dummy.scale.set(p.s * 0.56, p.s * 0.96, p.s * 0.56);
+          _dummy.rotation.set(0, rotY, 0);
+          _dummy.updateMatrix();
+          lowerInst.setMatrixAt(idx, _dummy.matrix);
+
+          _dummy.position.set(p.x, p.y + 1.76 * p.s, p.z);
+          _dummy.scale.set(p.s * 0.46, p.s * 0.94, p.s * 0.46);
+          _dummy.rotation.set(0, rotY + 0.8, 0);
+          _dummy.updateMatrix();
+          upperInst.setMatrixAt(idx, _dummy.matrix);
+
+          _dummy.position.set(p.x, p.y + 2.38 * p.s, p.z);
+          _dummy.scale.set(p.s * 0.34, p.s * 0.88, p.s * 0.34);
+          _dummy.rotation.set(0, rotY + 1.6, 0);
+          _dummy.updateMatrix();
+          crownInst.setMatrixAt(idx, _dummy.matrix);
+        } else if (biome === 'northern') {
+          // Layered Alpine Spruce
+          _dummy.position.set(p.x, p.y + 1.1 * p.s, p.z);
+          _dummy.scale.set(p.s, p.s, p.s);
+          _dummy.rotation.set(0, rotY, 0);
+          _dummy.updateMatrix();
+          lowerInst.setMatrixAt(idx, _dummy.matrix);
+
+          _dummy.position.set(p.x, p.y + 1.76 * p.s, p.z);
+          _dummy.scale.set(p.s * 0.95, p.s * 0.95, p.s * 0.95);
+          _dummy.rotation.set(0, rotY + 0.5, 0);
+          _dummy.updateMatrix();
+          upperInst.setMatrixAt(idx, _dummy.matrix);
+
+          _dummy.position.set(p.x, p.y + 2.35 * p.s, p.z);
+          _dummy.scale.set(p.s * 0.9, p.s * 0.9, p.s * 0.9);
+          _dummy.rotation.set(0, rotY + 1.1, 0);
+          _dummy.updateMatrix();
+          crownInst.setMatrixAt(idx, _dummy.matrix);
+        } else {
+          // Spreading Italian Umbrella Stone Pine (Pinus pinea) / Oasis Date Palm Crown
+          _dummy.position.set(p.x - 0.14 * p.s, p.y + 1.48 * p.s, p.z + 0.08 * p.s);
+          _dummy.scale.set(p.s * 1.18, p.s * 0.56, p.s * 1.08);
+          _dummy.rotation.set(0, rotY, 0);
+          _dummy.updateMatrix();
+          lowerInst.setMatrixAt(idx, _dummy.matrix);
+
+          _dummy.position.set(p.x + 0.2 * p.s, p.y + 1.64 * p.s, p.z - 0.12 * p.s);
+          _dummy.scale.set(p.s * 1.1, p.s * 0.54, p.s * 1.04);
+          _dummy.rotation.set(0, rotY + 1.1, 0);
+          _dummy.updateMatrix();
+          upperInst.setMatrixAt(idx, _dummy.matrix);
+
+          _dummy.position.set(p.x, p.y + 1.88 * p.s, p.z);
+          _dummy.scale.set(p.s * 1.15, p.s * 0.52, p.s * 1.12);
+          _dummy.rotation.set(0, rotY + 2.2, 0);
+          _dummy.updateMatrix();
+          crownInst.setMatrixAt(idx, _dummy.matrix);
+        }
+
+        _color.setHex(baseHex).offsetHSL(hueShift, 0, lightShift - 0.03);
+        lowerInst.setColorAt(idx, _color);
+        _color.setHex(baseHex).offsetHSL(hueShift, 0.02, lightShift + 0.02);
+        upperInst.setColorAt(idx, _color);
+        _color.setHex(baseHex).offsetHSL(hueShift + 0.015, 0.04, lightShift + 0.06);
+        crownInst.setColorAt(idx, _color);
+
+        // Directional ground shadow offset opposite the cross-lighting sun (-X, +Z)
+        _dummy.position.set(p.x - 0.28 * p.s, p.y + 0.055, p.z + 0.18 * p.s);
+        _dummy.scale.set(p.s * (isCypress ? 0.72 : 1.18), 1, p.s * (isCypress ? 0.72 : 1.12));
         _dummy.rotation.set(0, 0, 0);
         _dummy.updateMatrix();
         shadowInst.setMatrixAt(idx, _dummy.matrix);
       });
       trunkInst.computeBoundingSphere();
-      canopyInst.computeBoundingSphere();
+      lowerInst.computeBoundingSphere();
+      upperInst.computeBoundingSphere();
+      crownInst.computeBoundingSphere();
       shadowInst.computeBoundingSphere();
-      this.propsGroup.add(shadowInst, trunkInst, canopyInst);
+      this.propsGroup.add(shadowInst, trunkInst, lowerInst, upperInst, crownInst);
     }
 
-    // Craggy sculpted interior limestone/mountain outcrops (overlapping faceted boulders for Iron Mines & chokepoints)
+    // Stratified craggy rock outcrops (angular peak spire + flanking shoulder boulder for Iron Mines & ridges)
     if (rockPositions.length > 0) {
-      const cragGeo = new THREE.IcosahedronGeometry(1.22, 1);
+      const cragGeo = new THREE.CylinderGeometry(0.28, 1.32, 2.05, 6, 3);
       const cPos = cragGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < cPos.count; i++) {
         const vx = cPos.getX(i);
         const vy = cPos.getY(i);
         const vz = cPos.getZ(i);
         const ang = Math.atan2(vz, vx);
-        const ridge = 0.84 + Math.sin(ang * 3 + vy * 1.9) * 0.2 + Math.cos(ang * 5 - vx * 1.7) * 0.11;
-        const flare = vy < 0 ? 1.18 : Math.max(0.55, 1.0 - vy * 0.22);
-        const ySculpt = vy < 0 ? vy * 0.55 : vy * 1.12;
-        cPos.setXYZ(i, vx * ridge * flare, ySculpt + 0.48, vz * ridge * flare);
+        const strataStep = Math.floor((vy + 1.05) * 2.2) * 0.08;
+        const ridge = 0.84 + Math.sin(ang * 3 + vy * 1.4) * 0.22 + Math.cos(ang * 5 - strataStep * 6) * 0.1;
+        const bevelTop = vy > 0.7 ? 0.82 : 1.0;
+        const yJag = vy > 0.65 ? vy + Math.sin(ang * 2.0) * 0.16 : vy;
+        cPos.setXYZ(i, vx * ridge * bevelTop, yJag + 0.72, vz * ridge * bevelTop);
       }
       cragGeo.computeVertexNormals();
+
+      const shoulderGeo = new THREE.DodecahedronGeometry(0.68, 0);
+      const sPos = shoulderGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < sPos.count; i++) {
+        const vx = sPos.getX(i);
+        const vy = sPos.getY(i);
+        const vz = sPos.getZ(i);
+        sPos.setXYZ(i, vx * 1.18, vy * 0.72 + 0.34, vz * 0.96);
+      }
+      shoulderGeo.computeVertexNormals();
+
       const cragMat = new THREE.MeshStandardMaterial({
-        color: biome === 'arid' ? 0xb48454 : biome === 'northern' ? 0x7d8690 : 0x8f8676,
+        color: biome === 'arid' ? 0xb48454 : biome === 'northern' ? 0x7b8590 : 0x908777,
         roughness: 0.93,
         flatShading: true,
       });
+      const shoulderMat = new THREE.MeshStandardMaterial({
+        color: biome === 'arid' ? 0x9c6e42 : biome === 'northern' ? 0x67727d : 0x7c7465,
+        roughness: 0.95,
+        flatShading: true,
+      });
       const rInst = new THREE.InstancedMesh(cragGeo, cragMat, rockPositions.length);
+      const shInst = new THREE.InstancedMesh(shoulderGeo, shoulderMat, rockPositions.length);
       rInst.castShadow = !this.isSoftwareGl;
       rInst.receiveShadow = true;
-      const rockHex = biome === 'arid' ? 0xb88858 : biome === 'northern' ? 0x828c96 : 0x948b7b;
+      shInst.castShadow = !this.isSoftwareGl;
+      shInst.receiveShadow = true;
+
+      const rockHex = biome === 'arid' ? 0xb88858 : biome === 'northern' ? 0x828c96 : 0x968d7d;
+      const shHex = biome === 'arid' ? 0xa07246 : biome === 'northern' ? 0x6c7782 : 0x7f7768;
       rockPositions.forEach((p, idx) => {
-        _dummy.position.set(p.x + p.jx, p.y - 0.18, p.z + p.jz);
-        _dummy.scale.set(p.s * 1.24, p.s * p.tall * 0.92, p.s * 1.18);
-        _dummy.rotation.set(0.05, idx * 1.31, -0.04);
+        const yaw = idx * 1.31;
+        _dummy.position.set(p.x + p.jx, p.y - 0.16, p.z + p.jz);
+        _dummy.scale.set(p.s * 1.14, p.s * p.tall * 0.88, p.s * 1.08);
+        _dummy.rotation.set(0.04, yaw, -0.04);
         _dummy.updateMatrix();
         rInst.setMatrixAt(idx, _dummy.matrix);
         _color.setHex(rockHex).offsetHSL(0, 0, ((idx % 5) - 2) * 0.032);
         rInst.setColorAt(idx, _color);
+
+        const ox = Math.cos(yaw + 0.9) * 0.62 * p.s;
+        const oz = Math.sin(yaw + 0.9) * 0.62 * p.s;
+        _dummy.position.set(p.x + p.jx + ox, p.y - 0.08, p.z + p.jz + oz);
+        _dummy.scale.set(p.s * 1.05, p.s * (0.72 + (idx % 3) * 0.12), p.s * 0.95);
+        _dummy.rotation.set(0.08, yaw + 1.4, -0.06);
+        _dummy.updateMatrix();
+        shInst.setMatrixAt(idx, _dummy.matrix);
+        _color.setHex(shHex).offsetHSL(0, 0, ((idx % 4) - 1.5) * 0.028);
+        shInst.setColorAt(idx, _color);
       });
       rInst.computeBoundingSphere();
-      this.propsGroup.add(rInst);
+      shInst.computeBoundingSphere();
+      this.propsGroup.add(rInst, shInst);
     }
 
-    // Solid overlapping weathered limestone cliff buttresses enclosing elevated hill plateaus
+    // Geological stratified cliff buttresses + basal scree talus + weathered plateau rim cap slabs
     if (cliffPositions.length > 0) {
-      const cliffGeo = new THREE.IcosahedronGeometry(1.18, 1);
+      const cliffGeo = new THREE.CylinderGeometry(0.98, 1.38, 2.45, 7, 5);
       const clPos = cliffGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < clPos.count; i++) {
         const vx = clPos.getX(i);
         const vy = clPos.getY(i);
         const vz = clPos.getZ(i);
-        const strata = 0.88 + Math.sin(vx * 2.4 + vz * 2.1) * 0.16;
-        const capY = vy > 0.45 ? 0.45 + (vy - 0.45) * 0.38 : vy * 1.15;
-        clPos.setXYZ(i, vx * strata * 1.08, capY, vz * strata * 1.08);
+        const ang = Math.atan2(vz, vx);
+        // Horizontal sedimentary bedding planes + angular vertical fracture flutes
+        const ledgeBand = Math.sin(vy * 4.8) * 0.09;
+        const fracture = 0.88 + Math.sin(ang * 3 + 0.6) * 0.14 + Math.cos(ang * 5 - vy * 0.8) * 0.07;
+        const flatTopY = vy > 1.05 ? 1.05 + (vy - 1.05) * 0.2 : vy;
+        clPos.setXYZ(i, vx * (fracture + ledgeBand), flatTopY, vz * (fracture + ledgeBand));
       }
       cliffGeo.computeVertexNormals();
+
+      const rimGeo = new THREE.CylinderGeometry(0.92, 1.06, 0.24, 7, 1);
+      const rPos = rimGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < rPos.count; i++) {
+        const vx = rPos.getX(i);
+        const vy = rPos.getY(i);
+        const vz = rPos.getZ(i);
+        const ang = Math.atan2(vz, vx);
+        const edge = 0.92 + Math.sin(ang * 3 + 0.6) * 0.11;
+        rPos.setXYZ(i, vx * edge, vy, vz * edge);
+      }
+      rimGeo.computeVertexNormals();
+
+      const screeGeo = new THREE.DodecahedronGeometry(0.54, 0);
+      const scPos = screeGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < scPos.count; i++) {
+        scPos.setXYZ(i, scPos.getX(i) * 1.22, scPos.getY(i) * 0.66, scPos.getZ(i) * 0.98);
+      }
+      screeGeo.computeVertexNormals();
+
       const cliffMat = new THREE.MeshStandardMaterial({
-        color: biome === 'arid' ? 0xa8784c : biome === 'northern' ? 0x737d87 : 0x877e6e,
+        color: biome === 'arid' ? 0xa67448 : biome === 'northern' ? 0x6f7a85 : 0x857c6c,
         roughness: 0.94,
         flatShading: true,
       });
+      const rimMat = new THREE.MeshStandardMaterial({
+        color: biome === 'arid' ? 0xc09161 : biome === 'northern' ? 0x87929c : 0xa19784,
+        roughness: 0.9,
+        flatShading: true,
+      });
+      const screeMat = new THREE.MeshStandardMaterial({
+        color: biome === 'arid' ? 0x8f623c : biome === 'northern' ? 0x5d6772 : 0x736b5d,
+        roughness: 0.96,
+        flatShading: true,
+      });
+
       const cInst = new THREE.InstancedMesh(cliffGeo, cliffMat, cliffPositions.length);
+      const rimInst = new THREE.InstancedMesh(rimGeo, rimMat, cliffPositions.length);
+      const screeInst = new THREE.InstancedMesh(screeGeo, screeMat, cliffPositions.length * 2);
       cInst.castShadow = !this.isSoftwareGl;
       cInst.receiveShadow = true;
-      const cliffHex = biome === 'arid' ? 0xac7c50 : biome === 'northern' ? 0x79838d : 0x8c8373;
+      rimInst.castShadow = !this.isSoftwareGl;
+      rimInst.receiveShadow = true;
+      screeInst.receiveShadow = true;
+
+      const cliffHex = biome === 'arid' ? 0xaa784c : biome === 'northern' ? 0x747f8a : 0x8a8170;
+      const rimHex = biome === 'arid' ? 0xc49565 : biome === 'northern' ? 0x8d98a2 : 0xa69c88;
+      const screeHex = biome === 'arid' ? 0x946740 : biome === 'northern' ? 0x636e79 : 0x797062;
+
       cliffPositions.forEach((p, idx) => {
-        _dummy.position.set(p.x + p.jx, p.y - 0.34, p.z + p.jz);
-        _dummy.scale.set(p.s * 1.44, p.s * 1.12, p.s * 1.44);
-        _dummy.rotation.set(0.04, idx * 0.97, -0.03);
+        const yaw = idx * 0.97;
+        const baseY = p.y - 0.54;
+        _dummy.position.set(p.x + p.jx, baseY, p.z + p.jz);
+        _dummy.scale.set(p.s * 1.24, p.s * 0.96, p.s * 1.24);
+        _dummy.rotation.set(0.02, yaw, -0.02);
         _dummy.updateMatrix();
         cInst.setMatrixAt(idx, _dummy.matrix);
-        _color.setHex(cliffHex).offsetHSL(0, 0, ((idx % 4) - 1.5) * 0.028);
+        _color.setHex(cliffHex).offsetHSL(0, 0, ((idx % 4) - 1.5) * 0.026);
         cInst.setColorAt(idx, _color);
+
+        // Weathered rim cap crowning each cliff pillar flush with the plateau lip
+        _dummy.position.set(p.x + p.jx, baseY + 1.04 * p.s * 0.96, p.z + p.jz);
+        _dummy.scale.set(p.s * 1.18, 1.0, p.s * 1.18);
+        _dummy.rotation.set(0, yaw, 0);
+        _dummy.updateMatrix();
+        rimInst.setMatrixAt(idx, _dummy.matrix);
+        _color.setHex(rimHex).offsetHSL(0, 0, ((idx % 3) - 1) * 0.024);
+        rimInst.setColorAt(idx, _color);
+
+        // Two basal talus/scree boulders grounding the cliff wall into the terrain
+        for (let b = 0; b < 2; b++) {
+          const ang = yaw + b * 2.5 + 0.4;
+          const dist = 0.88 * p.s;
+          _dummy.position.set(
+            p.x + p.jx + Math.cos(ang) * dist,
+            Math.max(0.04, p.y - 1.06) + 0.14,
+            p.z + p.jz + Math.sin(ang) * dist,
+          );
+          const bs = (0.78 + ((idx + b) % 3) * 0.18) * p.s;
+          _dummy.scale.set(bs, bs * 0.72, bs * 0.9);
+          _dummy.rotation.set(0.1 * b, ang, -0.08);
+          _dummy.updateMatrix();
+          const scIdx = idx * 2 + b;
+          screeInst.setMatrixAt(scIdx, _dummy.matrix);
+          _color.setHex(screeHex).offsetHSL(0, 0, (((idx + b) % 4) - 1.5) * 0.03);
+          screeInst.setColorAt(scIdx, _color);
+        }
       });
       cInst.computeBoundingSphere();
-      this.propsGroup.add(cInst);
+      rimInst.computeBoundingSphere();
+      screeInst.computeBoundingSphere();
+      this.propsGroup.add(cInst, rimInst, screeInst);
     }
 
-    // Natural carved travertine staircases ascending elevated hill plateau ramps
+    // Monumental carved Roman travertine staircases with solid masonry foundation, 5 treads & outer flanking balustrades
     if (rampTiles.length > 0) {
-      const stepCount = rampTiles.length * 4;
-      const stepGeo = new THREE.BoxGeometry(TILE_SIZE * 0.92, 0.24, TILE_SIZE * 0.3);
+      const rampSet = new Set<string>(rampTiles.map((r) => `${r.gx},${r.gz}`));
+      const stepsPerTile = 5;
+      const stepCount = rampTiles.length * stepsPerTile;
+      const foundationGeo = new THREE.BoxGeometry(TILE_SIZE * 0.96, 0.88, TILE_SIZE * 1.04);
+      const stepGeo = new THREE.BoxGeometry(TILE_SIZE * 0.94, 0.16, TILE_SIZE * 0.25);
+      const wallGeo = new THREE.BoxGeometry(0.24, 0.44, TILE_SIZE * 1.06);
+      const bollardGeo = new THREE.BoxGeometry(0.32, 0.62, 0.32);
+
+      const foundationInst = new THREE.InstancedMesh(foundationGeo, this.palette.stoneDark, rampTiles.length);
       const stepInst = new THREE.InstancedMesh(stepGeo, this.palette.travertine, stepCount);
+      foundationInst.receiveShadow = true;
       stepInst.receiveShadow = true;
+      stepInst.castShadow = !this.isSoftwareGl;
+
+      const flankWalls: { x: number; y: number; z: number; rotY: number; pitch: number }[] = [];
+      const bollards: { x: number; y: number; z: number; rotY: number }[] = [];
+
       let sIdx = 0;
-      for (const r of rampTiles) {
-        const rotY =
-          r.dir === 'n' ? 0 : r.dir === 's' ? Math.PI : r.dir === 'e' ? -Math.PI / 2 : Math.PI / 2;
+      const stepPalette = [0xe8dcc2, 0xe2d4b8, 0xddd0b4, 0xe5d8be, 0xdccdb0];
+
+      rampTiles.forEach((r, rIdx) => {
+        // Climb direction vector (towards higher hilltop)
         const dirX = r.dir === 'e' ? 1 : r.dir === 'w' ? -1 : 0;
         const dirZ = r.dir === 's' ? 1 : r.dir === 'n' ? -1 : 0;
-        for (let k = 0; k < 4; k++) {
-          const frac = (k - 1.5) / 4; // -0.375 .. +0.375 across tile
+        // Lateral right-hand vector perpendicular to climb
+        const latX = -dirZ;
+        const latZ = dirX;
+        const rotY =
+          r.dir === 'n' ? 0 : r.dir === 's' ? Math.PI : r.dir === 'e' ? -Math.PI / 2 : Math.PI / 2;
+        const slopePitch = 0.27; // pitched upward along -Z in local frame (dir 'n')
+
+        // Solid masonry core anchoring the stair flight into the cliff face
+        _dummy.position.set(r.x, r.y - 0.36, r.z);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.rotation.set(slopePitch, rotY, 0, 'YXZ');
+        _dummy.updateMatrix();
+        foundationInst.setMatrixAt(rIdx, _dummy.matrix);
+
+        // 5 chiseled overhanging travertine stair treads
+        for (let k = 0; k < stepsPerTile; k++) {
+          const frac = (k - (stepsPerTile - 1) / 2) / stepsPerTile; // -0.4 .. +0.4 across tile
           const sx = r.x + dirX * frac * TILE_SIZE;
           const sz = r.z + dirZ * frac * TILE_SIZE;
-          const sy = r.y + frac * 0.64 + 0.08;
+          const sy = r.y + frac * 0.68 + 0.08;
           _dummy.position.set(sx, sy, sz);
           _dummy.scale.set(1, 1, 1);
           _dummy.rotation.set(0, rotY, 0);
           _dummy.updateMatrix();
-          stepInst.setMatrixAt(sIdx++, _dummy.matrix);
+          stepInst.setMatrixAt(sIdx, _dummy.matrix);
+          _color.setHex(stepPalette[(k + rIdx) % stepPalette.length]);
+          stepInst.setColorAt(sIdx, _color);
+          sIdx++;
         }
-      }
+
+        // Flanking masonry balustrades ONLY on outer sides (so the 2-tile staircase center stays wide open)
+        const hasPrevRamp = rampSet.has(`${r.gx - dirX},${r.gz - dirZ}`);
+        const hasNextRamp = rampSet.has(`${r.gx + dirX},${r.gz + dirZ}`);
+        for (const side of [-1, 1]) {
+          const adjGx = r.gx + latX * side;
+          const adjGz = r.gz + latZ * side;
+          if (rampSet.has(`${adjGx},${adjGz}`)) continue;
+          const offset = side * (TILE_SIZE * 0.45);
+          const wx = r.x + latX * offset;
+          const wz = r.z + latZ * offset;
+          flankWalls.push({ x: wx, y: r.y + 0.22, z: wz, rotY, pitch: slopePitch });
+
+          // Stone corner bollards at the foot and summit of each balustrade
+          if (!hasPrevRamp) {
+            bollards.push({
+              x: wx - dirX * (TILE_SIZE * 0.46),
+              y: r.y - 0.04,
+              z: wz - dirZ * (TILE_SIZE * 0.46),
+              rotY,
+            });
+          }
+          if (!hasNextRamp) {
+            bollards.push({
+              x: wx + dirX * (TILE_SIZE * 0.46),
+              y: r.y + 0.48,
+              z: wz + dirZ * (TILE_SIZE * 0.46),
+              rotY,
+            });
+          }
+        }
+      });
+
+      foundationInst.computeBoundingSphere();
       stepInst.computeBoundingSphere();
-      this.propsGroup.add(stepInst);
+      this.propsGroup.add(foundationInst, stepInst);
+
+      if (flankWalls.length > 0) {
+        const wallInst = new THREE.InstancedMesh(wallGeo, this.palette.stoneDark, flankWalls.length);
+        wallInst.castShadow = !this.isSoftwareGl;
+        wallInst.receiveShadow = true;
+        flankWalls.forEach((w, idx) => {
+          _dummy.position.set(w.x, w.y, w.z);
+          _dummy.scale.set(1, 1, 1);
+          _dummy.rotation.set(w.pitch, w.rotY, 0, 'YXZ');
+          _dummy.updateMatrix();
+          wallInst.setMatrixAt(idx, _dummy.matrix);
+        });
+        wallInst.computeBoundingSphere();
+        this.propsGroup.add(wallInst);
+      }
+
+      if (bollards.length > 0) {
+        const bollardInst = new THREE.InstancedMesh(bollardGeo, this.palette.marble, bollards.length);
+        bollardInst.castShadow = !this.isSoftwareGl;
+        bollardInst.receiveShadow = true;
+        bollards.forEach((bp, idx) => {
+          _dummy.position.set(bp.x, bp.y, bp.z);
+          _dummy.scale.set(1, 1, 1);
+          _dummy.rotation.set(0, bp.rotY, 0);
+          _dummy.updateMatrix();
+          bollardInst.setMatrixAt(idx, _dummy.matrix);
+        });
+        bollardInst.computeBoundingSphere();
+        this.propsGroup.add(bollardInst);
+      }
     }
   }
 
@@ -1397,17 +1948,35 @@ export class RomanSceneController {
               .sort()
               .join('|')
           : '';
-      const alertKind: 'none' | 'crime' | 'workers' | 'plague' =
+      const isBlockedProducer =
+        Boolean(BUILDINGS[b.type].produces) &&
+        Boolean(b.logisticsStatus) &&
+        b.logisticsStatus !== 'ok' &&
+        (b.workers > 0 ||
+          b.logisticsStatus === 'no_road' ||
+          b.logisticsStatus === 'no_storage' ||
+          b.logisticsStatus === 'storage_full');
+      const alertKind: 'none' | 'crime' | 'workers' | 'plague' | 'blocked' =
         b.onFire
           ? 'none'
           : b.type === 'house' && b.houseTier >= 1 && (b.plagueSeverity ?? 0) >= 20
             ? 'plague'
             : b.type === 'house' && b.houseTier >= 1 && b.crimeRisk >= 68
               ? 'crime'
-              : BUILDINGS[b.type].workersRequired > 0 && b.workers === 0
-                ? 'workers'
-                : 'none';
+              : isBlockedProducer
+                ? 'blocked'
+                : BUILDINGS[b.type].workersRequired > 0 && b.workers === 0
+                  ? 'workers'
+                  : 'none';
       const rankKey = b.type === 'governor_villa' ? govRank : 0;
+      const aqueductConnMask = hasAqueduct ? computeAqueductNeighborMask(state, b.x, b.z, byId) : 0;
+      const bridgeRamp =
+        (b.type === 'road' || b.type === 'plaza') && size === 1
+          ? getRoadBridgeRampInfo(state, b.x, b.z, byId)
+          : null;
+      const rampSig = bridgeRamp
+        ? `${bridgeRamp.dir}:${bridgeRamp.bridgeType}:${bridgeRamp.targetDeckY.toFixed(2)}`
+        : '';
 
       const needsRebuild =
         !existing ||
@@ -1420,7 +1989,9 @@ export class RomanSceneController {
         existing.stockLevel !== stockLevel ||
         existing.watered !== watered ||
         existing.hasAqueduct !== hasAqueduct ||
+        existing.aqueductConnMask !== aqueductConnMask ||
         existing.invSig !== invSig ||
+        existing.rampSig !== rampSig ||
         existing.alertKind !== alertKind;
 
       if (needsRebuild) {
@@ -1437,7 +2008,7 @@ export class RomanSceneController {
           stockLevel,
           size,
           rankKey,
-          { watered, hasAqueduct, inventory: b.localInventory },
+          { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp },
         );
         if (b.onFire) {
           group.add(createFireIndicator(this.palette, size));
@@ -1446,9 +2017,15 @@ export class RomanSceneController {
         }
         const offset = (size - 1) * 0.5;
         const pos = gridToWorld(b.x + offset, b.z + offset, state.gridSize);
-        group.position.set(pos.x, b.type === 'bridge' ? 0 : Math.max(0, tile?.elevation ?? 0), pos.z);
+        const isBridge = BRIDGE_SET.has(b.type);
+        group.position.set(pos.x, isBridge ? 0 : Math.max(0, tile?.elevation ?? 0), pos.z);
         const isAutoTiled =
-          b.type === 'road' || b.type === 'plaza' || b.type === 'wall' || b.type === 'aqueduct' || b.type === 'bridge';
+          b.type === 'road' ||
+          b.type === 'plaza' ||
+          b.type === 'wall' ||
+          b.type === 'aqueduct' ||
+          b.type === 'reservoir' ||
+          isBridge;
         group.rotation.y = isAutoTiled ? 0 : (b.rotation * Math.PI) / 2;
         this.scene.add(group);
         this.buildingMeshes.set(b.id, {
@@ -1462,7 +2039,9 @@ export class RomanSceneController {
           stockLevel,
           watered,
           hasAqueduct,
+          aqueductConnMask,
           invSig,
+          rampSig,
           alertKind,
         });
       }
@@ -1512,6 +2091,8 @@ export class RomanSceneController {
 
   private syncWalkers(state: GameState, elapsed: number): void {
     const seen = new Set<string>();
+    const byId = new Map<string, BuildingEntity>();
+    for (const b of state.buildings) byId.set(b.id, b);
     for (const w of state.walkers) {
       seen.add(w.id);
       let mesh = this.walkerMeshes.get(w.id);
@@ -1521,10 +2102,7 @@ export class RomanSceneController {
         this.walkerMeshes.set(w.id, mesh);
       }
       const pos = gridToWorld(w.x, w.z, state.gridSize);
-      const gx = Math.max(0, Math.min(state.gridSize - 1, Math.floor(w.x)));
-      const gz = Math.max(0, Math.min(state.gridSize - 1, Math.floor(w.z)));
-      const wt = state.tiles[tileIndex(gx, gz, state.gridSize)];
-      const wy = Math.max(0, wt?.elevation ?? 0) + 0.08;
+      const wy = sampleWalkableElevation(state, w.x, w.z, byId);
       mesh.position.set(pos.x, wy, pos.z);
 
       const dx = w.targetX - w.x;
@@ -1719,8 +2297,10 @@ export class RomanSceneController {
         else _color.setHex(0x6c655a);
       } else if (mode === 'labor') {
         if (b && BUILDINGS[b.type].workersRequired > 0) {
+          const eff = b.laborEfficiency ?? 1;
           if (!b.hasLaborAccess || b.workers === 0) _color.setHex(0xd63628);
-          else if (b.workers < BUILDINGS[b.type].workersRequired) _color.setHex(0xd99b26);
+          else if (b.workers < BUILDINGS[b.type].workersRequired || eff < 0.65) _color.setHex(0xe07a24);
+          else if (eff < 0.88) _color.setHex(0xd9b232);
           else _color.setHex(0x46c982);
         } else if (b?.type === 'house' && b.houseTier >= 1) {
           _color.setHex(0xded0b6);
@@ -1755,9 +2335,9 @@ export class RomanSceneController {
           _color.setHex(
             b.houseTier === 0
               ? 0x6b6052
-              : b.houseTier >= 5
+              : b.houseTier >= 10
                 ? 0xf5d76e
-                : b.houseTier >= 3
+                : b.houseTier >= 5
                   ? 0xc89d4a
                   : 0x8a724a,
           );
@@ -1922,7 +2502,8 @@ export class RomanSceneController {
     }
 
     if (isBuildTool && !this.isLeftPainting) {
-      if (this.ghostType !== tool) {
+      const activeGod = tool === 'temple' ? this.callbacks.getTempleGod?.() : undefined;
+      if (this.ghostType !== tool || (tool === 'temple' && this.ghostGod !== activeGod)) {
         if (this.ghostGroup) {
           this.disposeGroupResources(this.ghostGroup);
           this.scene.remove(this.ghostGroup);
@@ -1931,12 +2512,13 @@ export class RomanSceneController {
           tool,
           this.palette,
           tool === 'house' ? 0 : 2,
-          this.callbacks.getTempleGod?.(),
+          activeGod,
           0,
           0,
           fp,
           getGovernorRankIndex(state),
         );
+        this.ghostGod = activeGod;
         this.ghostGroup.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
             const m = obj as THREE.Mesh;
@@ -1954,7 +2536,11 @@ export class RomanSceneController {
       if (this.ghostGroup) {
         this.ghostGroup.visible = placeValid;
         this.ghostGroup.position.set(pos.x, Math.max(0, tile?.elevation ?? 0), pos.z);
-        this.ghostGroup.rotation.y = (this.callbacks.getRotation() * Math.PI) / 2;
+        const manualRot = this.callbacks.getManualRotation?.() ?? false;
+        const previewRot = manualRot
+          ? this.callbacks.getRotation()
+          : (computeRoadFacingRotation(state, x, z, fp) ?? this.callbacks.getRotation());
+        this.ghostGroup.rotation.y = (previewRot * Math.PI) / 2;
       }
     } else if (this.ghostGroup) {
       this.ghostGroup.visible = false;
@@ -2020,7 +2606,9 @@ export class RomanSceneController {
   private onPointerMove = (e: PointerEvent) => {
     if (this.isRightDragging) {
       const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
       this.targetYaw -= dx * 0.007;
+      this.targetPitch = THREE.MathUtils.clamp(this.targetPitch + dy * 0.0055, 0.26, 1.32);
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       return;
@@ -2172,11 +2760,11 @@ export class RomanSceneController {
     const k = 1 - Math.exp(-8 * dt);
     this.currentTarget.lerp(this.targetPos, k);
     this.yaw += (this.targetYaw - this.yaw) * k;
+    this.pitch += (this.targetPitch - this.pitch) * k;
     this.zoomDist += (this.targetZoom - this.zoomDist) * k;
 
-    const pitch = 0.72;
-    const horiz = Math.cos(pitch) * this.zoomDist;
-    const height = Math.sin(pitch) * this.zoomDist;
+    const horiz = Math.cos(this.pitch) * this.zoomDist;
+    const height = Math.sin(this.pitch) * this.zoomDist;
 
     _v3b.set(
       this.currentTarget.x + Math.sin(this.yaw) * horiz,
@@ -2324,7 +2912,8 @@ export class RomanSceneController {
       const smoke = entry.group.getObjectByName('smokePuff');
       if (smoke) {
         const cyc = (elapsed * 0.55 + Math.abs(entry.group.position.x)) % 1;
-        smoke.position.y = 1.85 + cyc * 0.65;
+        const baseY = (smoke.userData?.baseY as number) ?? 1.85;
+        smoke.position.y = baseY + cyc * 0.65;
         smoke.scale.setScalar(0.65 + cyc * 0.75);
       }
       const beacon = entry.group.getObjectByName('alert_beacon');
@@ -2339,6 +2928,11 @@ export class RomanSceneController {
         const staffRatio = def.workersRequired > 0 ? b.workers / def.workersRequired : 1;
         const employed = staffRatio > 0.15 && !b.onFire;
         const p = Math.min(1, Math.max(0, b.productionProgress));
+
+        const rotor = entry.group.getObjectByName('spinRotor');
+        if (rotor && employed && simRunning) {
+          rotor.rotation.y = (elapsed * 1.45 + b.x * 0.7) % (Math.PI * 2);
+        }
 
         const cropGrowth = entry.group.getObjectByName('cropGrowth');
         if (cropGrowth) {
@@ -2360,12 +2954,61 @@ export class RomanSceneController {
           }
         }
 
+        const cropBlossoms = entry.group.getObjectByName('cropBlossoms');
+        if (cropBlossoms) {
+          // Spring blossoms bloom smoothly across p = 0.03..0.44 and fade as fruits set
+          for (let bi = 0; bi < cropBlossoms.children.length; bi++) {
+            const child = cropBlossoms.children[bi];
+            const phase = (child.userData.phase as number) ?? 0;
+            const localP = p - phase * 0.08;
+            let bScale = 0.001;
+            if (employed && localP > 0.02 && localP < 0.44) {
+              const tNorm = (localP - 0.02) / 0.42;
+              bScale = Math.sin(tNorm * Math.PI);
+              bScale = 0.05 + bScale * bScale * 0.95;
+            }
+            child.visible = bScale > 0.04;
+            if (child.visible) {
+              child.scale.setScalar(bScale);
+            }
+          }
+        }
+
         const cropFruits = entry.group.getObjectByName('cropFruits');
         if (cropFruits) {
-          const fruitScale = employed ? 0.08 + Math.min(1, Math.max(0, (p - 0.1) / 0.9)) * 1.12 : 0.01;
-          for (let ci = 0; ci < cropFruits.children.length; ci++) {
-            cropFruits.children[ci].scale.setScalar(fruitScale);
+          const fruitMat = cropFruits.userData?.fruitMat as THREE.MeshStandardMaterial | undefined;
+          if (fruitMat) {
+            // Ripen organically from young green buds -> golden yellow -> lush ripe Mediterranean citrus-orange
+            const ripenT = Math.min(1, Math.max(0, (p - 0.30) / 0.65));
+            if (ripenT < 0.5) {
+              fruitMat.color.copy(_fruitUnripeColor).lerp(_fruitMidColor, ripenT * 2);
+            } else {
+              fruitMat.color.copy(_fruitMidColor).lerp(_fruitRipeColor, (ripenT - 0.5) * 2);
+            }
+            for (let ci = 0; ci < cropFruits.children.length; ci++) {
+              const child = cropFruits.children[ci];
+              const phase = (child.userData.phase as number) ?? 0;
+              const startP = 0.24 + phase * 0.14;
+              const tGrow = employed ? Math.min(1, Math.max(0, (p - startP) / 0.52)) : 0;
+              // Smoothstep curve for organic fruit swelling (no jarring pop)
+              const smooth = tGrow * tGrow * (3 - 2 * tGrow);
+              child.visible = smooth > 0.03;
+              if (child.visible) {
+                child.scale.setScalar(0.18 + smooth * 0.88);
+              }
+            }
+          } else {
+            const fruitScale = employed ? 0.08 + Math.min(1, Math.max(0, (p - 0.1) / 0.9)) * 1.05 : 0.01;
+            for (let ci = 0; ci < cropFruits.children.length; ci++) {
+              cropFruits.children[ci].scale.setScalar(fruitScale);
+            }
           }
+        }
+
+        const basketFill = entry.group.getObjectByName('cropBasketFill');
+        if (basketFill) {
+          const fillLevel = Math.min(1, Math.max(b.outputBuffer > 0 ? 0.72 : 0.15, (p - 0.55) / 0.45));
+          basketFill.scale.set(1, 0.35 + fillLevel * 0.75, 1);
         }
 
         const livestock = entry.group.getObjectByName('farmLivestock');
@@ -2389,6 +3032,100 @@ export class RomanSceneController {
             }
           }
         }
+
+        // Animated entertainment venue interiors (plays, gladiator duels, prowling lions, racing chariots)
+        // Strictly hidden (empty venue!) whenever unstaffed, lacking a feeder, or on fire.
+        const venueShow = entry.group.getObjectByName('venueShow');
+        if (venueShow) {
+          const venueActive = employed && b.feederReady !== false && !b.onFire;
+          venueShow.visible = venueActive;
+          if (venueActive && simRunning) {
+            const actors = venueShow.getObjectByName('venueActors');
+            if (actors) {
+              for (let ai = 0; ai < actors.children.length; ai++) {
+                const act = actors.children[ai];
+                const baseX = (act.userData.baseX as number) ?? 0;
+                const phase = (act.userData.phase as number) ?? ai * 2.1;
+                const t = elapsed * 1.85 + phase + b.x * 0.2;
+                act.position.x = baseX + Math.sin(t * 0.72) * 0.28;
+                act.position.y = 0.64 + Math.abs(Math.sin(t * 1.9)) * 0.05;
+                act.rotation.y = Math.PI + Math.sin(t * 0.9) * 0.55;
+                const armL = act.getObjectByName('armL');
+                const armR = act.getObjectByName('armR');
+                if (armL) armL.rotation.x = -0.6 + Math.sin(t * 2.4) * 0.75;
+                if (armR) armR.rotation.x = -0.6 + Math.cos(t * 2.2) * 0.75;
+              }
+            }
+
+            const glads = venueShow.getObjectByName('venueGladiators');
+            if (glads) {
+              for (let gi = 0; gi < glads.children.length; gi++) {
+                const fighter = glads.children[gi];
+                const pairIdx = (fighter.userData.pairIdx as number) ?? Math.floor(gi / 2);
+                const side = (fighter.userData.side as number) ?? (gi % 2 === 0 ? -1 : 1);
+                const radius = (fighter.userData.radius as number) ?? 0.6;
+                const cx = (fighter.userData.centerX as number) ?? 0;
+                const cz = (fighter.userData.centerZ as number) ?? 0;
+                const duelT = elapsed * (1.25 + pairIdx * 0.2) + pairIdx * 2.3 + b.z * 0.25;
+                const orbitAngle = duelT * 0.7 + (side < 0 ? Math.PI : 0);
+                const lunge = Math.sin(duelT * 2.8 + (side < 0 ? 0 : Math.PI)) * 0.16;
+                const rCur = Math.max(0.32, radius - lunge);
+                const fx = cx + Math.cos(orbitAngle) * rCur;
+                const fz = cz + Math.sin(orbitAngle) * rCur;
+                fighter.position.x = fx;
+                fighter.position.z = fz;
+                fighter.position.y = 0.46 + Math.abs(Math.sin(duelT * 3.2)) * 0.055;
+                fighter.rotation.y = Math.atan2(cx - fx, cz - fz);
+                const weapon = fighter.getObjectByName('weapon');
+                const armR = fighter.getObjectByName('armR');
+                const swing = Math.sin(duelT * 3.8 + (side < 0 ? 0 : 1.7)) * 0.85;
+                if (weapon) weapon.rotation.x = -0.4 + swing;
+                if (armR) armR.rotation.x = -0.5 + swing;
+              }
+            }
+
+            const lions = venueShow.getObjectByName('venueLions');
+            if (lions) {
+              for (let li = 0; li < lions.children.length; li++) {
+                const lion = lions.children[li];
+                const phase = (lion.userData.phase as number) ?? li * Math.PI;
+                const rx = (lion.userData.rx as number) ?? 2.3;
+                const rz = (lion.userData.rz as number) ?? 1.7;
+                const a = elapsed * 0.72 + phase + b.x * 0.15;
+                const lx = Math.cos(a) * rx;
+                const lz = Math.sin(a) * rz;
+                lion.position.set(lx, 0.46 + Math.abs(Math.sin(a * 8)) * 0.045, lz);
+                lion.rotation.y = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
+              }
+            }
+
+            const chariots = venueShow.getObjectByName('venueChariots');
+            if (chariots) {
+              for (let ci = 0; ci < chariots.children.length; ci++) {
+                const ch = chariots.children[ci];
+                const phase = (ch.userData.phase as number) ?? ci * 1.5;
+                const speed = (ch.userData.speed as number) ?? 0.85;
+                const rx = (ch.userData.rx as number) ?? 3.85;
+                const rz = (ch.userData.rz as number) ?? 2.0;
+                const a = elapsed * speed * 1.35 + phase + b.x * 0.1;
+                const cx = Math.cos(a) * rx;
+                const cz = Math.sin(a) * rz;
+                ch.position.set(cx, 0.3 + Math.abs(Math.sin(a * 10)) * 0.035, cz);
+                ch.rotation.y = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
+              }
+            }
+
+            const crowd = venueShow.getObjectByName('venueCrowd');
+            if (crowd) {
+              for (let si = 0; si < crowd.children.length; si++) {
+                const sp = crowd.children[si];
+                const baseY = (sp.userData.baseY as number) ?? sp.position.y;
+                const phase = (sp.userData.phase as number) ?? si * 0.5;
+                sp.position.y = baseY + Math.max(0, Math.sin(elapsed * 4.2 + phase)) * 0.075;
+              }
+            }
+          }
+        }
       }
     }
 
@@ -2408,56 +3145,56 @@ export class RomanSceneController {
       this.currentBiome === 'arid' ? 0xa3c0d6 : this.currentBiome === 'northern' ? 0x8ca6be : 0x8ab3d6;
 
     if (mood === 'noon') {
-      _seasonColor.setHex(state.season === 'Winter' ? 0xf2f7ff : 0xfff6e3);
-      _skyTarget.setHex(this.currentBiome === 'arid' ? 0xe2d0a8 : 0xc0daf0);
+      _seasonColor.setHex(state.season === 'Winter' ? 0xf2f7ff : 0xfff5e0);
+      _skyTarget.setHex(this.currentBiome === 'arid' ? 0xe4d3ae : 0xc5ddf0);
       _zenithTarget.setHex(0x2867b0);
       _midSkyTarget.setHex(0x78b0dc);
-      _hemiSkyTarget.setHex(0x82c2f5);
-      _hemiGroundTarget.setHex(0x7c623d);
+      _hemiSkyTarget.setHex(0x88c4f4);
+      _hemiGroundTarget.setHex(0x806642);
       _rimTarget.setHex(0x8dbce8);
-      _sunPosTarget.set(28, 72, 24);
-      targetSunInt = 2.65;
-      targetHemiInt = 0.62;
-      targetRimInt = 0.28;
-      targetEnvInt = 0.42;
-      targetExposure = 1.06;
+      _sunPosTarget.set(36, 68, -28);
+      targetSunInt = 2.8;
+      targetHemiInt = 0.68;
+      targetRimInt = 0.36;
+      targetEnvInt = 0.62;
+      targetExposure = 1.02;
       targetCloudStrength = 0.16;
     } else if (mood === 'dusk') {
-      _seasonColor.setHex(0xff7f3d);
-      _skyTarget.setHex(0xc9744d);
-      _zenithTarget.setHex(0x1b2142);
-      _midSkyTarget.setHex(0x6c4260);
-      _hemiSkyTarget.setHex(0x5c538c);
-      _hemiGroundTarget.setHex(0x46291e);
-      _rimTarget.setHex(0x6b88d6);
-      _sunPosTarget.set(78, 12, -18);
-      targetSunInt = 2.6;
-      targetHemiInt = 0.38;
-      targetRimInt = 0.52;
-      targetEnvInt = 0.13;
-      targetExposure = 0.96;
-      targetCloudStrength = 0.28;
+      _seasonColor.setHex(0xff8c48);
+      _skyTarget.setHex(0xc97b54);
+      _zenithTarget.setHex(0x1b2346);
+      _midSkyTarget.setHex(0x6e4664);
+      _hemiSkyTarget.setHex(0x645c96);
+      _hemiGroundTarget.setHex(0x4b2e22);
+      _rimTarget.setHex(0x7490dc);
+      _sunPosTarget.set(68, 15, -42);
+      targetSunInt = 2.85;
+      targetHemiInt = 0.44;
+      targetRimInt = 0.56;
+      targetEnvInt = 0.24;
+      targetExposure = 0.98;
+      targetCloudStrength = 0.26;
     } else {
-      if (state.season === 'Summer') _seasonColor.setHex(0xffde94);
-      else if (state.season === 'Autumn') _seasonColor.setHex(0xffbc70);
-      else if (state.season === 'Winter') _seasonColor.setHex(0xdeebfa);
-      else _seasonColor.setHex(0xffcf86);
+      if (state.season === 'Summer') _seasonColor.setHex(0xffe19c);
+      else if (state.season === 'Autumn') _seasonColor.setHex(0xffc278);
+      else if (state.season === 'Winter') _seasonColor.setHex(0xe2eefc);
+      else _seasonColor.setHex(0xffda96);
       _skyTarget.setHex(biomeHorizonHex);
       _zenithTarget.setHex(biomeZenithHex);
       _midSkyTarget.setHex(biomeMidHex);
-      _hemiSkyTarget.setHex(0x6ca4e2);
-      _hemiGroundTarget.setHex(0x70492c);
-      _rimTarget.setHex(0x7eaee8);
-      _sunPosTarget.set(68, 28, 26);
-      targetSunInt = 2.85;
-      targetHemiInt = 0.48;
-      targetRimInt = 0.34;
-      targetEnvInt = 0.28;
-      targetExposure = 1.08;
-      targetCloudStrength = 0.2;
+      _hemiSkyTarget.setHex(0x6aa6e6);
+      _hemiGroundTarget.setHex(0x6e4e34);
+      _rimTarget.setHex(0x6ca4e2);
+      _sunPosTarget.set(62, 30, -38);
+      targetSunInt = 3.45;
+      targetHemiInt = 0.44;
+      targetRimInt = 0.24;
+      targetEnvInt = 0.42;
+      targetExposure = 1.02;
+      targetCloudStrength = 0.18;
     }
 
-    let targetFogDensity = mood === 'dusk' ? 0.0028 : mood === 'noon' ? 0.0017 : 0.0021;
+    let targetFogDensity = mood === 'dusk' ? 0.0024 : mood === 'noon' ? 0.0015 : 0.0018;
     if (weather === 'rain') {
       _skyTarget.lerp(_color.setHex(0x62778c), 0.56);
       _zenithTarget.lerp(_color.setHex(0x334152), 0.68);
@@ -2496,9 +3233,17 @@ export class RomanSceneController {
     this.scene.environmentIntensity += (targetEnvInt - this.scene.environmentIntensity) * lk;
     this.renderer.toneMappingExposure += (targetExposure - this.renderer.toneMappingExposure) * lk;
 
-    // Track shadow frustum smoothly onto camera target (snapped to 2-unit increments to prevent shadow swimming)
+    // Track shadow frustum smoothly onto camera target with adaptive zoom tightness for razor-sharp shadows
     const snapX = Math.round(this.currentTarget.x * 0.5) * 2;
     const snapZ = Math.round(this.currentTarget.z * 0.5) * 2;
+    const shadowHalf = Math.max(24, Math.min(62, this.zoomDist * 0.92));
+    if (Math.abs(this.sunLight.shadow.camera.right - shadowHalf) > 2) {
+      this.sunLight.shadow.camera.left = -shadowHalf;
+      this.sunLight.shadow.camera.right = shadowHalf;
+      this.sunLight.shadow.camera.top = shadowHalf;
+      this.sunLight.shadow.camera.bottom = -shadowHalf;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
     this.sunLight.target.position.set(snapX, 0, snapZ);
     this.sunLight.position.set(snapX + this.sunOffset.x, this.sunOffset.y, snapZ + this.sunOffset.z);
     this.sunLight.target.updateMatrixWorld();
@@ -2605,6 +3350,9 @@ export class RomanSceneController {
     }
     if (this.terrainBlendTex) {
       this.terrainBlendTex.dispose();
+    }
+    if (this.waterDepthTex) {
+      this.waterDepthTex.dispose();
     }
     this.skyDome.geometry.dispose();
     (this.skyDome.material as THREE.Material).dispose();

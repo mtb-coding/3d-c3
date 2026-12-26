@@ -293,24 +293,49 @@ export function createInitialGameState(
   const phaseB = rand() * Math.PI * 2;
   const phaseC = rand() * Math.PI * 2;
 
+  const scenId = isSandbox ? 'sandbox' : scenario.id;
   const riverBaseX = Math.round(gridSize * 0.27);
-  const coastBaseZ = Math.round(gridSize * 0.87);
-  const roadZ = Math.round(gridSize * 0.48);
+  const coastBaseZ =
+    scenId === 'massilia'
+      ? Math.round(gridSize * 0.85)
+      : scenId === 'londinium'
+        ? Math.round(gridSize * 0.9)
+        : Math.round(gridSize * 0.87);
+  const roadZ = scenId === 'massilia' ? Math.round(gridSize * 0.56) : Math.round(gridSize * 0.48);
 
   const riverCenterAt = (z: number) =>
     riverBaseX +
     Math.round(Math.sin(z * 0.11 + phaseB) * 3.6 + Math.cos(z * 0.05 + phaseC) * 1.8);
 
+  // Province-specific river channels
+  const massiliaWestStreamX = (z: number) =>
+    Math.round(gridSize * 0.19) + Math.round(Math.sin(z * 0.12 + phaseA) * 2.4);
+  const massiliaEastStreamX = (z: number) =>
+    Math.round(gridSize * 0.81) + Math.round(Math.cos(z * 0.11 + phaseB) * 2.4);
+
+  // Londinium: wide meandering Thames flowing diagonally across the province so the Imperial Highway bridges it centrally
+  const thamesZAt = (x: number) =>
+    Math.round(
+      gridSize * (0.31 + (x / gridSize) * 0.34) +
+        Math.sin(x * 0.12 + phaseB) * 3.2 +
+        Math.cos(x * 0.06 + phaseA) * 1.7,
+    );
+
+  // Nova Alexandria: Nile splits at z ≈ 0.34*gridSize into twin delta channels framing a lush oasis island
+  const nileDeltaChannels = (z: number): number[] => {
+    const splitZ = gridSize * 0.32;
+    const stemX = Math.round(gridSize * 0.38 + Math.sin(z * 0.09 + phaseA) * 2.2);
+    if (z <= splitZ) return [stemX];
+    const t = Math.min(1, (z - splitZ) / (gridSize * 0.52));
+    const westX = Math.round(stemX - t * gridSize * 0.17 + Math.sin(z * 0.11 + phaseB) * 2.1);
+    const eastX = Math.round(stemX + t * gridSize * 0.21 + Math.cos(z * 0.1 + phaseC) * 2.1);
+    return [westX, eastX];
+  };
+
   for (let z = 0; z < gridSize; z++) {
     for (let x = 0; x < gridSize; x++) {
       let terrain: TerrainType = 'grass';
       let elevation = 0.02;
-
-      const coastCurve =
-        coastBaseZ +
-        Math.round(Math.sin(x * 0.13 + phaseA) * 2.6 + Math.cos(x * 0.06 + phaseB) * 1.5);
-      const riverCenter = riverCenterAt(z);
-      const riverHalfWidth = z > coastCurve - 7 ? 1.85 : 1.15;
 
       const rockNoise =
         Math.sin(x * 0.19 + phaseA) * Math.cos(z * 0.19 + phaseC) +
@@ -322,40 +347,151 @@ export function createInitialGameState(
         Math.sin(x * 0.12 + phaseC) * Math.cos(z * 0.12 - phaseA) +
         0.35 * Math.cos((x + z) * 0.08 + phaseB);
 
+      // Province-specific coastline curve
+      let coastCurve =
+        coastBaseZ +
+        Math.round(Math.sin(x * 0.13 + phaseA) * 2.6 + Math.cos(x * 0.06 + phaseB) * 1.5);
+      if (scenId === 'massilia') {
+        // Dramatic twin Mediterranean harbor coves flanking a central rocky promontory
+        const nx = x / gridSize;
+        const coveWest = Math.exp(-Math.pow((nx - 0.24) / 0.13, 2)) * 5.2;
+        const coveEast = Math.exp(-Math.pow((nx - 0.76) / 0.13, 2)) * 4.8;
+        const headland = Math.exp(-Math.pow((nx - 0.5) / 0.12, 2)) * 3.4;
+        coastCurve = Math.round(
+          coastBaseZ - coveWest - coveEast + headland + Math.sin(x * 0.16 + phaseA) * 1.4,
+        );
+      } else if (scenId === 'londinium') {
+        coastCurve = Math.round(coastBaseZ + Math.sin(x * 0.1 + phaseA) * 1.8);
+      }
+
       if (z >= coastCurve + 2) {
         terrain = 'water';
         elevation = -0.35;
       } else if (z >= coastCurve && z <= coastCurve + 1) {
         terrain = 'coast';
         elevation = 0.02;
-      } else if (Math.abs(x - riverCenter) <= riverHalfWidth && z < coastCurve) {
-        terrain = 'water';
-        elevation = -0.24;
-      } else if (Math.abs(x - riverCenter) <= riverHalfWidth + 6.2 && z >= 3 && z < coastCurve - 1) {
-        // Broad golden river-valley farmland plains (plenty of room for 3x3 farms + river pottery shops!)
-        terrain = 'fertile';
-        elevation = 0.03;
-      } else {
-        const n = rand();
-        const inNorthRidge = z <= Math.round(gridSize * 0.13) && rockNoise > 0.16;
-        const inEastRidge =
-          x >= Math.round(gridSize * 0.84) && z <= Math.round(gridSize * 0.48) && rockNoise > 0.18;
-        if (inNorthRidge || inEastRidge) {
-          terrain = 'rock';
-          elevation = rockNoise > 0.65 ? 0.34 : 0.16;
-        } else if (
-          x >= Math.round(gridSize * 0.38) &&
-          x <= Math.round(gridSize * 0.72) &&
-          z >= Math.round(gridSize * 0.54) &&
-          z <= Math.round(gridSize * 0.79) &&
-          fertileNoise > 0.16
-        ) {
-          // Southern inland golden farmland basin
+      } else if (scenId === 'massilia') {
+        const wDist = Math.abs(x - massiliaWestStreamX(z));
+        const eDist = Math.abs(x - massiliaEastStreamX(z));
+        const streamDist = Math.min(wDist, eDist);
+        const streamHW = z > coastCurve - 6 ? 1.55 : 1.05;
+        if (streamDist <= streamHW && z < coastCurve) {
+          terrain = 'water';
+          elevation = -0.24;
+        } else if (streamDist <= streamHW + 4.8 && z >= 3 && z < coastCurve - 1) {
           terrain = 'fertile';
           elevation = 0.03;
-        } else if (forestNoise > 0.3 && n > 0.26) {
-          terrain = 'forest';
+        } else {
+          const n = rand();
+          const onHeadland =
+            z >= coastCurve - 5 &&
+            z < coastCurve &&
+            Math.abs(x - gridSize * 0.5) < gridSize * 0.11 &&
+            rockNoise > -0.1;
+          const inNorthRidge = z <= Math.round(gridSize * 0.11) && rockNoise > 0.14;
+          if (onHeadland || inNorthRidge) {
+            terrain = 'rock';
+            elevation = rockNoise > 0.55 ? 0.34 : 0.18;
+          } else if (forestNoise > 0.28 && n > 0.28) {
+            terrain = 'forest';
+            elevation = 0.03;
+          }
+        }
+      } else if (scenId === 'londinium') {
+        const tZ = thamesZAt(x);
+        const tDist = Math.abs(z - tZ);
+        const thamesHW = x > gridSize * 0.65 ? 2.25 : 1.75;
+        if (tDist <= thamesHW && z < coastCurve) {
+          terrain = 'water';
+          elevation = -0.26;
+        } else if (tDist <= thamesHW + 5.8 && z >= 3 && z < coastCurve - 1) {
+          terrain = 'fertile';
           elevation = 0.03;
+        } else {
+          const n = rand();
+          const inNorthHighlands = z <= Math.round(gridSize * 0.24) && rockNoise > 0.18;
+          if (inNorthHighlands) {
+            terrain = 'rock';
+            elevation = rockNoise > 0.6 ? 0.36 : 0.18;
+          } else if (
+            z > tZ + thamesHW + 2 &&
+            z < coastCurve - 3 &&
+            fertileNoise > 0.14
+          ) {
+            terrain = 'fertile';
+            elevation = 0.03;
+          } else if (forestNoise > 0.14 && n > 0.22) {
+            // Dense northern pine woods of Britannia
+            terrain = 'forest';
+            elevation = 0.03;
+          }
+        }
+      } else if (scenId === 'alexandria_nova') {
+        const channels = nileDeltaChannels(z);
+        const minDist = Math.min(...channels.map((cx) => Math.abs(x - cx)));
+        const deltaHW = z > coastCurve - 7 ? 1.85 : 1.25;
+        const onDeltaIsland =
+          channels.length === 2 && x > channels[0] + deltaHW && x < channels[1] - deltaHW && z < coastCurve - 1;
+        if (minDist <= deltaHW && z < coastCurve) {
+          terrain = 'water';
+          elevation = -0.24;
+        } else if ((minDist <= deltaHW + 5.2 || onDeltaIsland) && z >= 3 && z < coastCurve - 1) {
+          terrain = 'fertile';
+          elevation = 0.03;
+        } else {
+          const n = rand();
+          const inOuterMesas =
+            (x >= Math.round(gridSize * 0.82) || z <= Math.round(gridSize * 0.12)) && rockNoise > 0.14;
+          if (inOuterMesas) {
+            terrain = 'rock';
+            elevation = rockNoise > 0.6 ? 0.36 : 0.18;
+          } else if (forestNoise > 0.42 && n > 0.34) {
+            // Sparse desert oasis palm groves
+            terrain = 'forest';
+            elevation = 0.03;
+          }
+        }
+      } else {
+        const riverCenter = riverCenterAt(z);
+        const riverHalfWidth = z > coastCurve - 7 ? 1.85 : 1.15;
+        const lakeCx = Math.round(gridSize * 0.56);
+        const lakeCz = Math.round(gridSize * 0.66);
+        const lakeRx = Math.max(2.6, gridSize * 0.055);
+        const lakeRz = Math.max(2.1, gridSize * 0.042);
+        const lakeDist = Math.hypot((x - lakeCx) / lakeRx, (z - lakeCz) / lakeRz);
+        const inInlandLake = lakeDist <= 1.0 + Math.sin(x * 0.7 + z * 0.5 + phaseC) * 0.14;
+        if ((Math.abs(x - riverCenter) <= riverHalfWidth && z < coastCurve) || inInlandLake) {
+          terrain = 'water';
+          elevation = -0.24;
+        } else if (
+          (Math.abs(x - riverCenter) <= riverHalfWidth + 6.2 && z >= 3 && z < coastCurve - 1) ||
+          lakeDist <= 1.55
+        ) {
+          // Broad golden river-valley & lakeside farmland plains (plenty of room for 3x3 farms + river/lake pottery shops!)
+          terrain = 'fertile';
+          elevation = 0.03;
+        } else {
+          const n = rand();
+          const inNorthRidge = z <= Math.round(gridSize * 0.13) && rockNoise > 0.16;
+          const inEastRidge =
+            x >= Math.round(gridSize * 0.84) && z <= Math.round(gridSize * 0.48) && rockNoise > 0.18;
+          if (inNorthRidge || inEastRidge) {
+            terrain = 'rock';
+            elevation = rockNoise > 0.65 ? 0.34 : 0.16;
+          } else if (
+            x >= Math.round(gridSize * 0.38) &&
+            x <= Math.round(gridSize * 0.72) &&
+            z >= Math.round(gridSize * 0.54) &&
+            z <= Math.round(gridSize * 0.79) &&
+            fertileNoise > 0.16
+          ) {
+            // Southern inland golden farmland basin
+            terrain = 'fertile';
+            elevation = 0.03;
+          } else if (forestNoise > 0.3 && n > 0.26) {
+            terrain = 'forest';
+            elevation = 0.03;
+          }
         }
       }
 
@@ -382,30 +518,66 @@ export function createInitialGameState(
     }
   }
 
-  // Carve 2 authentic Caesar 3 interior rock/mountain barriers (creating chokepoints & Iron Mine sites!)
-  const interiorRidges: { x0: number; z0: number; x1: number; z1: number; width: number }[] = [
-    {
-      x0: Math.round(gridSize * 0.44),
-      z0: Math.round(gridSize * 0.16),
-      x1: Math.round(gridSize * 0.54),
-      z1: Math.round(gridSize * 0.34),
-      width: 2.3,
-    },
-    {
-      x0: Math.round(gridSize * 0.48),
-      z0: Math.round(gridSize * 0.64),
-      x1: Math.round(gridSize * 0.61),
-      z1: Math.round(gridSize * 0.74),
-      width: 2.1,
-    },
-    {
-      x0: Math.round(gridSize * 0.1),
-      z0: Math.round(gridSize * 0.62),
-      x1: Math.round(gridSize * 0.19),
-      z1: Math.round(gridSize * 0.75),
-      width: 2.0,
-    },
-  ];
+  // Carve authentic interior rock/mountain barriers (creating chokepoints & Iron Mine sites!)
+  const interiorRidges: { x0: number; z0: number; x1: number; z1: number; width: number }[] =
+    scenId === 'massilia'
+      ? [
+          {
+            x0: Math.round(gridSize * 0.27),
+            z0: Math.round(gridSize * 0.15),
+            x1: Math.round(gridSize * 0.34),
+            z1: Math.round(gridSize * 0.32),
+            width: 2.1,
+          },
+          {
+            x0: Math.round(gridSize * 0.67),
+            z0: Math.round(gridSize * 0.15),
+            x1: Math.round(gridSize * 0.73),
+            z1: Math.round(gridSize * 0.34),
+            width: 2.1,
+          },
+        ]
+      : scenId === 'londinium'
+        ? [
+            {
+              x0: Math.round(gridSize * 0.32),
+              z0: Math.round(gridSize * 0.14),
+              x1: Math.round(gridSize * 0.46),
+              z1: Math.round(gridSize * 0.25),
+              width: 2.4,
+            },
+            {
+              x0: Math.round(gridSize * 0.78),
+              z0: Math.round(gridSize * 0.42),
+              x1: Math.round(gridSize * 0.88),
+              z1: Math.round(gridSize * 0.56),
+              width: 2.1,
+            },
+          ]
+        : [
+            {
+              x0: Math.round(gridSize * 0.44),
+              z0: Math.round(gridSize * 0.16),
+              x1: Math.round(gridSize * 0.54),
+              z1: Math.round(gridSize * 0.34),
+              width: 2.3,
+            },
+            {
+              x0: Math.round(gridSize * 0.48),
+              z0: Math.round(gridSize * 0.64),
+              x1: Math.round(gridSize * 0.61),
+              z1: Math.round(gridSize * 0.74),
+              width: 2.1,
+            },
+            {
+              x0: Math.round(gridSize * 0.1),
+              z0: Math.round(gridSize * 0.62),
+              x1: Math.round(gridSize * 0.19),
+              z1: Math.round(gridSize * 0.75),
+              width: 2.0,
+            },
+          ];
+
   for (const ridge of interiorRidges) {
     const steps = 22;
     for (let s = 0; s <= steps; s++) {
@@ -421,7 +593,7 @@ export function createInitialGameState(
           if (Math.abs(tz - roadZ) <= 4) continue; // never block the Imperial Highway
           const t = tiles[tileIndex(tx, tz, gridSize)];
           if (t.terrain === 'water' || t.terrain === 'coast') continue;
-          if (Math.abs(tx - riverCenterAt(tz)) <= 4) continue;
+          if (scenId !== 'londinium' && scenId !== 'massilia' && Math.abs(tx - riverCenterAt(tz)) <= 4) continue;
           const dist = Math.hypot(tx - rx, tz - rz);
           if (dist <= ridge.width) {
             t.terrain = 'rock';
@@ -433,34 +605,110 @@ export function createInitialGameState(
     }
   }
 
-  // Carve 2 classic Caesar 3 Elevated Hill Plateaus enclosed by rock cliffs with ONE natural stone staircase!
-  const plateau1Cx = Math.round(gridSize * 0.67);
-  const plateau1Cz = Math.round(gridSize * 0.24);
-  carveHillPlateau(
-    tiles,
-    gridSize,
-    plateau1Cx,
-    plateau1Cz,
-    Math.max(6, Math.round(gridSize * 0.115)),
-    Math.max(5, Math.round(gridSize * 0.088)),
-    1.75,
-    's',
-    phaseA,
-  );
+  // Carve province-distinct Elevated Hill Plateaus enclosed by rock cliffs with ONE natural stone staircase!
+  if (scenId === 'massilia') {
+    // Monumental Central Acropolis Plateau overlooking the harbor & valley
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      Math.round(gridSize * 0.5),
+      Math.round(gridSize * 0.27),
+      Math.max(8, Math.round(gridSize * 0.145)),
+      Math.max(6, Math.round(gridSize * 0.105)),
+      1.85,
+      's',
+      phaseA,
+    );
+    // Southwestern coastal vineyard terrace
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      Math.round(gridSize * 0.36),
+      Math.round(gridSize * 0.71),
+      Math.max(5.5, Math.round(gridSize * 0.088)),
+      Math.max(4.5, Math.round(gridSize * 0.07)),
+      1.45,
+      'e',
+      phaseB + 0.9,
+    );
+  } else if (scenId === 'londinium') {
+    // Northern Legate Hill-Fort overlooking the Thames crossing
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      Math.round(gridSize * 0.68),
+      Math.round(gridSize * 0.22),
+      Math.max(7, Math.round(gridSize * 0.12)),
+      Math.max(5.5, Math.round(gridSize * 0.09)),
+      1.8,
+      's',
+      phaseA + 0.5,
+    );
+    // Southwestern watch-ridge south of the Thames
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      Math.round(gridSize * 0.2),
+      Math.round(gridSize * 0.69),
+      Math.max(5.5, Math.round(gridSize * 0.092)),
+      Math.max(4.5, Math.round(gridSize * 0.075)),
+      1.55,
+      'e',
+      phaseC + 1.1,
+    );
+  } else if (scenId === 'alexandria_nova') {
+    // Eastern sandstone citadel mesas overlooking the twin-channel Nile Oasis Delta
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      Math.round(gridSize * 0.77),
+      Math.round(gridSize * 0.25),
+      Math.max(7, Math.round(gridSize * 0.115)),
+      Math.max(5.5, Math.round(gridSize * 0.088)),
+      1.8,
+      's',
+      phaseA,
+    );
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      Math.round(gridSize * 0.78),
+      Math.round(gridSize * 0.7),
+      Math.max(6, Math.round(gridSize * 0.095)),
+      Math.max(4.8, Math.round(gridSize * 0.075)),
+      1.6,
+      'w',
+      phaseB + 1.4,
+    );
+  } else {
+    const plateau1Cx = Math.round(gridSize * 0.67);
+    const plateau1Cz = Math.round(gridSize * 0.24);
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      plateau1Cx,
+      plateau1Cz,
+      Math.max(6, Math.round(gridSize * 0.115)),
+      Math.max(5, Math.round(gridSize * 0.088)),
+      1.75,
+      's',
+      phaseA,
+    );
 
-  const plateau2Cx = Math.round(gridSize * 0.78);
-  const plateau2Cz = Math.round(gridSize * 0.68);
-  carveHillPlateau(
-    tiles,
-    gridSize,
-    plateau2Cx,
-    plateau2Cz,
-    Math.max(5.5, Math.round(gridSize * 0.095)),
-    Math.max(4.5, Math.round(gridSize * 0.075)),
-    1.55,
-    'w',
-    phaseB + 1.2,
-  );
+    const plateau2Cx = Math.round(gridSize * 0.78);
+    const plateau2Cz = Math.round(gridSize * 0.68);
+    carveHillPlateau(
+      tiles,
+      gridSize,
+      plateau2Cx,
+      plateau2Cz,
+      Math.max(5.5, Math.round(gridSize * 0.095)),
+      Math.max(4.5, Math.round(gridSize * 0.075)),
+      1.55,
+      'w',
+      phaseB + 1.2,
+    );
+  }
 
   let seq = 1;
   const buildings: BuildingEntity[] = [];
@@ -694,7 +942,7 @@ export function createInitialGameState(
     stockpile,
     marketPrices,
     tradePolicies,
-    tradeCities: createInitialTradeCities(),
+    tradeCities: createInitialTradeCities(scenario.id),
     cohorts: [],
     campaigns: createInitialCampaigns(),
     rallyPoint: { x: Math.round(gridSize * 0.5), z: Math.max(2, roadZ - 4) },

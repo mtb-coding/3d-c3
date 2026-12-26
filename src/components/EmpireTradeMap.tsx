@@ -20,24 +20,31 @@ interface MapPoint {
 
 // Calibrated 16:9 (960x540) coordinates matching the painted Mediterranean Empire cartography
 function getProvinceHub(scenarioId: string): { id: string; x: number; y: number; label: string } {
+  if (scenarioId === 'massilia') {
+    return { id: 'massilia', x: 318, y: 196, label: 'MASSILIA' };
+  }
   if (scenarioId === 'lutetia') {
-    return { id: 'lutetia', x: 274, y: 98, label: 'LUTETIA' };
+    return { id: 'lutetia', x: 266, y: 108, label: 'LUTETIA' };
+  }
+  if (scenarioId === 'londinium') {
+    return { id: 'londinium', x: 232, y: 38, label: 'LONDINIUM' };
   }
   if (scenarioId === 'alexandria_nova') {
-    return { id: 'alexandria_nova', x: 726, y: 410, label: 'ALEXANDRIA NOVA' };
+    return { id: 'alexandria_nova', x: 758, y: 412, label: 'NOVA ALEXANDRIA' };
   }
   return { id: 'tarraco', x: 236, y: 244, label: 'TARRACO' };
 }
 
 const CITY_COORDS: Record<string, MapPoint> = {
-  londinium: { x: 232, y: 36, labelDx: 0, labelDy: 14 },
-  massilia: { x: 326, y: 196, labelDx: 0, labelDy: -22 },
+  tarraco: { x: 236, y: 244, labelDx: 0, labelDy: 14 },
+  londinium: { x: 232, y: 38, labelDx: 0, labelDy: 14 },
+  massilia: { x: 318, y: 196, labelDx: 0, labelDy: -22 },
   hispalis: { x: 118, y: 298, labelDx: 0, labelDy: 14 },
-  rome: { x: 444, y: 234, labelDx: 0, labelDy: -22 },
-  carthago: { x: 402, y: 322, labelDx: 0, labelDy: 14 },
-  corinthus: { x: 616, y: 292, labelDx: 0, labelDy: -22 },
-  alexandria: { x: 766, y: 412, labelDx: 0, labelDy: 14 },
-  antiochia: { x: 838, y: 306, labelDx: 0, labelDy: -22 },
+  rome: { x: 454, y: 232, labelDx: 0, labelDy: -22 },
+  carthago: { x: 414, y: 320, labelDx: 0, labelDy: 14 },
+  corinthus: { x: 620, y: 294, labelDx: 0, labelDy: -22 },
+  alexandria: { x: 764, y: 412, labelDx: 0, labelDy: 14 },
+  antiochia: { x: 840, y: 304, labelDx: 0, labelDy: -22 },
 };
 
 function projectCity(c: TradeCity): MapPoint {
@@ -51,48 +58,131 @@ function projectCity(c: TradeCity): MapPoint {
   );
 }
 
-// Build geographically plausible sea shipping lanes & Roman land roads across the Mediterranean
+// Maritime and overland waypoint graph so sea routes from EVERY starting province sail through open water
+const SEA_WP: Record<string, [number, number]> = {
+  channel: [212, 74],
+  biscay: [112, 160],
+  atlantic_sw: [64, 294],
+  gibraltar: [140, 326],
+  balearic: [288, 276],
+  gulf_lion: [324, 224],
+  tyrrhenian: [404, 266],
+  sicily_strait: [462, 336],
+  ionian: [552, 344],
+  crete_south: [646, 378],
+  levant: [782, 362],
+};
+
+const LAND_WP: Record<string, [number, number]> = {
+  pyrenees: [252, 212],
+  hispania_mid: [182, 266],
+  rhone: [298, 162],
+  gaul_north: [258, 108],
+  dover: [242, 66],
+  alps_coast: [382, 198],
+};
+
+type RouteKey = string;
+
+function getWaypoints(hubId: string, cityId: string, routeType: 'sea' | 'land'): [number, number][] {
+  const key: RouteKey = `${hubId}->${cityId}`;
+  if (routeType === 'sea') {
+    // Sea waypoints ordered from hub to destination along true Mediterranean & Atlantic channels
+    const map: Record<string, string[]> = {
+      // From Tarraco
+      'tarraco->rome': ['balearic', 'tyrrhenian'],
+      'tarraco->carthago': ['balearic'],
+      'tarraco->corinthus': ['balearic', 'sicily_strait', 'ionian'],
+      'tarraco->alexandria': ['balearic', 'sicily_strait', 'crete_south'],
+      'tarraco->antiochia': ['balearic', 'sicily_strait', 'crete_south', 'levant'],
+      'tarraco->londinium': ['gibraltar', 'atlantic_sw', 'biscay', 'channel'],
+      // From Massilia
+      'massilia->rome': ['gulf_lion', 'tyrrhenian'],
+      'massilia->tarraco': ['gulf_lion'],
+      'massilia->carthago': ['gulf_lion', 'balearic'],
+      'massilia->corinthus': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'ionian'],
+      'massilia->alexandria': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south'],
+      'massilia->antiochia': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south', 'levant'],
+      // From Lutetia (via Massilia / Gulf of Lion port corridor or Channel)
+      'lutetia->rome': ['gulf_lion', 'tyrrhenian'],
+      'lutetia->carthago': ['gulf_lion', 'balearic'],
+      'lutetia->corinthus': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'ionian'],
+      'lutetia->alexandria': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south'],
+      'lutetia->antiochia': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south', 'levant'],
+      // From Londinium (English Channel -> Atlantic -> Gibraltar -> Mare Nostrum)
+      'londinium->tarraco': ['channel', 'biscay', 'atlantic_sw', 'gibraltar'],
+      'londinium->rome': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'tyrrhenian'],
+      'londinium->carthago': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic'],
+      'londinium->corinthus': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'sicily_strait', 'ionian'],
+      'londinium->alexandria': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'sicily_strait', 'crete_south'],
+      'londinium->antiochia': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'sicily_strait', 'crete_south', 'levant'],
+      // From Nova Alexandria (Eastern Med hub sailing west or north to Levant)
+      'alexandria_nova->antiochia': ['levant'],
+      'alexandria_nova->corinthus': ['crete_south', 'ionian'],
+      'alexandria_nova->carthago': ['crete_south', 'sicily_strait'],
+      'alexandria_nova->rome': ['crete_south', 'sicily_strait', 'tyrrhenian'],
+      'alexandria_nova->tarraco': ['crete_south', 'sicily_strait', 'balearic'],
+    };
+    const ids = map[key];
+    if (ids) return ids.map((id) => SEA_WP[id]).filter(Boolean);
+  } else {
+    const landMap: Record<string, string[]> = {
+      'tarraco->massilia': ['pyrenees'],
+      'tarraco->hispalis': ['hispania_mid'],
+      'tarraco->londinium': ['pyrenees', 'rhone', 'gaul_north', 'dover'],
+      'massilia->tarraco': ['pyrenees'],
+      'massilia->hispalis': ['pyrenees', 'hispania_mid'],
+      'massilia->londinium': ['rhone', 'gaul_north', 'dover'],
+      'lutetia->massilia': ['rhone'],
+      'lutetia->hispalis': ['rhone', 'pyrenees', 'hispania_mid'],
+      'lutetia->londinium': ['dover'],
+      'londinium->massilia': ['dover', 'gaul_north', 'rhone'],
+      'londinium->hispalis': ['dover', 'gaul_north', 'pyrenees', 'hispania_mid'],
+      'alexandria_nova->massilia': ['alps_coast'],
+    };
+    const ids = landMap[key];
+    if (ids) return ids.map((id) => LAND_WP[id]).filter(Boolean);
+  }
+  return [];
+}
+
+function pointsToSmoothPath(pts: [number, number][]): string {
+  if (pts.length < 2) return '';
+  if (pts.length === 2) {
+    const [x0, y0] = pts[0];
+    const [x1, y1] = pts[1];
+    const mx = (x0 + x1) * 0.5;
+    const my = (y0 + y1) * 0.5 - 14;
+    return `M ${x0} ${y0} Q ${mx} ${my} ${x1} ${y1}`;
+  }
+  let d = `M ${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [cx, cy] = pts[i];
+    const [nx, ny] = pts[i + 1];
+    const mx = (cx + nx) * 0.5;
+    const my = (cy + ny) * 0.5;
+    d += ` Q ${cx} ${cy} ${mx} ${my}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` T ${last[0]} ${last[1]}`;
+  return d;
+}
+
 function buildRoutePath(
   hub: { id: string; x: number; y: number },
   city: TradeCity,
   dest: MapPoint,
 ): string {
+  const wps = getWaypoints(hub.id, city.id, city.routeType);
+  if (wps.length > 0) {
+    return pointsToSmoothPath([[hub.x, hub.y], ...wps, [dest.x, dest.y]]);
+  }
   const sx = hub.x;
   const sy = hub.y;
   const ex = dest.x;
   const ey = dest.y;
-
-  // Custom sea routes from Tarraco / Western Med that sail through real water channels!
-  if (city.routeType === 'sea' && hub.id === 'tarraco') {
-    if (city.id === 'rome') {
-      // Sail between Balearics and Sardinia into the Tyrrhenian Sea
-      return `M ${sx} ${sy} C 300 264, 386 276, ${ex} ${ey}`;
-    }
-    if (city.id === 'carthago') {
-      // Sail southeast across the western Mediterranean basin to Carthage
-      return `M ${sx} ${sy} Q 316 306 ${ex} ${ey}`;
-    }
-    if (city.id === 'corinthus') {
-      // Sail south of Sardinia, through the Strait of Sicily, across the Ionian Sea to Corinth
-      return `M ${sx} ${sy} C 325 298, 435 348, 520 334 S 582 314, ${ex} ${ey}`;
-    }
-    if (city.id === 'alexandria') {
-      // Classic Roman grain-fleet sea lane: south of Sardinia -> Sicily Strait -> Crete -> Alexandria
-      return `M ${sx} ${sy} C 330 308, 445 362, 555 378 S 690 398, ${ex} ${ey}`;
-    }
-    if (city.id === 'antiochia') {
-      // Eastern Levant route: Sicily Strait -> south of Crete -> Cyprus -> Antioch
-      return `M ${sx} ${sy} C 335 304, 465 366, 610 368 S 780 356, ${ex} ${ey}`;
-    }
-    if (city.id === 'londinium') {
-      // Atlantic coastal voyage around Hispania & Armorica into the English Channel
-      return `M ${sx} ${sy} C 165 200, 145 110, ${ex} ${ey}`;
-    }
-  }
-
-  // Smooth natural arc for land caravans and other starting provinces
   const mx = (sx + ex) * 0.5;
-  const my = (sy + ey) * 0.5 + (city.routeType === 'sea' ? 28 : -18);
+  const my = (sy + ey) * 0.5 + (city.routeType === 'sea' ? 26 : -16);
   return `M ${sx} ${sy} Q ${mx} ${my} ${ex} ${ey}`;
 }
 
@@ -119,7 +209,7 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
           </span>
         </div>
 
-        {/* Edge-to-Edge Painted Map + Pinpoint Interactive SVG Overlay */}
+        {/* Edge-to-Edge Painted Map + Pinpoint Interactive Cartography & Animated Trade Overlay */}
         <div className="relative w-full aspect-[16/9] bg-[#142d40] select-none overflow-hidden">
           <img
             src={empireMapImg}
@@ -132,7 +222,7 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
           <div
             className="absolute inset-0 pointer-events-none"
             style={{
-              boxShadow: 'inset 0 0 38px rgba(14, 10, 6, 0.52)',
+              boxShadow: 'inset 0 0 42px rgba(14, 10, 6, 0.56)',
             }}
           />
 
@@ -146,7 +236,89 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
               <filter id="c3MapLabelShadow" x="-20%" y="-20%" width="140%" height="140%">
                 <feDropShadow dx="0" dy="1.2" stdDeviation="1.6" floodColor="#0e0a06" floodOpacity="0.88" />
               </filter>
+              <filter id="c3RouteGlow" x="-20%" y="-20%" width="140%" height="140%">
+                <feGaussianBlur stdDeviation="2.1" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
             </defs>
+
+            {/* Antique Nautical Rhumb Lines & Coastal Shelf Cartography Accents */}
+            <g pointerEvents="none" opacity="0.22">
+              {[0, 22.5, 45, 67.5, 90, 112.5, 135, 157.5].map((deg) => {
+                const rad = (deg * Math.PI) / 180;
+                const cx = 500;
+                const cy = 340;
+                const len = 620;
+                return (
+                  <line
+                    key={`rhumb_${deg}`}
+                    x1={cx - Math.cos(rad) * len}
+                    y1={cy - Math.sin(rad) * len}
+                    x2={cx + Math.cos(rad) * len}
+                    y2={cy + Math.sin(rad) * len}
+                    stroke="#cfeaff"
+                    strokeWidth="0.55"
+                    strokeDasharray={deg % 45 === 0 ? undefined : '4,6'}
+                  />
+                );
+              })}
+              {/* Subtle coastal shelf highlights framing key Mediterranean shorelines */}
+              <path
+                d="M 142 325 C 205 316, 250 282, 275 232 C 304 202, 344 198, 392 184 C 425 212, 466 244, 514 294 C 538 282, 504 238, 464 198"
+                fill="none"
+                stroke="#9ce2ff"
+                strokeWidth="1.2"
+                strokeDasharray="3,5"
+                opacity="0.65"
+              />
+              <path
+                d="M 556 266 C 588 308, 632 332, 682 326 C 724 320, 774 328, 836 310 C 836 355, 818 400, 766 414"
+                fill="none"
+                stroke="#9ce2ff"
+                strokeWidth="1.2"
+                strokeDasharray="3,5"
+                opacity="0.65"
+              />
+            </g>
+
+            {/* Engraved Brass Cartographer Border & Latitude/Longitude Ticks */}
+            <g pointerEvents="none">
+              <rect
+                x="7"
+                y="7"
+                width="946"
+                height="526"
+                fill="none"
+                stroke="#d4af64"
+                strokeOpacity="0.48"
+                strokeWidth="1.4"
+              />
+              <rect
+                x="11"
+                y="11"
+                width="938"
+                height="518"
+                fill="none"
+                stroke="#d4af64"
+                strokeOpacity="0.24"
+                strokeWidth="0.7"
+              />
+              {[120, 240, 360, 480, 600, 720, 840].map((tx) => (
+                <g key={`tick_x_${tx}`} stroke="#e4bc69" strokeOpacity="0.45" strokeWidth="1">
+                  <line x1={tx} y1="7" x2={tx} y2="14" />
+                  <line x1={tx} y1="526" x2={tx} y2="533" />
+                </g>
+              ))}
+              {[108, 216, 324, 432].map((ty) => (
+                <g key={`tick_y_${ty}`} stroke="#e4bc69" strokeOpacity="0.45" strokeWidth="1">
+                  <line x1="7" y1={ty} x2="14" y2={ty} />
+                  <line x1="946" y1={ty} x2="953" y2={ty} />
+                </g>
+              ))}
+            </g>
 
             {/* Subtle Engraved Province Titles */}
             <g
@@ -157,25 +329,31 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
               pointerEvents="none"
               filter="url(#c3MapLabelShadow)"
             >
-              <text x="155" y="252" fontSize="13" fill="#f5e6c8" opacity="0.78">
+              <text x="195" y="22" fontSize="10.5" fill="#f5e6c8" opacity="0.76">
+                BRITANNIA
+              </text>
+              <text x="155" y="252" fontSize="13" fill="#f5e6c8" opacity="0.82">
                 HISPANIA
               </text>
-              <text x="275" y="152" fontSize="13" fill="#f5e6c8" opacity="0.78">
+              <text x="275" y="154" fontSize="13" fill="#f5e6c8" opacity="0.82">
                 GALLIA
               </text>
-              <text x="458" y="96" fontSize="13" fill="#f5e6c8" opacity="0.74">
+              <text x="458" y="96" fontSize="13" fill="#f5e6c8" opacity="0.76">
                 GERMANIA
               </text>
-              <text x="642" y="210" fontSize="12" fill="#f5e6c8" opacity="0.74">
+              <text x="505" y="256" fontSize="10.5" fill="#f5e6c8" opacity="0.78">
+                ITALIA
+              </text>
+              <text x="642" y="210" fontSize="12" fill="#f5e6c8" opacity="0.76">
                 THRACIA
               </text>
-              <text x="790" y="256" fontSize="13" fill="#f5e6c8" opacity="0.78">
+              <text x="790" y="256" fontSize="13" fill="#f5e6c8" opacity="0.82">
                 ASIA
               </text>
-              <text x="292" y="424" fontSize="14" fill="#3a2813" opacity="0.72">
+              <text x="292" y="424" fontSize="14" fill="#3a2813" opacity="0.74">
                 AFRICA
               </text>
-              <text x="716" y="476" fontSize="13" fill="#3a2813" opacity="0.74">
+              <text x="716" y="476" fontSize="13" fill="#3a2813" opacity="0.76">
                 AEGYPTUS
               </text>
               <text
@@ -185,61 +363,117 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
                 fontStyle="italic"
                 letterSpacing="5.5"
                 fill="#dbeafe"
-                opacity="0.58"
+                opacity="0.62"
               >
                 MARE NOSTRUM
               </text>
             </g>
 
-            {/* Trade Routes (dark casing + crisp inner gold/azure stroke) */}
-            {state.tradeCities.map((c) => {
+            {/* Trade Routes (dark casing + crisp inner gold/azure stroke + animated galleys & caravans) */}
+            {state.tradeCities.map((c, idx) => {
               const p = projectCity(c);
               const d = buildRoutePath(hub, c, p);
               const isSel = c.id === selectedCity.id;
+              const routePathId = `trade-route-path-${c.id}`;
+              const isSea = c.routeType === 'sea';
+              const animDur = `${Math.max(7, 9 + (idx % 4) * 2.2)}s`;
               return (
                 <g key={`route_${c.id}`} pointerEvents="none">
                   <path
                     d={d}
                     fill="none"
                     stroke="#120d08"
-                    strokeWidth={isSel ? 5.2 : c.isOpen ? 3.8 : 2.2}
-                    strokeOpacity={isSel ? 0.65 : c.isOpen ? 0.55 : 0.28}
+                    strokeWidth={isSel ? 5.6 : c.isOpen ? 4.0 : 2.2}
+                    strokeOpacity={isSel ? 0.72 : c.isOpen ? 0.56 : 0.28}
                     strokeLinecap="round"
                   />
                   <path
+                    id={routePathId}
                     d={d}
                     fill="none"
                     stroke={
                       c.isOpen
-                        ? c.routeType === 'sea'
+                        ? isSea
                           ? '#93e1ff'
                           : '#f7d972'
                         : '#d4c4a6'
                     }
-                    strokeWidth={isSel ? 3 : c.isOpen ? 2.1 : 1.15}
-                    strokeDasharray={c.routeType === 'sea' ? '7,5' : undefined}
+                    strokeWidth={isSel ? 3.1 : c.isOpen ? 2.15 : 1.15}
+                    strokeDasharray={isSea ? '7,5' : c.isOpen ? undefined : '3,4'}
                     strokeLinecap="round"
-                    opacity={isSel ? 1 : c.isOpen ? 0.92 : 0.45}
-                  />
+                    opacity={isSel ? 1 : c.isOpen ? 0.94 : 0.44}
+                    filter={isSel ? 'url(#c3RouteGlow)' : undefined}
+                  >
+                    {c.isOpen && isSea && (
+                      <animate
+                        attributeName="stroke-dashoffset"
+                        from="24"
+                        to="0"
+                        dur="2.4s"
+                        repeatCount="indefinite"
+                      />
+                    )}
+                  </path>
+
+                  {/* Animated Sea Merchant Galley or Land Trade Caravan traveling open routes */}
+                  {c.isOpen && (
+                    <g data-testid={`route-mover-${c.id}`}>
+                      {isSea ? (
+                        <g>
+                          {/* Roman Corbita Galley silhouette + crimson-striped square sail */}
+                          <ellipse cx="-2" cy="0" rx="8.5" ry="3.2" fill="#e0f2fe" fillOpacity="0.28" />
+                          <path
+                            d="M -6.5 1.5 L 6.5 1.5 L 8.5 -0.8 L 4.5 -1.6 L -5.5 -1.6 Z"
+                            fill="#5c361a"
+                            stroke="#1a0f07"
+                            strokeWidth="0.7"
+                          />
+                          <path
+                            d="M -2.5 -1.6 C -1.5 -7.5, 3.5 -7.5, 4.2 -1.6 Z"
+                            fill="#fff6df"
+                            stroke="#9e2a2b"
+                            strokeWidth="0.85"
+                          />
+                          <line x1="-1.5" y1="-4.2" x2="3.5" y2="-4.2" stroke="#9e2a2b" strokeWidth="1.2" />
+                        </g>
+                      ) : (
+                        <g>
+                          {/* Roman Overland Supply Cart marker */}
+                          <circle cx="0" cy="0" r="5.2" fill="#18120c" fillOpacity="0.78" stroke="#f7d972" strokeWidth="1.2" />
+                          <rect x="-2.8" y="-2.2" width="5.6" height="4.4" rx="0.8" fill="#f7d972" />
+                        </g>
+                      )}
+                      <animateMotion
+                        dur={animDur}
+                        repeatCount="indefinite"
+                        rotate={isSea ? 'auto' : '0'}
+                        keyPoints="0;1;0"
+                        keyTimes="0;0.5;1"
+                        calcMode="linear"
+                      >
+                        <mpath href={`#${routePathId}`} />
+                      </animateMotion>
+                    </g>
+                  )}
                 </g>
               );
             })}
 
             {/* Player Province Capital Hub */}
-            <g pointerEvents="none">
-              <circle cx={hub.x} cy={hub.y} r="13" fill="#7d1b1b" fillOpacity="0.32" />
+            <g pointerEvents="none" data-testid="empire-hub-pin">
+              <circle cx={hub.x} cy={hub.y} r="13.5" fill="#7d1b1b" fillOpacity="0.34" />
               <circle cx={hub.x} cy={hub.y} r="8.5" fill="#8e2424" stroke="#f7ebd2" strokeWidth="2.2" />
               <circle cx={hub.x} cy={hub.y} r="3" fill="#f7d972" />
               <rect
-                x={hub.x - 44}
+                x={hub.x - Math.max(44, hub.label.length * 4.4)}
                 y={hub.y + 12}
-                width="88"
+                width={Math.max(88, hub.label.length * 8.8)}
                 height="17"
                 rx="2"
                 fill="#1a130c"
-                fillOpacity="0.92"
+                fillOpacity="0.94"
                 stroke="#e4bc69"
-                strokeWidth="1.1"
+                strokeWidth="1.15"
               />
               <text
                 x={hub.x}
@@ -311,7 +545,7 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
                     height="16"
                     rx="2"
                     fill="#18120c"
-                    fillOpacity={isSel ? 0.96 : 0.86}
+                    fillOpacity={isSel ? 0.96 : 0.88}
                     stroke={isSel ? '#f7d972' : c.isOpen ? '#c89d4a' : '#85745b'}
                     strokeWidth={isSel ? 1.2 : 0.9}
                   />
@@ -333,7 +567,8 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
 
             {/* Antique Compass Rose (Bottom-Left) */}
             <g transform="translate(54, 484)" pointerEvents="none">
-              <circle cx="0" cy="0" r="24" fill="#18120c" fillOpacity="0.72" stroke="#d4af64" strokeWidth="1.2" />
+              <circle cx="0" cy="0" r="24" fill="#18120c" fillOpacity="0.76" stroke="#d4af64" strokeWidth="1.2" />
+              <circle cx="0" cy="0" r="19" fill="none" stroke="#d4af64" strokeOpacity="0.35" strokeWidth="0.7" />
               <polygon points="0,-19 4,-4 0,-8 -4,-4" fill="#f5d76e" />
               <polygon points="0,19 4,4 0,8 -4,4" fill="#a8926d" />
               <polygon points="19,0 4,4 8,0 4,-4" fill="#a8926d" />
@@ -354,15 +589,15 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
             </g>
 
             {/* Compact Map Legend (Top-Right) */}
-            <g transform="translate(796, 14)" pointerEvents="none">
+            <g transform="translate(792, 16)" pointerEvents="none">
               <rect
                 x="0"
                 y="0"
-                width="150"
+                width="152"
                 height="48"
                 rx="2"
                 fill="#18120c"
-                fillOpacity="0.88"
+                fillOpacity="0.9"
                 stroke="#c89d4a"
                 strokeWidth="1"
               />

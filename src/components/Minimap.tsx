@@ -48,8 +48,12 @@ function getBuildingFill(type: string, houseTier: number, onFire: boolean): stri
   switch (type) {
     case 'road':
       return '#a39580';
+    case 'low_bridge':
+      return '#b58450';
     case 'bridge':
       return '#d9ccb2';
+    case 'covered_bridge':
+      return '#c95c38';
     case 'plaza':
       return '#d9ceb8';
     case 'roadblock':

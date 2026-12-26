@@ -1,0 +1,197 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { BUILDINGS } from '../game/catalog';
+import type { BuildingType } from '../game/types';
+import { AUTHORED_BASE_SIZE, createBuildingMesh } from './buildingMeshes';
+import type { MaterialPalette } from './materials';
+
+function createHeadlessPalette(): MaterialPalette {
+  const mk = (color: number) => new THREE.MeshStandardMaterial({ color });
+  return {
+    travertine: mk(0xd8ccb5),
+    marble: mk(0xf0eadf),
+    stuccoWarm: mk(0xdfb888),
+    stuccoCream: mk(0xeee2cc),
+    terracotta: mk(0xc46039),
+    terracottaDark: mk(0x8c3c22),
+    timber: mk(0x885c37),
+    timberDark: mk(0x4f3520),
+    stoneDark: mk(0x6e6a62),
+    roadStone: mk(0x8f887b),
+    gold: mk(0xe0b646),
+    bronze: mk(0x9b743c),
+    crimson: mk(0xa82a2a),
+    clothCream: mk(0xf4ead8),
+    waterPool: mk(0x3ba3c4),
+    wheatGold: mk(0xdcb448),
+    foliageOlive: mk(0x607a44),
+    foliageCypress: mk(0x3a5b32),
+    vinePurple: mk(0x6e3768),
+    ironMetal: mk(0x525a63),
+    clayEarth: mk(0xb85f3c),
+    sandArena: mk(0xdcc292),
+    fireGlow: mk(0xff6b21),
+    windowDark: mk(0x221d18),
+    brickRed: mk(0xa84f37),
+    plasterOchre: mk(0xd49a52),
+    copperPatina: mk(0x4c8273),
+    timberPlank: mk(0x996d3f),
+    coalDark: mk(0x2a2826),
+    canvasBlue: mk(0x2c5c84),
+    canvasGold: mk(0xcf9b38),
+    contactShadow: new THREE.MeshBasicMaterial({ color: 0x000000 }),
+    buildingShadow: new THREE.MeshBasicMaterial({ color: 0x000000 }),
+    grassTex: new THREE.Texture() as unknown as THREE.CanvasTexture,
+    fertileTex: new THREE.Texture() as unknown as THREE.CanvasTexture,
+    sandTex: new THREE.Texture() as unknown as THREE.CanvasTexture,
+    roadTex: new THREE.Texture() as unknown as THREE.CanvasTexture,
+    terrainGrainTex: new THREE.Texture() as unknown as THREE.CanvasTexture,
+    dispose: () => {},
+  };
+}
+
+function countMeshes(root: THREE.Object3D): number {
+  let n = 0;
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) n++;
+  });
+  return n;
+}
+
+describe('Procedural Roman 3D building meshes', () => {
+  const mat = createHeadlessPalette();
+
+  it('authors every multi-tile building natively at its exact catalog footprint', () => {
+    for (const [key, def] of Object.entries(BUILDINGS)) {
+      const type = key as BuildingType;
+      const fp = def.footprint ?? 1;
+      if (fp > 1) {
+        assert.equal(
+          AUTHORED_BASE_SIZE[type],
+          fp,
+          `Expected ${type} to be authored natively at footprint ${fp}`,
+        );
+      }
+    }
+  });
+
+  it('builds distinct rich multi-part 3D groups for all 63 building types without errors', () => {
+    const types = Object.keys(BUILDINGS) as BuildingType[];
+    assert.equal(types.length, 63);
+
+    for (const type of types) {
+      const def = BUILDINGS[type];
+      const fp = def.footprint ?? 1;
+      const group = createBuildingMesh(type, mat, 3, 'jupiter', 5, 0.8, fp, 3, {
+        watered: true,
+        hasAqueduct: false,
+      });
+      assert.equal(group.position.x, 0, `${type} root group x must be 0`);
+      assert.equal(group.position.y, 0, `${type} root group y must be 0`);
+      assert.equal(group.position.z, 0, `${type} root group z must be 0`);
+      const meshCount = countMeshes(group);
+      assert.ok(
+        meshCount >= 5,
+        `Expected ${type} to have detailed multi-part geometry (>=5 meshes), got ${meshCount}`,
+      );
+    }
+
+    // Verify all 3 Caesar III bridge tiers produce rich, escalating 3D architectural complexity
+    const lowCount = countMeshes(createBuildingMesh('low_bridge', mat, 1, undefined, 10, 0, 1));
+    const stoneCount = countMeshes(createBuildingMesh('bridge', mat, 1, undefined, 10, 0, 1));
+    const coveredCount = countMeshes(createBuildingMesh('covered_bridge', mat, 1, undefined, 10, 0, 1));
+    assert.ok(lowCount >= 20, `Wooden low_bridge should have rich timber framing (>=20 meshes), got ${lowCount}`);
+    assert.ok(stoneCount >= 25, `Stone ship bridge should have vaulted arches & balusters (>=25 meshes), got ${stoneCount}`);
+    assert.ok(coveredCount >= 35, `Covered viaduct should have colonnade & roof (>=35 meshes), got ${coveredCount}`);
+  });
+
+  it('builds all 13 housing states (0..12) plus merged 2×2 Patrician & Imperial estates', () => {
+    for (let tier = 0; tier <= 12; tier++) {
+      const g = createBuildingMesh('house', mat, tier, undefined, 0, 0, 1);
+      assert.ok(countMeshes(g) >= 8, `House tier ${tier} should have >=8 meshes`);
+    }
+    for (const tier of [10, 11, 12]) {
+      const estate = createBuildingMesh('house', mat, tier, undefined, 0, 0, 2);
+      assert.ok(countMeshes(estate) >= 35, `Merged 2x2 estate tier ${tier} should have >=35 meshes`);
+    }
+  });
+
+  it('builds 2×2 merged gardens & plazas, 12-bit reservoir sluices, and venueShow interior groups', () => {
+    const garden2x2 = createBuildingMesh('garden', mat, 1, undefined, 0, 0, 2);
+    assert.ok(countMeshes(garden2x2) >= 20, 'Merged 2x2 Grand Garden should have rich fountain & colonnade meshes');
+    assert.ok(garden2x2.getObjectByName('waterJet'), 'Merged 2x2 Grand Garden fountain must animate waterJet');
+
+    const plaza2x2 = createBuildingMesh('plaza', mat, 1, undefined, 0, 0, 2);
+    assert.ok(countMeshes(plaza2x2) >= 15, 'Merged 2x2 Grand Plaza should have inlaid marble forum & braziers');
+
+    const resDry = createBuildingMesh('reservoir', mat, 1, undefined, 0, 0, 3, 0, { watered: true });
+    const resConnected = createBuildingMesh('reservoir', mat, 1, undefined, (1 << 1) | (1 << 4), 0, 3, 0, { watered: true });
+    assert.ok(
+      countMeshes(resConnected) > countMeshes(resDry),
+      'Reservoir with aqueduct connections must build matching sluice-bridge connector geometry',
+    );
+
+    for (const [venue, childName] of [
+      ['theater', 'venueActors'],
+      ['amphitheater', 'venueGladiators'],
+      ['colosseum', 'venueLions'],
+      ['hippodrome', 'venueChariots'],
+    ] as const) {
+      const fp = BUILDINGS[venue].footprint ?? 3;
+      const g = createBuildingMesh(venue, mat, 1, undefined, 0, 0, fp);
+      const show = g.getObjectByName('venueShow');
+      assert.ok(show, `${venue} must include a toggleable venueShow interior group`);
+      assert.equal(show!.visible, false, `${venue} venueShow must default to hidden (empty) until staffed & active`);
+      assert.ok(show!.getObjectByName(childName), `${venue} venueShow must include ${childName}`);
+      assert.ok(show!.getObjectByName('venueCrowd'), `${venue} venueShow must include venueCrowd`);
+    }
+  });
+
+  it('preserves all animated named children (waterJet, smokePuff, cropGrowth, cropFruits, farmLivestock, spinRotor)', () => {
+    assert.ok(createBuildingMesh('fountain', mat, 1, undefined, 0, 0, 1, 0, { watered: true }).getObjectByName('waterJet'));
+    assert.ok(createBuildingMesh('bakery', mat, 1, undefined, 0, 0, 2).getObjectByName('smokePuff'));
+    assert.ok(createBuildingMesh('bakery', mat, 1, undefined, 0, 0, 2).getObjectByName('spinRotor'));
+    assert.ok(createBuildingMesh('pottery_workshop', mat, 1, undefined, 0, 0, 2).getObjectByName('smokePuff'));
+    assert.ok(createBuildingMesh('pottery_workshop', mat, 1, undefined, 0, 0, 2).getObjectByName('spinRotor'));
+    assert.ok(createBuildingMesh('oil_press', mat, 1, undefined, 0, 0, 2).getObjectByName('spinRotor'));
+    assert.ok(createBuildingMesh('weaponsmith', mat, 1, undefined, 0, 0, 2).getObjectByName('smokePuff'));
+    assert.ok(createBuildingMesh('bathhouse', mat, 1, undefined, 0, 0, 2, 0, { watered: true }).getObjectByName('smokePuff'));
+
+    const wheat = createBuildingMesh('wheat_farm', mat, 1, undefined, 0, 0, 3);
+    const cropGrowth = wheat.getObjectByName('cropGrowth');
+    assert.ok(cropGrowth && cropGrowth.userData.cropMat, 'wheat_farm must preserve cropGrowth + cropMat');
+
+    assert.ok(createBuildingMesh('olive_grove', mat, 1, undefined, 0, 0, 3).getObjectByName('cropFruits'));
+    const orchard = createBuildingMesh('fruit_orchard', mat, 1, undefined, 0, 0, 3);
+    const orchardFruits = orchard.getObjectByName('cropFruits');
+    assert.ok(orchardFruits && orchardFruits.userData.fruitMat, 'fruit_orchard must preserve cropFruits + fruitMat');
+    assert.ok(orchard.getObjectByName('cropBlossoms'), 'fruit_orchard must include spring cropBlossoms group');
+    assert.ok(orchard.getObjectByName('cropBasketFill'), 'fruit_orchard must include harvest cropBasketFill group');
+    assert.ok(createBuildingMesh('vineyard', mat, 1, undefined, 0, 0, 3).getObjectByName('cropFruits'));
+    assert.ok(createBuildingMesh('pig_farm', mat, 1, undefined, 0, 0, 3).getObjectByName('farmLivestock'));
+  });
+
+  it('builds 5 distinct architectural temple models (Jupiter, Ceres, Mars, Mercury, Venus) and bridge approach ramps', () => {
+    const gods = ['jupiter', 'ceres', 'mars', 'mercury', 'venus'] as const;
+    const counts = new Map<string, number>();
+    for (const god of gods) {
+      const g = createBuildingMesh('temple', mat, 1, god, 0, 0, 2);
+      const n = countMeshes(g);
+      assert.ok(n >= 18, `Temple of ${god} should have detailed multi-part architecture (>=18 meshes), got ${n}`);
+      counts.set(god, n);
+    }
+    // Distinct deity architectures must not all collapse to the exact same template
+    assert.ok(new Set(counts.values()).size >= 4, `Expected distinct temple architectures across gods, got ${JSON.stringify([...counts])}`);
+
+    const roadRamp = createBuildingMesh('road', mat, 1, undefined, 10, 0, 1, 0, {
+      bridgeRamp: { dir: 'E', targetDeckY: 1.03, baseGroundY: 0, bridgeType: 'bridge' },
+    });
+    assert.ok(countMeshes(roadRamp) >= 6, 'Road bridge approach ramp should build sloped deck, walls, and curbs');
+
+    const plazaRamp = createBuildingMesh('plaza', mat, 1, undefined, 5, 0, 1, 0, {
+      bridgeRamp: { dir: 'N', targetDeckY: 0.505, baseGroundY: 0, bridgeType: 'low_bridge' },
+    });
+    assert.ok(countMeshes(plazaRamp) >= 6, 'Plaza bridge approach ramp should build sloped deck, walls, and curbs');
+  });
+});

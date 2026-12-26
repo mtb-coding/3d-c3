@@ -15,17 +15,20 @@ import { BUILDINGS, CAESAR_GIFTS, SCENARIOS } from './game/catalog';
 import {
   allocateWorkforce,
   dedicateTemple,
-  deleteSaveSlot,
+  deleteSaveSlotAsync,
   demolishTile,
   dispatchCampaign,
   donatePersonalFunds,
+  exportSaveFileJson,
   fulfillEmperorRequest,
   getNextCareerScenarioId,
   holdFestival,
+  importSaveFileJson,
   isHostileRole,
   listSaveSlots,
+  listSaveSlotsAsync,
   loadCareerProfile,
-  loadGameFromSlot,
+  loadGameFromSlotAsync,
   openTradeRoute,
   placeBuilding,
   recomputeCityFields,
@@ -33,6 +36,7 @@ import {
   requestImperialBailout,
   resolveDilemma,
   saveGameToSlot,
+  saveGameToSlotAsync,
   sendGiftToCaesar,
   setCohortFormation,
   setCohortTarget,
@@ -44,6 +48,7 @@ import {
   triggerRaidWave,
   type SaveSlotId,
 } from './game/simulation';
+import { triggerSaveFileDownload } from './game/saveStorage';
 import type {
   AdvisorTab,
   BuildingCategory,
@@ -52,6 +57,7 @@ import type {
   CareerProfile,
   CohortType,
   EdictId,
+  FestivalSize,
   FormationType,
   GameState,
   GodId,
@@ -96,6 +102,7 @@ export default function App() {
   const activeToolRef = useRef<ActiveTool>('inspect');
   const [rotation, setRotation] = useState(0);
   const rotationRef = useRef(0);
+  const manualRotationRef = useRef(false);
   const [overlay, setOverlay] = useState<OverlayMode>('none');
   const overlayRef = useRef<OverlayMode>('none');
   const [lightingMood, setLightingMood] = useState<LightingMood>('golden');
@@ -173,6 +180,7 @@ export default function App() {
   const selectTool = useCallback((tool: ActiveTool) => {
     activeToolRef.current = tool;
     setActiveTool(tool);
+    manualRotationRef.current = false;
     if (tool !== 'inspect') {
       setSelectedTile(null);
       setSelectedWalkerId(null);
@@ -198,6 +206,7 @@ export default function App() {
   }, []);
 
   const rotateTool = useCallback(() => {
+    manualRotationRef.current = true;
     rotationRef.current = (rotationRef.current + 1) % 4;
     setRotation(rotationRef.current);
   }, []);
@@ -288,7 +297,7 @@ export default function App() {
         tool,
         x,
         z,
-        rotationRef.current,
+        manualRotationRef.current ? rotationRef.current : undefined,
         tool === 'temple' ? selectedTempleGodRef.current : undefined,
       );
       if (res.ok) {
@@ -324,7 +333,7 @@ export default function App() {
           tool,
           pt.x,
           pt.z,
-          rotationRef.current,
+          manualRotationRef.current ? rotationRef.current : undefined,
           tool === 'temple' ? selectedTempleGodRef.current : undefined,
         );
         if (res.ok) placed += 1;
@@ -373,6 +382,7 @@ export default function App() {
       getState: () => stateRef.current,
       getTool: () => activeToolRef.current,
       getRotation: () => rotationRef.current,
+      getManualRotation: () => manualRotationRef.current,
       getOverlay: () => overlayRef.current,
       getLightingMood: () => lightingMoodRef.current,
       getTempleGod: () => selectedTempleGodRef.current,
@@ -531,28 +541,119 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [advisorsOpen, handleUndo, refreshHud, rotateTool, selectTool, selectedTile, selectedWalkerId]);
 
-  // Periodic Imperial Autosave & unload safeguard (only when player has built a real settlement)
+  // Hydrate save slots from large-quota IndexedDB archive on mount
+  useEffect(() => {
+    let active = true;
+    listSaveSlotsAsync().then((slots) => {
+      if (active) setSaveSlots(slots);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const applyLoadedState = useCallback(
+    (loaded: GameState, toastMsg?: string) => {
+      loaded.screen = 'playing';
+      recomputeCityFields(loaded);
+      stateRef.current = loaded;
+      clearUndo();
+      setScenarioId(loaded.scenarioId);
+      setSelectedTile(null);
+      setSelectedWalkerId(null);
+      setAdvisorsOpen(false);
+      setSavedSlotMessage(null);
+      setSavedSlotIsError(false);
+      sceneRef.current?.syncBuildings(loaded);
+      sceneRef.current?.resetCamera();
+      audioEngine.startAmbient();
+      if (toastMsg) showToast(toastMsg);
+      refreshHud();
+    },
+    [clearUndo, refreshHud, showToast],
+  );
+
+  const handleLoadSlot = useCallback(
+    (slotId: SaveSlotId) => {
+      loadGameFromSlotAsync(slotId).then((loaded) => {
+        if (loaded) {
+          applyLoadedState(loaded);
+        } else {
+          setSavedSlotIsError(true);
+          setSavedSlotMessage('Could not load saved charter');
+          showToast('Failed to load save slot');
+        }
+      });
+    },
+    [applyLoadedState, showToast],
+  );
+
+  const handleExportSaveFile = useCallback(() => {
+    const cur = stateRef.current;
+    const { filename, json } = exportSaveFileJson(cur);
+    try {
+      triggerSaveFileDownload(filename, json);
+      setSavedSlotIsError(false);
+      setSavedSlotMessage(`Exported ${filename}`);
+      showToast('Save file downloaded');
+    } catch {
+      setSavedSlotIsError(true);
+      setSavedSlotMessage('File export unavailable');
+    }
+  }, [showToast]);
+
+  const handleImportSaveFile = useCallback(
+    (file: File) => {
+      file
+        .text()
+        .then((text) => {
+          const loaded = importSaveFileJson(text);
+          if (loaded) {
+            applyLoadedState(loaded, `Imported ${file.name}`);
+          } else {
+            setSavedSlotIsError(true);
+            setSavedSlotMessage('Invalid or corrupted save file');
+            showToast('Could not import save file');
+          }
+        })
+        .catch(() => {
+          setSavedSlotIsError(true);
+          setSavedSlotMessage('Could not read save file');
+          showToast('Failed to read save file');
+        });
+    },
+    [applyLoadedState, showToast],
+  );
+
+  // Periodic Imperial Autosave (IndexedDB) & unload safeguard (compact localStorage fallback)
   useEffect(() => {
     let warnedQuota = false;
-    const performAutosave = () => {
+    const performAsyncAutosave = () => {
       const cur = stateRef.current;
       if (cur.screen !== 'playing' || cur.simTime < 10) return;
       if (!cur.buildings.some((b) => b.type !== 'road')) return;
-      const ok = saveGameToSlot(cur, 'autosave', 'Imperial Autosave');
-      if (ok) {
-        setSaveSlots(listSaveSlots());
-      } else if (!warnedQuota) {
-        warnedQuota = true;
-        showToast('Autosave failed — browser storage is full');
-      }
+      saveGameToSlotAsync(cur, 'autosave', 'Imperial Autosave').then((ok) => {
+        if (ok) {
+          listSaveSlotsAsync().then(setSaveSlots);
+        } else if (!warnedQuota) {
+          warnedQuota = true;
+          showToast('Autosave failed — use Export Save File for backup');
+        }
+      });
     };
-    const intervalId = window.setInterval(performAutosave, 45000);
-    window.addEventListener('beforeunload', performAutosave);
-    window.addEventListener('pagehide', performAutosave);
+    const performSyncUnloadSave = () => {
+      const cur = stateRef.current;
+      if (cur.screen !== 'playing' || cur.simTime < 10) return;
+      if (!cur.buildings.some((b) => b.type !== 'road')) return;
+      saveGameToSlot(cur, 'autosave', 'Imperial Autosave');
+    };
+    const intervalId = window.setInterval(performAsyncAutosave, 45000);
+    window.addEventListener('beforeunload', performSyncUnloadSave);
+    window.addEventListener('pagehide', performSyncUnloadSave);
     return () => {
       window.clearInterval(intervalId);
-      window.removeEventListener('beforeunload', performAutosave);
-      window.removeEventListener('pagehide', performAutosave);
+      window.removeEventListener('beforeunload', performSyncUnloadSave);
+      window.removeEventListener('pagehide', performSyncUnloadSave);
     };
   }, [showToast]);
 
@@ -594,20 +695,8 @@ export default function App() {
           }}
           careerProfile={careerProfile}
           saveSlots={saveSlots}
-          onLoadSlot={(slotId: SaveSlotId) => {
-            const loaded = loadGameFromSlot(slotId);
-            if (loaded) {
-              loaded.screen = 'playing';
-              recomputeCityFields(loaded);
-              stateRef.current = loaded;
-              clearUndo();
-              setScenarioId(loaded.scenarioId);
-              sceneRef.current?.syncBuildings(loaded);
-              sceneRef.current?.resetCamera();
-              audioEngine.startAmbient();
-              refreshHud();
-            }
-          }}
+          onLoadSlot={handleLoadSlot}
+          onImportSaveFile={handleImportSaveFile}
         />
       )}
 
@@ -791,11 +880,12 @@ export default function App() {
                 }
                 refreshHud();
               }}
-              onHoldFestival={(godId: GodId) => {
-                const res = holdFestival(st, godId);
+              onHoldFestival={(godId: GodId, size: FestivalSize) => {
+                const res = holdFestival(st, godId, size);
                 if (res.ok) {
                   audioEngine.playFanfare();
-                  showToast(`Festival for ${st.gods[godId].name}`);
+                  const label = size === 'grand' ? 'Grand Festival' : size === 'large' ? 'Large Festival' : 'Small Festival';
+                  showToast(`${label} for ${st.gods[godId].name}`);
                 } else if (res.reason) {
                   showToast(res.reason);
                 }
@@ -890,44 +980,31 @@ export default function App() {
               refreshHud();
             }}
             onSaveSlot={(slotId: SaveSlotId) => {
-              if (saveGameToSlot(st, slotId)) {
-                setSaveSlots(listSaveSlots());
-                setSavedSlotIsError(false);
-                setSavedSlotMessage(`Saved ${slotId.replace('slot_', 'Slot ')}`);
-              } else {
-                setSavedSlotIsError(true);
-                setSavedSlotMessage('Storage full — delete an older save slot');
-                showToast('Save failed: browser storage quota exceeded');
-              }
+              saveGameToSlotAsync(st, slotId).then((ok) => {
+                if (ok) {
+                  listSaveSlotsAsync().then(setSaveSlots);
+                  setSavedSlotIsError(false);
+                  setSavedSlotMessage(`Saved ${slotId.replace('slot_', 'Slot ')}`);
+                } else {
+                  setSavedSlotIsError(true);
+                  setSavedSlotMessage('Storage full — use Export Save File');
+                  showToast('Save failed: use Export Save File');
+                }
+              });
             }}
-            onLoadSlot={(slotId: SaveSlotId) => {
-              const loaded = loadGameFromSlot(slotId);
-              if (loaded) {
-                loaded.screen = 'playing';
-                recomputeCityFields(loaded);
-                stateRef.current = loaded;
-                clearUndo();
-                setScenarioId(loaded.scenarioId);
-                setSavedSlotMessage(null);
-                setSavedSlotIsError(false);
-                sceneRef.current?.syncBuildings(loaded);
-                sceneRef.current?.resetCamera();
-                refreshHud();
-              } else {
-                setSavedSlotIsError(true);
-                setSavedSlotMessage('Could not load corrupted save');
-                showToast('Failed to load save slot');
-              }
-            }}
+            onLoadSlot={handleLoadSlot}
             onDeleteSlot={(slotId: SaveSlotId) => {
-              deleteSaveSlot(slotId);
-              setSaveSlots(listSaveSlots());
-              setSavedSlotIsError(false);
-              setSavedSlotMessage('Deleted');
+              deleteSaveSlotAsync(slotId).then(() => {
+                listSaveSlotsAsync().then(setSaveSlots);
+                setSavedSlotIsError(false);
+                setSavedSlotMessage('Deleted');
+              });
             }}
+            onExportSaveFile={handleExportSaveFile}
+            onImportSaveFile={handleImportSaveFile}
             onRestart={() => resetScenario(scenarioId, true, st.sandboxConfig)}
             onTitle={() => {
-              setSaveSlots(listSaveSlots());
+              listSaveSlotsAsync().then(setSaveSlots);
               resetScenario(scenarioId, false);
             }}
             onContinueAfterVictory={() => {

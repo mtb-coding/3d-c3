@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Award, CheckCircle2, Dices } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Award, CheckCircle2, Dices, Upload } from 'lucide-react';
 import { SANDBOX_GRID_SIZE, SCENARIOS } from '../game/catalog';
 import type { SaveSlotId } from '../game/simulation';
 import type { CareerProfile, ProvinceBiome, SandboxConfig, SaveSlotMeta } from '../game/types';
@@ -12,6 +12,7 @@ interface TitleScreenProps {
   careerProfile: CareerProfile;
   saveSlots: SaveSlotMeta[];
   onLoadSlot: (slotId: SaveSlotId) => void;
+  onImportSaveFile: (file: File) => void;
 }
 
 const BIOME_LABELS: Record<ProvinceBiome, string> = {
@@ -28,7 +29,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   careerProfile,
   saveSlots,
   onLoadSlot,
+  onImportSaveFile,
 }) => {
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const [mode, setMode] = useState<'campaign' | 'sandbox'>('campaign');
   const [sbBiome, setSbBiome] = useState<ProvinceBiome>('mediterranean');
   const [sbSeed, setSbSeed] = useState<number>(4042);
@@ -179,7 +182,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
           {mode === 'campaign' ? (
             <>
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1.5" data-testid="province-list">
                 {SCENARIOS.map((sc) => {
                   const selected = sc.id === selectedScenarioId;
                   const mastered = careerProfile.completedScenarios.includes(sc.id);
@@ -187,42 +190,48 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     <button
                       key={sc.id}
                       type="button"
+                      data-testid={`scenario-btn-${sc.id}`}
                       onClick={() => onSelectScenario(sc.id)}
-                      className={`w-full text-left px-3.5 py-2.5 rounded-sm transition-colors border cursor-pointer ${
+                      className={`w-full text-left px-3 py-2 rounded-sm transition-colors border cursor-pointer ${
                         selected
                           ? 'bg-[#2a2117] border-[#c89d4a] text-[#f3ece1]'
                           : 'bg-[#1a1510]/90 border-[#c89d4a]/25 text-[#d7cab4] hover:border-[#c89d4a]/60'
                       }`}
                     >
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-display text-sm font-semibold tracking-wide text-[#f3ece1] flex items-center gap-1.5">
+                        <span className="font-display text-[13px] font-semibold tracking-wide text-[#f3ece1] flex items-center gap-1.5">
                           <span>{sc.name}</span>
                           {mastered && (
                             <CheckCircle2 className="w-3.5 h-3.5 text-[#7ac479] shrink-0" aria-label="Completed" />
                           )}
                         </span>
-                        <span className="text-xs text-[#c89d4a] font-mono-num whitespace-nowrap">
+                        <span className="text-[11px] text-[#c89d4a] font-mono-num whitespace-nowrap">
                           {sc.gridSize}×{sc.gridSize} · {sc.startingDenarii.toLocaleString()} Dn
                         </span>
                       </div>
-                      <div className="text-xs text-[#b7aa94] mt-0.5 flex items-center justify-between gap-2">
+                      <div className="text-[11px] text-[#b7aa94] mt-0.5 flex items-center justify-between gap-2">
                         <span>
-                          {sc.region} · Target Pop {sc.targets.population}
+                          {sc.region} · Pop {sc.targets.population}
                         </span>
-                        <span className="text-[11px] text-[#e4bc69]">{BIOME_LABELS[sc.biome]}</span>
+                        <span className="text-[10.5px] text-[#e4bc69]">{BIOME_LABELS[sc.biome]}</span>
                       </div>
+                      {selected && (
+                        <div className="text-[10.5px] text-[#d6cbb7]/90 mt-1 leading-snug border-t border-[#c89d4a]/20 pt-1">
+                          {sc.description}
+                        </div>
+                      )}
                     </button>
                   );
                 })}
               </div>
 
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <button
                   type="button"
                   data-start="true"
                   data-native-enter="true"
                   onClick={onStart}
-                  className="px-7 py-2.5 rounded-sm font-display text-sm font-semibold tracking-wider bg-[#9e2a2b] hover:bg-[#b53233] text-[#f3ece1] border border-[#e4bc69]/70 transition-colors cursor-pointer whitespace-nowrap"
+                  className="px-6 py-2.5 rounded-sm font-display text-sm font-semibold tracking-wider bg-[#9e2a2b] hover:bg-[#b53233] text-[#f3ece1] border border-[#e4bc69]/70 transition-colors cursor-pointer whitespace-nowrap"
                 >
                   Found City
                 </button>
@@ -231,11 +240,33 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     type="button"
                     data-native-enter="true"
                     onClick={() => onLoadSlot(mostRecentSlot.slotId as SaveSlotId)}
-                    className="px-5 py-2.5 rounded-sm text-sm font-medium bg-[#241e17] hover:bg-[#31281f] text-[#f3ece1] border border-[#c89d4a]/45 transition-colors cursor-pointer whitespace-nowrap"
+                    className="px-4 py-2.5 rounded-sm text-sm font-medium bg-[#241e17] hover:bg-[#31281f] text-[#f3ece1] border border-[#c89d4a]/45 transition-colors cursor-pointer whitespace-nowrap"
                   >
                     Resume
                   </button>
                 )}
+                <button
+                  type="button"
+                  data-native-enter="true"
+                  data-testid="title-import-save-btn"
+                  onClick={() => importInputRef.current?.click()}
+                  className="px-3.5 py-2.5 rounded-sm text-xs font-medium bg-[#1e1812] hover:bg-[#2c231a] text-[#e4bc69] border border-[#c89d4a]/40 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Import Save</span>
+                </button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".json,.aurelia.json,application/json"
+                  aria-label="Import saved city file"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) onImportSaveFile(file);
+                  }}
+                />
               </div>
             </>
           ) : (
@@ -403,9 +434,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <div className="text-[11px] font-display font-semibold text-[#c89d4a] tracking-wide">
                 Saved Charters
               </div>
-              {saveSlots.slice(0, 3).map((slot) => (
+              {saveSlots.slice(0, 3).map((slot, idx) => (
                 <button
-                  key={slot.slotId}
+                  key={`${slot.slotId ?? 'slot'}-${idx}`}
                   type="button"
                   data-native-enter="true"
                   onClick={() => onLoadSlot(slot.slotId as SaveSlotId)}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   BookOpen,
+  ChevronLeft,
   ChevronRight,
   Compass,
   Droplets,
@@ -40,6 +41,14 @@ type BuildGroupId =
   | 'trade'
   | 'security';
 
+type BuildLeafEntry =
+  | { kind: 'building'; type: BuildingType }
+  | { kind: 'temple_god'; god: GodId };
+
+type BuildMenuEntry =
+  | BuildLeafEntry
+  | { kind: 'submenu'; id: string; label: string; items: BuildLeafEntry[] };
+
 interface RightCommandBarProps {
   state: GameState;
   viewport: CameraViewportInfo | null;
@@ -75,105 +84,174 @@ const OVERLAY_OPTIONS: { id: OverlayMode; label: string }[] = [
   { id: 'tax', label: 'Tax & Wealth' },
 ];
 
+const GOD_ACCENT: Record<GodId, { dot: string; tag: string }> = {
+  ceres: { dot: '#d9a441', tag: 'Harvest' },
+  mercury: { dot: '#4d9fd6', tag: 'Trade' },
+  mars: { dot: '#c8423a', tag: 'War' },
+  venus: { dot: '#b65b8c', tag: 'Love' },
+  jupiter: { dot: '#e8c45a', tag: 'Empire' },
+};
+
+const b = (type: BuildingType): BuildLeafEntry => ({ kind: 'building', type });
+const t = (god: GodId): BuildLeafEntry => ({ kind: 'temple_god', god });
+
 const BUILD_GROUPS: {
   id: BuildGroupId;
   label: string;
   icon: React.ReactNode;
-  items: BuildingType[];
+  entries: BuildMenuEntry[];
 }[] = [
   {
     id: 'water',
     label: 'Water',
     icon: <Droplets className="w-4 h-4" />,
-    items: ['reservoir', 'aqueduct', 'fountain', 'well'],
+    entries: [b('reservoir'), b('aqueduct'), b('fountain'), b('well')],
   },
   {
     id: 'health',
     label: 'Health',
     icon: <HeartPulse className="w-4 h-4" />,
-    items: ['barber', 'bathhouse', 'clinic', 'hospital'],
+    entries: [b('barber'), b('bathhouse'), b('clinic'), b('hospital')],
   },
   {
     id: 'religion',
     label: 'Religion',
     icon: <Flame className="w-4 h-4" />,
-    items: ['temple', 'oracle'],
+    entries: [
+      {
+        kind: 'submenu',
+        id: 'small_temples',
+        label: 'Small Temples',
+        items: [t('ceres'), t('mercury'), t('mars'), t('venus'), t('jupiter')],
+      },
+      b('oracle'),
+    ],
   },
   {
     id: 'education',
     label: 'Education',
     icon: <GraduationCap className="w-4 h-4" />,
-    items: ['school', 'academy'],
+    entries: [b('school'), b('academy')],
   },
   {
     id: 'entertainment',
     label: 'Amusement',
     icon: <Theater className="w-4 h-4" />,
-    items: [
-      'theater',
-      'actor_colony',
-      'amphitheater',
-      'gladiator_school',
-      'lion_house',
-      'colosseum',
-      'chariot_maker',
-      'hippodrome',
+    entries: [
+      {
+        kind: 'submenu',
+        id: 'venues',
+        label: 'Venues',
+        items: [b('theater'), b('amphitheater'), b('colosseum'), b('hippodrome')],
+      },
+      {
+        kind: 'submenu',
+        id: 'schools_stables',
+        label: 'Schools & Stables',
+        items: [b('actor_colony'), b('gladiator_school'), b('lion_house'), b('chariot_maker')],
+      },
     ],
   },
   {
     id: 'civic',
     label: 'Civic',
     icon: <Landmark className="w-4 h-4" />,
-    items: [
-      'forum',
-      'senate',
-      'governor_villa',
-      'plaza',
-      'garden',
-      'bridge',
-      'roadblock',
-      'monument',
-      'triumphal_arch',
+    entries: [
+      {
+        kind: 'submenu',
+        id: 'government',
+        label: 'Government',
+        items: [b('forum'), b('senate'), b('governor_villa')],
+      },
+      {
+        kind: 'submenu',
+        id: 'bridges',
+        label: 'Bridges',
+        items: [b('low_bridge'), b('bridge'), b('covered_bridge')],
+      },
+      {
+        kind: 'submenu',
+        id: 'beautification',
+        label: 'Beautification',
+        items: [b('plaza'), b('garden'), b('monument'), b('triumphal_arch')],
+      },
+      b('roadblock'),
     ],
   },
   {
     id: 'industry',
     label: 'Industry',
     icon: <Hammer className="w-4 h-4" />,
-    items: [
-      'wheat_farm',
-      'fruit_orchard',
-      'pig_farm',
-      'olive_grove',
-      'vineyard',
-      'fishing_wharf',
-      'clay_pit',
-      'iron_mine',
-      'marble_quarry',
-      'timber_yard',
-      'bakery',
-      'pottery_workshop',
-      'furniture_workshop',
-      'oil_press',
-      'winery',
-      'weaponsmith',
+    entries: [
+      {
+        kind: 'submenu',
+        id: 'farms',
+        label: 'Farms & Fishing',
+        items: [
+          b('wheat_farm'),
+          b('fruit_orchard'),
+          b('pig_farm'),
+          b('olive_grove'),
+          b('vineyard'),
+          b('fishing_wharf'),
+        ],
+      },
+      {
+        kind: 'submenu',
+        id: 'raw_materials',
+        label: 'Raw Materials',
+        items: [b('clay_pit'), b('iron_mine'), b('marble_quarry'), b('timber_yard')],
+      },
+      {
+        kind: 'submenu',
+        id: 'workshops',
+        label: 'Workshops',
+        items: [
+          b('bakery'),
+          b('pottery_workshop'),
+          b('furniture_workshop'),
+          b('oil_press'),
+          b('winery'),
+          b('weaponsmith'),
+        ],
+      },
     ],
   },
   {
     id: 'trade',
     label: 'Commerce',
     icon: <Store className="w-4 h-4" />,
-    items: ['market', 'granary', 'warehouse', 'harbor'],
+    entries: [b('market'), b('granary'), b('warehouse'), b('harbor')],
   },
   {
     id: 'security',
     label: 'Security',
     icon: <Shield className="w-4 h-4" />,
-    items: ['prefecture', 'engineer_post', 'mission_post', 'wall', 'gatehouse', 'watchtower', 'barracks', 'fort'],
+    entries: [
+      b('prefecture'),
+      b('engineer_post'),
+      b('mission_post'),
+      {
+        kind: 'submenu',
+        id: 'fortifications',
+        label: 'Fortifications',
+        items: [b('wall'), b('gatehouse'), b('watchtower')],
+      },
+      {
+        kind: 'submenu',
+        id: 'legions',
+        label: 'Legions',
+        items: [b('barracks'), b('fort')],
+      },
+    ],
   },
 ];
 
-const GOD_IDS: GodId[] = ['jupiter', 'ceres', 'mars', 'mercury', 'venus'];
+function entryContainsTool(entry: BuildMenuEntry, tool: ActiveTool): boolean {
+  if (entry.kind === 'building') return entry.type === tool;
+  if (entry.kind === 'temple_god') return tool === 'temple';
+  return entry.items.some((child) => entryContainsTool(child, tool));
+}
 
 export const RightCommandBar: React.FC<RightCommandBarProps> = ({
   state,
@@ -200,19 +278,105 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
 }) => {
   const [overlayMenuOpen, setOverlayMenuOpen] = useState(false);
   const [openGroup, setOpenGroup] = useState<BuildGroupId | null>(null);
+  const [openSubmenuId, setOpenSubmenuId] = useState<string | null>(null);
 
   const triumphalArchesEarned = state.triumphalArchesEarned ?? 0;
-  const triumphalArchesPlaced = state.buildings.filter((b) => b.type === 'triumphal_arch').length;
+  const triumphalArchesPlaced = state.buildings.filter((bldg) => bldg.type === 'triumphal_arch').length;
 
   const activeOverlayLabel =
     OVERLAY_OPTIONS.find((o) => o.id === overlay)?.label ?? 'Normal View';
   const openGroupDef = BUILD_GROUPS.find((g) => g.id === openGroup) ?? null;
+  const activeSubmenu =
+    openGroupDef?.entries.find(
+      (entry): entry is Extract<BuildMenuEntry, { kind: 'submenu' }> =>
+        entry.kind === 'submenu' && entry.id === openSubmenuId,
+    ) ?? null;
+
+  const closeMenus = () => {
+    setOpenGroup(null);
+    setOpenSubmenuId(null);
+  };
 
   const handlePickBuild = (type: BuildingType) => {
     onSelectTool(type);
-    if (type !== 'temple') {
-      setOpenGroup(null);
+    closeMenus();
+  };
+
+  const handlePickTempleGod = (god: GodId) => {
+    onSelectTempleGod(god);
+    onSelectTool('temple');
+    closeMenus();
+  };
+
+  const renderLeafButton = (leaf: BuildLeafEntry) => {
+    if (leaf.kind === 'temple_god') {
+      const def = BUILDINGS.temple;
+      const tmpl = GOD_TEMPLATES[leaf.god];
+      const accent = GOD_ACCENT[leaf.god];
+      const isSelected = activeTool === 'temple' && selectedTempleGod === leaf.god;
+      const affordable = state.denarii >= def.cost;
+      const fp = def.footprint ?? 2;
+      return (
+        <button
+          key={`temple-${leaf.god}`}
+          type="button"
+          data-testid={`build-temple-${leaf.god}`}
+          title={`${tmpl.domain} — Blessing: ${tmpl.blessingText}`}
+          onClick={() => handlePickTempleGod(leaf.god)}
+          className={`w-full px-2.5 py-1.5 rounded-sm text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+            isSelected
+              ? 'bg-[#8e2424] text-[#f7ebd4] border border-[#e4bc69]/70'
+              : 'text-[#e8dcc7] hover:bg-[#2e251b]'
+          }`}
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span
+              className="w-2 h-2 rounded-full shrink-0 border border-black/40"
+              style={{ backgroundColor: accent.dot }}
+              aria-hidden="true"
+            />
+            <span className="font-medium truncate">Temple of {tmpl.name}</span>
+          </span>
+          <span className="font-mono-num text-[11px] shrink-0 flex items-center gap-1.5">
+            <span className="text-[#a89a82] text-[10px]">{accent.tag}</span>
+            <span className="text-[#a89a82]">{fp}×{fp}</span>
+            <span className={affordable ? 'text-[#e4bc69]' : 'text-[#e0665e]'}>{def.cost}</span>
+          </span>
+        </button>
+      );
     }
+
+    const def = BUILDINGS[leaf.type];
+    const isSelected = activeTool === leaf.type;
+    const archLocked =
+      leaf.type === 'triumphal_arch' && triumphalArchesPlaced >= triumphalArchesEarned;
+    const affordable = state.denarii >= def.cost && !archLocked;
+    const fp = def.footprint ?? 1;
+    return (
+      <button
+        key={leaf.type}
+        type="button"
+        disabled={archLocked}
+        data-testid={`build-item-${leaf.type}`}
+        title={def.shortDesc}
+        onClick={() => handlePickBuild(leaf.type)}
+        className={`w-full px-2.5 py-1.5 rounded-sm text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+          archLocked
+            ? 'opacity-40 cursor-not-allowed text-[#a89a82]'
+            : isSelected
+              ? 'bg-[#8e2424] text-[#f7ebd4] border border-[#e4bc69]/70 cursor-pointer'
+              : 'text-[#e8dcc7] hover:bg-[#2e251b] cursor-pointer'
+        }`}
+      >
+        <span className="font-medium truncate">{def.name}</span>
+        <span className="font-mono-num text-[11px] shrink-0 flex items-center gap-1.5">
+          <span className="text-[#a89a82]">{fp}×{fp}</span>
+          <span className={affordable ? 'text-[#e4bc69]' : 'text-[#e0665e]'}>
+            {archLocked ? 'Locked' : def.cost}
+          </span>
+        </span>
+      </button>
+    );
   };
 
   return (
@@ -230,7 +394,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
             data-testid="overlays-toggle-btn"
             onClick={(e) => {
               setOverlayMenuOpen((v) => !v);
-              setOpenGroup(null);
+              closeMenus();
               e.currentTarget.blur();
             }}
             className={`w-full px-2.5 py-1 rounded-[2px] text-xs font-display font-bold tracking-wide flex items-center justify-between cursor-pointer ${
@@ -355,7 +519,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
             tabIndex={-1}
             title="Legion Rally Banner"
             onClick={(e) => {
-              setOpenGroup(null);
+              closeMenus();
               onSelectTool(activeTool === 'rally' ? 'inspect' : 'rally');
               e.currentTarget.blur();
             }}
@@ -375,7 +539,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
             tabIndex={-1}
             title="Inspect (Right-click cancels tool)"
             onClick={(e) => {
-              setOpenGroup(null);
+              closeMenus();
               onSelectTool('inspect');
               e.currentTarget.blur();
             }}
@@ -390,7 +554,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
             tabIndex={-1}
             title="Copy Building (I)"
             onClick={(e) => {
-              setOpenGroup(null);
+              closeMenus();
               onSelectTool(activeTool === 'pipette' ? 'inspect' : 'pipette');
               e.currentTarget.blur();
             }}
@@ -450,7 +614,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
               data-testid="tool-house"
               title="Zone Housing Lots (10 Dn · Drag up to 2 tiles from road)"
               onClick={(e) => {
-                setOpenGroup(null);
+                closeMenus();
                 setOverlayMenuOpen(false);
                 onSelectTool('house');
                 e.currentTarget.blur();
@@ -469,7 +633,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
               data-testid="tool-demolish"
               title="Clear Land (Drag rectangle)"
               onClick={(e) => {
-                setOpenGroup(null);
+                closeMenus();
                 setOverlayMenuOpen(false);
                 onSelectTool('demolish');
                 e.currentTarget.blur();
@@ -488,7 +652,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
               data-testid="tool-road"
               title="Build Road (5 Dn · Drag path)"
               onClick={(e) => {
-                setOpenGroup(null);
+                closeMenus();
                 setOverlayMenuOpen(false);
                 onSelectTool('road');
                 e.currentTarget.blur();
@@ -503,12 +667,9 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
 
             {/* Rows 2-4: 9 Caesar 3 Category Buttons */}
             {BUILD_GROUPS.map((grp) => {
-              const containsActive =
-                activeTool !== 'inspect' &&
-                activeTool !== 'demolish' &&
-                activeTool !== 'rally' &&
-                activeTool !== 'pipette' &&
-                grp.items.includes(activeTool);
+              const containsActive = grp.entries.some((entry) =>
+                entryContainsTool(entry, activeTool),
+              );
               const isOpen = openGroup === grp.id;
               return (
                 <button
@@ -519,7 +680,11 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
                   title={grp.label}
                   onClick={(e) => {
                     setOverlayMenuOpen(false);
-                    setOpenGroup((prev) => (prev === grp.id ? null : grp.id));
+                    setOpenGroup((prev) => {
+                      const next = prev === grp.id ? null : grp.id;
+                      setOpenSubmenuId(null);
+                      return next;
+                    });
                     e.currentTarget.blur();
                   }}
                   className={`h-11 rounded-[2px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
@@ -539,73 +704,76 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
             })}
           </div>
 
-          {/* Left Flyout Submenu for Open Category */}
+          {/* Left Flyout Menu for Open Category (with nested Caesar III Submenus) */}
           {openGroupDef && (
             <div
-              className="absolute right-[188px] top-0 w-[238px] max-h-[64vh] overflow-y-auto roman-scroll roman-panel-elevated rounded-sm p-1.5 flex flex-col gap-1 z-40"
+              className="absolute right-[188px] top-0 w-[236px] roman-panel-elevated rounded-sm p-1.5 flex flex-col gap-1 z-40"
               data-testid="build-flyout"
             >
               <div className="px-2 py-1 border-b border-[#c89d4a]/25 font-display text-[11px] font-semibold text-[#e4bc69] tracking-wider uppercase flex items-center justify-between">
                 <span>{openGroupDef.label}</span>
-                <span className="text-[10px] text-[#a89a82] font-mono-num">Size · Dn</span>
+                <span className="text-[10px] text-[#a89a82] font-mono-num">
+                  {openGroupDef.entries.every((e) => e.kind === 'submenu') ? 'Groups' : 'Size · Dn'}
+                </span>
               </div>
 
-              {openGroupDef.items.map((type) => {
-                const def = BUILDINGS[type];
-                const isSelected = activeTool === type;
-                const archLocked =
-                  type === 'triumphal_arch' && triumphalArchesPlaced >= triumphalArchesEarned;
-                const affordable = state.denarii >= def.cost && !archLocked;
-                const fp = def.footprint ?? 1;
-                return (
-                  <button
-                    key={type}
-                    type="button"
-                    disabled={archLocked}
-                    data-testid={`build-item-${type}`}
-                    onClick={() => handlePickBuild(type)}
-                    className={`w-full px-2.5 py-1.5 rounded-sm text-left flex items-center justify-between gap-2 text-xs transition-colors ${
-                      archLocked
-                        ? 'opacity-40 cursor-not-allowed text-[#a89a82]'
-                        : isSelected
-                          ? 'bg-[#8e2424] text-[#f7ebd4] border border-[#e4bc69]/70 cursor-pointer'
-                          : 'text-[#e8dcc7] hover:bg-[#2e251b] cursor-pointer'
-                    }`}
-                  >
-                    <span className="font-medium truncate">{def.name}</span>
-                    <span className="font-mono-num text-[11px] shrink-0 flex items-center gap-1.5">
-                      <span className="text-[#a89a82]">{fp}×{fp}</span>
-                      <span className={affordable ? 'text-[#e4bc69]' : 'text-[#e0665e]'}>
-                        {archLocked ? 'Locked' : def.cost}
+              {openGroupDef.entries.map((entry) => {
+                if (entry.kind === 'submenu') {
+                  const isSubOpen = openSubmenuId === entry.id;
+                  const subContainsActive = entryContainsTool(entry, activeTool);
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      data-testid={`submenu-${entry.id}`}
+                      aria-expanded={isSubOpen}
+                      onMouseEnter={() => setOpenSubmenuId(entry.id)}
+                      onClick={() => setOpenSubmenuId(entry.id)}
+                      className={`w-full px-2.5 py-1.5 rounded-sm text-left flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
+                        isSubOpen
+                          ? 'bg-[#3b2c1d] text-[#f7ebd4] border border-[#e4bc69]/60'
+                          : subContainsActive
+                            ? 'bg-[#8e2424]/75 text-[#f7ebd4] border border-[#e4bc69]/50'
+                            : 'text-[#e8dcc7] hover:bg-[#2e251b]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <ChevronLeft
+                          className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                            isSubOpen ? 'text-[#e4bc69] -translate-x-0.5' : 'text-[#b7aa94]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium truncate">{entry.label}</span>
                       </span>
-                    </span>
-                  </button>
+                      <span className="font-mono-num text-[10px] text-[#a89a82] shrink-0">
+                        {entry.items.length}
+                      </span>
+                    </button>
+                  );
+                }
+
+                return (
+                  <div
+                    key={entry.kind === 'building' ? entry.type : `temple-${entry.god}`}
+                    onMouseEnter={() => setOpenSubmenuId(null)}
+                  >
+                    {renderLeafButton(entry)}
+                  </div>
                 );
               })}
 
-              {/* Compact Deity selector inside Religion flyout */}
-              {openGroupDef.id === 'religion' && (
-                <div className="mt-1 pt-1.5 border-t border-[#c89d4a]/25 px-1 flex flex-col gap-1">
-                  <div className="text-[10px] text-[#b7aa94] uppercase tracking-wider">Deity</div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {GOD_IDS.map((gid) => (
-                      <button
-                        key={gid}
-                        type="button"
-                        onClick={() => {
-                          onSelectTempleGod(gid);
-                          onSelectTool('temple');
-                        }}
-                        className={`py-1 rounded-sm text-[10px] font-medium cursor-pointer ${
-                          selectedTempleGod === gid
-                            ? 'bg-[#c89d4a] text-[#17120c] font-bold'
-                            : 'bg-[#261f17] text-[#d7cab4] hover:bg-[#352b20]'
-                        }`}
-                      >
-                        {GOD_TEMPLATES[gid].name.slice(0, 3)}
-                      </button>
-                    ))}
+              {/* Nested Secondary Flyout to the left of the primary flyout */}
+              {activeSubmenu && (
+                <div
+                  className="absolute right-[242px] top-0 w-[252px] roman-panel-elevated rounded-sm p-1.5 flex flex-col gap-1 z-50"
+                  data-testid={`submenu-flyout-${activeSubmenu.id}`}
+                >
+                  <div className="px-2 py-1 border-b border-[#c89d4a]/25 font-display text-[11px] font-semibold text-[#e4bc69] tracking-wider uppercase flex items-center justify-between">
+                    <span>{activeSubmenu.label}</span>
+                    <span className="text-[10px] text-[#a89a82] font-mono-num">Size · Dn</span>
                   </div>
+                  {activeSubmenu.items.map((leaf) => renderLeafButton(leaf))}
                 </div>
               )}
             </div>
@@ -715,7 +883,9 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
           ) : (
             <div className="flex items-center justify-between gap-1">
               <span className="text-[#f5ebd6] font-medium truncate">
-                {BUILDINGS[activeTool].name}
+                {activeTool === 'temple'
+                  ? `Temple of ${GOD_TEMPLATES[selectedTempleGod].name}`
+                  : BUILDINGS[activeTool].name}
               </span>
               <span className="font-mono-num text-[10px] text-[#e4bc69] shrink-0">
                 {BUILDINGS[activeTool].footprint ?? 1}×{BUILDINGS[activeTool].footprint ?? 1} ·{' '}

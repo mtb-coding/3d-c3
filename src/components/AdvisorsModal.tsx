@@ -18,20 +18,24 @@ import {
   BUILDINGS,
   CAESAR_GIFTS,
   COHORT_SPECS,
+  FESTIVAL_TIER_ORDER,
+  FESTIVAL_TIERS,
   GOVERNOR_SALARY_TIERS,
   HOUSING_TIERS,
   IMPERIAL_EDICTS,
+  PATRICIAN_MIN_TIER,
   RESOURCE_LIST,
   RESOURCES,
   SCENARIOS,
 } from '../game/catalog';
-import { getCityAlerts, getGovernorRank, getWarehouseTotalUnits } from '../game/simulation';
+import { getCityAlerts, getGovernorRank, getTotalStoredFood, getWarehouseTotalUnits } from '../game/simulation';
 import type {
   AdvisorTab,
   BuildingCategory,
   CampaignPosture,
   CohortType,
   EdictId,
+  FestivalSize,
   FormationType,
   GameState,
   GodId,
@@ -54,7 +58,7 @@ interface AdvisorsModalProps {
   onOrderCohortTarget: (cohortId: string) => void;
   onDispatchCampaign: (campaignId: string, cohortIds: string[], posture: CampaignPosture) => void;
   onFulfillRequest: (requestId: string) => void;
-  onHoldFestival: (godId: GodId) => void;
+  onHoldFestival: (godId: GodId, size: FestivalSize) => void;
   onToggleEdict: (edictId: EdictId) => void;
   onSetGovernorSalary: (salary: number) => void;
   onSendGift: (giftId: (typeof CAESAR_GIFTS)[number]['id']) => void;
@@ -1017,17 +1021,21 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2" data-testid="housing-tiers-grid">
                 {HOUSING_TIERS.map((tier) => {
                   const count = houses.filter((h) => h.houseTier === tier.tier).length;
                   const resCount = houses
                     .filter((h) => h.houseTier === tier.tier)
                     .reduce((s, h) => s + h.residents, 0);
+                  const isPatrician = tier.tier >= PATRICIAN_MIN_TIER;
                   return (
                     <div key={tier.tier} className="c3-stone-ledger rounded-[2px] p-2.5 flex flex-col gap-0.5">
-                      <div className="text-[10px] text-[#e4bc69] font-mono-num">Tier {tier.tier}</div>
-                      <div className="font-display text-xs font-semibold text-[#f5ebd6]">{tier.name}</div>
-                      <div className="font-mono-num text-xs text-[#e8dcc7] mt-1">
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono-num">
+                        <span className="text-[#e4bc69]">Tier {tier.tier}</span>
+                        {isPatrician && <span className="text-[#d4b0f0]">2×2 Estate</span>}
+                      </div>
+                      <div className="font-display text-xs font-semibold text-[#f5ebd6] truncate">{tier.name}</div>
+                      <div className="font-mono-num text-xs text-[#e8dcc7] mt-0.5">
                         {count} · {resCount} pop
                       </div>
                       <div className="font-mono-num text-[10px] text-[#a89a82]">
@@ -1351,59 +1359,108 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
           )}
 
           {/* 9. RELIGIOUS ADVISOR */}
-          {activeTab === 'religion' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {Object.values(state.gods).map((god) => (
-                <div key={god.id} className="c3-stone-ledger rounded-[2px] p-3.5 flex flex-col justify-between gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-baseline justify-between">
-                      <span className="font-display text-base font-bold text-[#f5ebd6]">{god.name}</span>
-                      <span className="font-mono-num text-xs text-[#e4bc69]">
-                        {god.temples} Temple{god.temples === 1 ? '' : 's'}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[#c89d4a]">{god.domain}</div>
-                    <div className="h-2 bg-[#33291e] rounded-[1px] overflow-hidden">
-                      <div
-                        className={`h-full ${
-                          god.mood >= 70 ? 'bg-[#5ea862]' : god.mood >= 45 ? 'bg-[#c89d4a]' : 'bg-[#c2423a]'
-                        }`}
-                        style={{ width: `${god.mood}%` }}
-                      />
-                    </div>
-                    <div className="text-xs font-mono-num text-[#e8dcc7]">
-                      {god.mood >= 82
-                        ? 'Blessed'
-                        : god.mood >= 70
-                          ? 'Exalted'
-                          : god.mood >= 45
-                            ? 'Content'
-                            : god.mood <= 20
-                              ? 'Wrathful'
-                              : 'Displeased'}{' '}
-                      ({god.mood}%)
-                    </div>
-                    <div className="text-[11px] text-[#84cf83]">82+: {god.blessingText}</div>
-                    <div className="text-[11px] text-[#e08b84]">&le;20: {god.wrathText}</div>
+          {activeTab === 'religion' && (() => {
+            const totalFood = getTotalStoredFood(state);
+            const wineStored = Math.floor(state.stockpile.wine);
+            return (
+              <div className="flex flex-col gap-3.5" data-testid="advisor-religion-chamber">
+                <div className="c3-stone-inset rounded-[2px] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-display font-bold uppercase text-[#2c2114]">
+                    Festival Offerings Available
+                  </span>
+                  <div className="flex items-center gap-3 font-mono-num">
+                    <span className="c3-recess px-2 py-0.5 rounded-[2px] text-[#e4bc69]">
+                      Treasury: {Math.round(state.denarii).toLocaleString()} Dn
+                    </span>
+                    <span className="c3-recess px-2 py-0.5 rounded-[2px] text-[#7ac479]">
+                      Food: {totalFood}
+                    </span>
+                    <span className="c3-recess px-2 py-0.5 rounded-[2px] text-[#d4b0f0]">
+                      Wine: {wineStored}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={god.festivalCooldown > 0 || state.denarii < 160}
-                    onClick={() => onHoldFestival(god.id)}
-                    className={`w-full py-1.5 rounded-[2px] text-xs font-bold ${
-                      god.festivalCooldown === 0 && state.denarii >= 160
-                        ? 'c3-stone-btn-active cursor-pointer'
-                        : 'c3-stone-btn opacity-45 cursor-not-allowed'
-                    }`}
-                  >
-                    {god.festivalCooldown > 0
-                      ? `Cooldown (${god.festivalCooldown}m)`
-                      : 'Hold Festival (160 Dn)'}
-                  </button>
                 </div>
-              ))}
-            </div>
-          )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {Object.values(state.gods).map((god) => (
+                    <div key={god.id} className="c3-stone-ledger rounded-[2px] p-3.5 flex flex-col justify-between gap-3">
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-baseline justify-between">
+                          <span className="font-display text-base font-bold text-[#f5ebd6]">{god.name}</span>
+                          <span className="font-mono-num text-xs text-[#e4bc69]">
+                            {god.temples} Temple{god.temples === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#c89d4a]">{god.domain}</div>
+                        <div className="h-2 bg-[#33291e] rounded-[1px] overflow-hidden">
+                          <div
+                            className={`h-full ${
+                              god.mood >= 70 ? 'bg-[#5ea862]' : god.mood >= 45 ? 'bg-[#c89d4a]' : 'bg-[#c2423a]'
+                            }`}
+                            style={{ width: `${god.mood}%` }}
+                          />
+                        </div>
+                        <div className="text-xs font-mono-num text-[#e8dcc7]">
+                          {god.mood >= 82
+                            ? 'Blessed'
+                            : god.mood >= 70
+                              ? 'Exalted'
+                              : god.mood >= 45
+                                ? 'Content'
+                                : god.mood <= 20
+                                  ? 'Wrathful'
+                                  : 'Displeased'}{' '}
+                          ({god.mood}%)
+                        </div>
+                        <div className="text-[11px] text-[#84cf83]">82+: {god.blessingText}</div>
+                        <div className="text-[11px] text-[#e08b84]">&le;20: {god.wrathText}</div>
+                      </div>
+
+                      {god.festivalCooldown > 0 ? (
+                        <div className="w-full py-1.5 text-center rounded-[2px] text-xs font-bold c3-stone-btn opacity-55">
+                          Festival Cooldown ({god.festivalCooldown}m)
+                        </div>
+                      ) : (
+                        <div className="flex flex-col gap-1.5">
+                          {FESTIVAL_TIER_ORDER.map((size) => {
+                            const spec = FESTIVAL_TIERS[size];
+                            const canAfford =
+                              state.denarii >= spec.cost &&
+                              totalFood >= spec.foodCost &&
+                              wineStored >= spec.wineCost;
+                            const costParts = [`${spec.cost} Dn`];
+                            if (spec.foodCost > 0) costParts.push(`${spec.foodCost} Food`);
+                            if (spec.wineCost > 0) costParts.push(`${spec.wineCost} Wine`);
+                            return (
+                              <button
+                                key={size}
+                                type="button"
+                                disabled={!canAfford}
+                                data-testid={`festival-btn-${god.id}-${size}`}
+                                onClick={() => onHoldFestival(god.id, size)}
+                                className={`w-full px-2.5 py-1.5 rounded-[2px] text-left flex items-center justify-between gap-2 text-[11px] font-bold ${
+                                  canAfford
+                                    ? 'c3-stone-btn-active cursor-pointer'
+                                    : 'c3-stone-btn opacity-45 cursor-not-allowed'
+                                }`}
+                              >
+                                <span className="truncate">
+                                  {spec.shortName} (+{spec.moodGain}%)
+                                </span>
+                                <span className="font-mono-num text-[10px] opacity-90 shrink-0">
+                                  {costParts.join(' · ')}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 10. FINANCIAL ADVISOR */}
           {activeTab === 'finance' && (

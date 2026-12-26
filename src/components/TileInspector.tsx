@@ -2,11 +2,13 @@ import React from 'react';
 import { AlertTriangle, Check, Droplets, Flame, MessageSquareQuote, Shield, Wrench, X } from 'lucide-react';
 import { BUILDINGS, FOOD_RESOURCES, GOD_TEMPLATES, HOUSING_TIERS, RESOURCE_LIST, RESOURCES } from '../game/catalog';
 import {
+  getBuildingLogisticsInfo,
   getGovernorRank,
   getHouseDowngradeRisks,
   getHouseMaxResidents,
   getNextHouseRequirements,
   getWarehouseTotalUnits,
+  ROAD_OPTIONAL_WORKPLACES,
 } from '../game/simulation';
 import type { GameState, GodId, ResourceId, StorageOrder, WalkerRole } from '../game/types';
 import { tileIndex } from '../game/worldGen';
@@ -120,6 +122,8 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
     building?.type === 'house' && building.houseTier >= 1 ? getNextHouseRequirements(state, building) : null;
   const houseRisks =
     building?.type === 'house' && building.houseTier >= 1 ? getHouseDowngradeRisks(state, building) : [];
+  const logisticsInfo =
+    building && def?.produces ? getBuildingLogisticsInfo(state, building) : null;
   const isWaterInfra =
     building &&
     (building.type === 'reservoir' ||
@@ -128,13 +132,20 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
       building.type === 'well' ||
       building.type === 'bathhouse');
 
+  const isMergedDecor =
+    building && building.size === 2 && (building.type === 'garden' || building.type === 'plaza');
+
   const headerTitle =
     building && def
       ? building.type === 'house'
         ? isVacantLot
           ? 'Vacant Housing Lot'
-          : `${building.size === 2 ? '2×2 ' : ''}${HOUSING_TIERS[Math.max(0, building.houseTier - 1)].name}`
-        : `${def.name} (${building.size ?? def.footprint ?? 1}×${building.size ?? def.footprint ?? 1})`
+          : `${building.size === 2 ? '2×2 ' : ''}${HOUSING_TIERS[Math.min(HOUSING_TIERS.length - 1, Math.max(0, building.houseTier - 1))].name}`
+        : isMergedDecor
+          ? `Grand ${def.name} (2×2)`
+          : building.type === 'temple'
+            ? `Temple of ${GOD_TEMPLATES[building.dedicatedGod ?? 'jupiter'].name} (${building.size ?? def.footprint ?? 2}×${building.size ?? def.footprint ?? 2})`
+            : `${def.name} (${building.size ?? def.footprint ?? 1}×${building.size ?? def.footprint ?? 1})`
       : `Plot (${tile.x}, ${tile.z})`;
 
   return (
@@ -188,26 +199,52 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
         {building && def && (
           <>
             <div className="flex flex-col gap-1.5">
-              {def.workersRequired > 0 && (
-                <div className="flex items-center justify-between font-mono-num">
-                  <span className="text-[#b7aa94]">Employees</span>
-                  <span
-                    className={
-                      !building.roadConnected || !building.hasLaborAccess
-                        ? 'text-[#e0665e] font-semibold'
-                        : building.workers < def.workersRequired
-                          ? 'text-[#e4bc69] font-medium'
-                          : 'text-[#7ac479] font-medium'
-                    }
-                  >
-                    {!building.roadConnected
-                      ? 'No Road'
-                      : !building.hasLaborAccess
-                        ? 'No Labor Access'
-                        : `${building.workers} / ${def.workersRequired}`}
-                  </span>
-                </div>
-              )}
+              {def.workersRequired > 0 && (() => {
+                const roadOptional = ROAD_OPTIONAL_WORKPLACES.has(building.type);
+                const missingRoad = !roadOptional && !building.roadConnected;
+                const missingLabor = !roadOptional && !building.hasLaborAccess;
+                const eff = building.laborEfficiency ?? 1;
+                const effPct = Math.round(eff * 100);
+                const dist = building.laborDistance ?? 0;
+                return (
+                  <>
+                    <div className="flex items-center justify-between font-mono-num">
+                      <span className="text-[#b7aa94]">Employees</span>
+                      <span
+                        className={
+                          missingRoad || missingLabor || (roadOptional && building.workers === 0)
+                            ? 'text-[#e0665e] font-semibold'
+                            : building.workers < def.workersRequired
+                              ? 'text-[#e4bc69] font-medium'
+                              : 'text-[#7ac479] font-medium'
+                        }
+                      >
+                        {missingRoad
+                          ? 'No Road'
+                          : missingLabor
+                            ? 'No Labor Access'
+                            : `${building.workers} / ${def.workersRequired}`}
+                      </span>
+                    </div>
+                    {!roadOptional && !missingRoad && !missingLabor && (
+                      <div className="flex items-center justify-between font-mono-num text-[11px]">
+                        <span className="text-[#a89a82]">Labor Commute</span>
+                        <span
+                          className={
+                            effPct >= 85
+                              ? 'text-[#7ac479]'
+                              : effPct >= 60
+                                ? 'text-[#e4bc69]'
+                                : 'text-[#e0665e]'
+                          }
+                        >
+                          {dist <= 14 ? `${dist} rd · 100%` : `${dist} rd · ${effPct}% eff.`}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {tile.hasAqueduct && (
                 <div className="flex items-center justify-between font-mono-num">
@@ -356,12 +393,51 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
               )}
 
               {def.produces && (
-                <div className="flex items-center justify-between font-mono-num">
-                  <span className="text-[#b7aa94]">Output</span>
-                  <span className="text-[#e4bc69]">
-                    {RESOURCES[def.produces].name} ({Math.round(building.productionProgress * 100)}%)
-                  </span>
-                </div>
+                <>
+                  <div className="flex items-center justify-between font-mono-num">
+                    <span className="text-[#b7aa94]">Output</span>
+                    <span className="text-[#e4bc69]">
+                      {RESOURCES[def.produces].name} ({Math.round(building.productionProgress * 100)}%)
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between font-mono-num text-[11px]">
+                    <span className="text-[#b7aa94]">Cart Buffer</span>
+                    <span className={building.outputBuffer >= 10 ? 'text-[#e0665e] font-semibold' : 'text-[#d7cab4]'}>
+                      {Math.floor(building.outputBuffer)} / 10
+                    </span>
+                  </div>
+                  {def.consumes && (
+                    <div className="flex items-center justify-between font-mono-num text-[11px]">
+                      <span className="text-[#b7aa94]">Input ({RESOURCES[def.consumes].name})</span>
+                      <span className={building.inputBuffer < 1 ? 'text-[#e4bc69] font-semibold' : 'text-[#7ac479]'}>
+                        {Math.floor(building.inputBuffer)} / 4
+                      </span>
+                    </div>
+                  )}
+                  {logisticsInfo && (
+                    <div
+                      data-testid="logistics-status-badge"
+                      data-status={logisticsInfo.status}
+                      className={`rounded-sm px-2.5 py-1.5 text-[11px] border ${
+                        logisticsInfo.status === 'ok'
+                          ? 'bg-[#1a2b1d] border-[#5ea862]/45 text-[#b5e8b8]'
+                          : 'bg-[#3d1c16] border-[#e07a3b]/65 text-[#f8d7c4]'
+                      }`}
+                    >
+                      <div className="font-semibold flex items-center gap-1.5">
+                        {logisticsInfo.status !== 'ok' && (
+                          <AlertTriangle className="w-3.5 h-3.5 text-[#f09b4a] shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{logisticsInfo.label}</span>
+                      </div>
+                      {logisticsInfo.detail && (
+                        <div className="text-[10px] opacity-90 mt-0.5 leading-snug">
+                          {logisticsInfo.detail}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               {building.type === 'temple' && (
@@ -393,8 +469,8 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                     <span>HP {Math.round(building.hp)}/{building.maxHp}</span>
                   </div>
                   <div className="flex items-center gap-1 text-[#d7cab4]">
-                    <Flame className="w-3 h-3 text-[#e07a3b]" aria-hidden="true" />
-                    <span>Fire {Math.round(building.fireRisk)}%</span>
+                    <Flame className={`w-3 h-3 ${def.fireRiskRate <= 0 ? 'text-[#6bc2e8]' : 'text-[#e07a3b]'}`} aria-hidden="true" />
+                    <span>{def.fireRiskRate <= 0 ? 'Fireproof' : `Fire ${Math.round(building.fireRisk)}%`}</span>
                   </div>
                   <div className="flex items-center gap-1 text-[#d7cab4]">
                     <Wrench className="w-3 h-3 text-[#c89d4a]" aria-hidden="true" />
@@ -450,7 +526,7 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                 onClick={() => onDemolish(building.x, building.z)}
                 className="px-2.5 py-1 rounded-sm text-[11px] font-medium bg-[#4a1a1a] hover:bg-[#692222] text-[#f5d8d6] border border-[#e0665e]/45 cursor-pointer"
               >
-                Clear (+{Math.round(def.cost * 0.4)} Dn)
+                Clear (+{Math.round(def.cost * (isMergedDecor ? 4 : 1) * 0.4)} Dn)
               </button>
             </div>
           </>

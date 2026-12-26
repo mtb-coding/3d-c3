@@ -39,7 +39,9 @@ export type BuildingType =
   | 'road'
   | 'plaza'
   | 'roadblock'
+  | 'low_bridge'
   | 'bridge'
+  | 'covered_bridge'
   | 'garden'
   | 'house'
   | 'reservoir'
@@ -103,6 +105,8 @@ export type OverlayMode = 'none' | 'water' | 'desirability' | 'labor' | 'culture
 export type Season = 'Spring' | 'Summer' | 'Autumn' | 'Winter';
 
 export type GodId = 'jupiter' | 'ceres' | 'mars' | 'mercury' | 'venus';
+
+export type FestivalSize = 'small' | 'large' | 'grand';
 
 export type EdictId = 'grain_dole' | 'free_port' | 'vigiles_charter' | 'legion_levy';
 
@@ -172,6 +176,7 @@ export interface TileData {
   schoolCoverage: boolean;
   educationCoverage: boolean;
   entertainmentCoverage: boolean;
+  grandEntertainmentCoverage?: boolean;
   marketCoverage: boolean;
   plagueInfected?: boolean;
   serviceTimers?: {
@@ -183,9 +188,17 @@ export interface TileData {
     school?: number;
     education?: number;
     entertainment?: number;
+    grandEntertainment?: number;
     market?: number;
   };
 }
+
+export type BuildingLogisticsStatus =
+  | 'ok'
+  | 'no_road'
+  | 'no_storage'
+  | 'storage_full'
+  | 'no_input';
 
 export interface BuildingEntity {
   id: string;
@@ -204,10 +217,12 @@ export interface BuildingEntity {
   roadConnected?: boolean;
   hasLaborAccess?: boolean;
   laborAccessTimer?: number;
+  laborDistance?: number; // shortest road-network steps to populated housing
+  laborEfficiency?: number; // 0.35..1.00 efficiency scaled by road distance to workers
   watered?: boolean; // true for river-fed reservoirs, piped fountains, watered bathhouses
   feederReady?: boolean; // true when entertainment venue has its required feeder building staffed
   // Housing-specific
-  houseTier: number; // 0 = Vacant Lot, 1..6 = Small Tent .. Imperial Palace
+  houseTier: number; // 0 = Vacant Lot, 1..12 = Small Tent .. Imperial Palace
   residents: number;
   foodStock: number; // 0..100
   foodTypes: ResourceId[]; // distinct food varieties stocked in home
@@ -226,6 +241,7 @@ export interface BuildingEntity {
   walkerCooldown: number;
   localInventory?: Partial<Record<ResourceId, number>>;
   storageOrders?: Partial<Record<ResourceId, StorageOrder>>;
+  logisticsStatus?: BuildingLogisticsStatus;
   // Temple specific
   dedicatedGod?: GodId;
 }
@@ -267,8 +283,10 @@ export interface WalkerEntity {
   homeBuildingId: string | null;
   speed: number;
   stepsRemaining: number;
+  maxSteps?: number;
   carryingResource?: ResourceId;
   carryingAmount?: number;
+  cartTask?: 'deliver_output' | 'fetch_input';
   destX?: number;
   destZ?: number;
   destBuildingId?: string;
@@ -499,7 +517,7 @@ export interface ScenarioDef {
   subtitle: string;
   region: string;
   biome: ProvinceBiome;
-  difficulty: 'Governor' | 'Proconsul' | 'Imperator' | 'Endless';
+  difficulty: 'Governor' | 'Aedile' | 'Proconsul' | 'Legatus' | 'Imperator' | 'Endless';
   gridSize: number;
   endless?: boolean;
   startingDenarii: number;
