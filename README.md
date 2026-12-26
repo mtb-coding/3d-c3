@@ -68,6 +68,8 @@ npm run dev
 
 Then open http://localhost:3000.
 
+On Windows, you can also double-click `start.bat` to install dependencies, build `dist/` if needed, serve the production build on `http://127.0.0.1:4173`, and open it in your browser.
+
 | Script | Command | Purpose |
 | --- | --- | --- |
 | `dev` | `vite --port=3000 --host=0.0.0.0` | Start the development server |
