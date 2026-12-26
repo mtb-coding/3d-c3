@@ -141,4 +141,3 @@ src/
 - lucide-react for icons
 - Cinzel, JetBrains Mono, and Plus Jakarta Sans from Google Fonts
 
-`package.json` also lists `@google/genai`, `express`, and `dotenv`, but the source code does not import them.
