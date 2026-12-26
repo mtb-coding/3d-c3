@@ -4,8 +4,10 @@ import type { TileData } from '../game/types';
 import {
   WATER_BED_ELEVATION,
   paintBlendedTerrainPixels,
+  paintBlendedTerrainRegion,
   prepareTerrainGridBuffers,
   sampleBlendedElevation,
+  updateTerrainGridBufferTile,
 } from './terrainBlending';
 
 function makeTestGrid(gridSize: number): Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>[] {
@@ -97,4 +99,34 @@ test('cleared forest tile under a building blends as natural grass', () => {
   tiles[forestIdx].buildingId = 'b_house_1';
   const buffers = prepareTerrainGridBuffers(tiles, gs, 'mediterranean');
   assert.equal(buffers.forest[forestIdx], 0);
+});
+
+test('updateTerrainGridBufferTile + paintBlendedTerrainRegion matches full repaint byte-for-byte', () => {
+  const gs = 12;
+  const texSize = 120;
+  const tiles = makeTestGrid(gs);
+  const incBuffers = prepareTerrainGridBuffers(tiles, gs, 'mediterranean');
+  const incPixels = new Uint8ClampedArray(texSize * texSize * 4);
+  paintBlendedTerrainPixels(incBuffers, 'mediterranean', texSize, incPixels);
+
+  // Clear one forest tile
+  const fx = Math.floor(gs * 0.75);
+  const fz = Math.floor(gs * 0.25);
+  const forestIdx = fz * gs + fx;
+  tiles[forestIdx].buildingId = 'b_wall_1';
+  tiles[forestIdx].terrain = 'grass';
+  tiles[forestIdx].elevation = 0.02;
+
+  updateTerrainGridBufferTile(incBuffers, tiles[forestIdx], forestIdx, 'mediterranean');
+  const minPx = Math.max(0, Math.floor(((fx - 2.2) / gs) * texSize));
+  const maxPx = Math.min(texSize - 1, Math.ceil(((fx + 1 + 2.2) / gs) * texSize));
+  const minPy = Math.max(0, Math.floor(((fz - 2.2) / gs) * texSize));
+  const maxPy = Math.min(texSize - 1, Math.ceil(((fz + 1 + 2.2) / gs) * texSize));
+  paintBlendedTerrainRegion(incBuffers, 'mediterranean', texSize, incPixels, minPx, minPy, maxPx, maxPy);
+
+  const fullBuffers = prepareTerrainGridBuffers(tiles, gs, 'mediterranean');
+  const fullPixels = new Uint8ClampedArray(texSize * texSize * 4);
+  paintBlendedTerrainPixels(fullBuffers, 'mediterranean', texSize, fullPixels);
+
+  assert.deepEqual(incPixels, fullPixels, 'Regional repaint with +-2.2 tile margin must match full repaint byte-for-byte');
 });

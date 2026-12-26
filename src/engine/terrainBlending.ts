@@ -118,6 +118,31 @@ function getShoreBankRgb(biome: ProvinceBiome): [number, number, number] {
   return [184, 162, 118];
 }
 
+/** Update a single tile slot inside pre-packed terrain buffers after an edit or demolition. */
+export function updateTerrainGridBufferTile(
+  buffers: TerrainGridBuffers,
+  tile: Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>,
+  index: number,
+  biome: ProvinceBiome,
+): void {
+  // Cleared forest tiles under buildings/roads render as natural grass ground
+  const visualTerrain: TerrainType = tile.buildingId && tile.terrain === 'forest' ? 'grass' : tile.terrain;
+  const [cr, cg, cb] = getBiomeTerrainRgb(visualTerrain, biome);
+  buffers.r[index] = cr;
+  buffers.g[index] = cg;
+  buffers.b[index] = cb;
+
+  const isWater = tile.terrain === 'water';
+  buffers.elev[index] = isWater ? WATER_BED_ELEVATION : Math.max(0.02, tile.elevation);
+  buffers.water[index] = isWater ? 1 : 0;
+  buffers.fertile[index] = visualTerrain === 'fertile' ? 1 : 0;
+  buffers.forest[index] = visualTerrain === 'forest' ? 1 : 0;
+  buffers.rock[index] = visualTerrain === 'rock' && !tile.buildingId ? 1 : 0;
+  buffers.coast[index] = visualTerrain === 'coast' ? 1 : 0;
+  buffers.cliff[index] = visualTerrain === 'cliff' ? 1 : 0;
+  buffers.ramp[index] = visualTerrain === 'ramp' ? 1 : 0;
+}
+
 /** Pre-pack tile terrain attributes into flat typed arrays for fast bilinear sampling. */
 export function prepareTerrainGridBuffers(
   tiles: readonly Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>[],
@@ -125,39 +150,26 @@ export function prepareTerrainGridBuffers(
   biome: ProvinceBiome,
 ): TerrainGridBuffers {
   const count = gridSize * gridSize;
-  const r = new Float32Array(count);
-  const g = new Float32Array(count);
-  const b = new Float32Array(count);
-  const elev = new Float32Array(count);
-  const water = new Float32Array(count);
-  const fertile = new Float32Array(count);
-  const forest = new Float32Array(count);
-  const rock = new Float32Array(count);
-  const coast = new Float32Array(count);
-  const cliff = new Float32Array(count);
-  const ramp = new Float32Array(count);
+  const buffers: TerrainGridBuffers = {
+    gridSize,
+    r: new Float32Array(count),
+    g: new Float32Array(count),
+    b: new Float32Array(count),
+    elev: new Float32Array(count),
+    water: new Float32Array(count),
+    fertile: new Float32Array(count),
+    forest: new Float32Array(count),
+    rock: new Float32Array(count),
+    coast: new Float32Array(count),
+    cliff: new Float32Array(count),
+    ramp: new Float32Array(count),
+  };
 
   for (let i = 0; i < count; i++) {
-    const t = tiles[i];
-    // Cleared forest tiles under buildings/roads render as natural grass ground
-    const visualTerrain: TerrainType = t.buildingId && t.terrain === 'forest' ? 'grass' : t.terrain;
-    const [cr, cg, cb] = getBiomeTerrainRgb(visualTerrain, biome);
-    r[i] = cr;
-    g[i] = cg;
-    b[i] = cb;
-
-    const isWater = t.terrain === 'water';
-    elev[i] = isWater ? WATER_BED_ELEVATION : Math.max(0.02, t.elevation);
-    water[i] = isWater ? 1 : 0;
-    fertile[i] = visualTerrain === 'fertile' ? 1 : 0;
-    forest[i] = visualTerrain === 'forest' ? 1 : 0;
-    rock[i] = visualTerrain === 'rock' && !t.buildingId ? 1 : 0;
-    coast[i] = visualTerrain === 'coast' ? 1 : 0;
-    cliff[i] = visualTerrain === 'cliff' ? 1 : 0;
-    ramp[i] = visualTerrain === 'ramp' ? 1 : 0;
+    updateTerrainGridBufferTile(buffers, tiles[i], i, biome);
   }
 
-  return { gridSize, r, g, b, elev, water, fertile, forest, rock, coast, cliff, ramp };
+  return buffers;
 }
 
 /** Shared gentle shoreline domain warp so 3D water edge and painted sandy riverbank match 1:1. */
@@ -238,9 +250,30 @@ export function paintBlendedTerrainPixels(
   texSize: number,
   outPixels: Uint8ClampedArray,
 ): void {
+  paintBlendedTerrainRegion(buffers, biome, texSize, outPixels, 0, 0, texSize - 1, texSize - 1);
+}
+
+/**
+ * Repaint only the pixel sub-rectangle [minPx..maxPx] x [minPy..maxPy] of the blended terrain texture.
+ * With a +-2.2-tile margin around changed tiles, output matches full repaint byte-for-byte.
+ */
+export function paintBlendedTerrainRegion(
+  buffers: TerrainGridBuffers,
+  biome: ProvinceBiome,
+  texSize: number,
+  outPixels: Uint8ClampedArray,
+  minPx: number,
+  minPy: number,
+  maxPx: number,
+  maxPy: number,
+): void {
   const gs = buffers.gridSize;
   const maxIdx = gs - 1;
   const invTex = gs / texSize;
+  const xStart = Math.max(0, Math.min(texSize - 1, minPx));
+  const xEnd = Math.max(xStart, Math.min(texSize - 1, maxPx));
+  const yStart = Math.max(0, Math.min(texSize - 1, minPy));
+  const yEnd = Math.max(yStart, Math.min(texSize - 1, maxPy));
 
   const rBuf = buffers.r;
   const gBuf = buffers.g;
@@ -256,10 +289,10 @@ export function paintBlendedTerrainPixels(
   const [bankR, bankG, bankB] = getShoreBankRgb(biome);
   const [bedR, bedG, bedB] = getBiomeTerrainRgb('water', biome);
 
-  let ptr = 0;
-  for (let py = 0; py < texSize; py++) {
+  for (let py = yStart; py <= yEnd; py++) {
     const fz = (py + 0.5) * invTex;
-    for (let px = 0; px < texSize; px++) {
+    let ptr = (py * texSize + xStart) * 4;
+    for (let px = xStart; px <= xEnd; px++) {
       const fx = (px + 0.5) * invTex;
 
       // 1. Shoreline-locked water weight (matches 3D sloped riverbanks 1:1)

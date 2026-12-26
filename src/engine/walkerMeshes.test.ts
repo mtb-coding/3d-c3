@@ -52,6 +52,7 @@ function createHeadlessPalette(): MaterialPalette {
 
 const ALL_ROLES: WalkerRole[] = [
   'immigrant',
+  'emigrant',
   'labor_seeker',
   'market_trader',
   'market_buyer',
@@ -94,8 +95,8 @@ function assertFinitePositions(root: THREE.Object3D, label: string) {
 describe('Procedural 3D walker meshes', () => {
   const mat = createHeadlessPalette();
 
-  it('builds valid non-NaN groups with expected limbs and shadow disc scales for all 23 WalkerRoles', () => {
-    assert.equal(ALL_ROLES.length, 23);
+  it('builds valid non-NaN groups with expected limbs and shadow disc scales for all 24 WalkerRoles', () => {
+    assert.equal(ALL_ROLES.length, 24);
 
     for (const role of ALL_ROLES) {
       const g = createWalkerMesh(role, mat);

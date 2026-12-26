@@ -292,9 +292,13 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
         entry.kind === 'submenu' && entry.id === openSubmenuId,
     ) ?? null;
 
-  const closeMenus = () => {
+  const closeBuildMenus = () => {
     setOpenGroup(null);
     setOpenSubmenuId(null);
+  };
+
+  const closeMenus = () => {
+    closeBuildMenus();
     setOverlayMenuOpen(false);
   };
 
@@ -394,8 +398,8 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
             tabIndex={-1}
             data-testid="overlays-toggle-btn"
             onClick={(e) => {
+              closeBuildMenus();
               setOverlayMenuOpen((v) => !v);
-              closeMenus();
               e.currentTarget.blur();
             }}
             className={`w-full px-2.5 py-1 rounded-[2px] text-xs font-display font-bold tracking-wide flex items-center justify-between cursor-pointer ${
@@ -616,7 +620,6 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
               title="Zone Housing Lots (10 Dn · Drag up to 2 tiles from road)"
               onClick={(e) => {
                 closeMenus();
-                setOverlayMenuOpen(false);
                 onSelectTool('house');
                 e.currentTarget.blur();
               }}
@@ -635,7 +638,6 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
               title="Clear Land (Drag rectangle)"
               onClick={(e) => {
                 closeMenus();
-                setOverlayMenuOpen(false);
                 onSelectTool('demolish');
                 e.currentTarget.blur();
               }}
@@ -654,7 +656,6 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
               title="Build Road (4 Dn · Drag path)"
               onClick={(e) => {
                 closeMenus();
-                setOverlayMenuOpen(false);
                 onSelectTool('road');
                 e.currentTarget.blur();
               }}

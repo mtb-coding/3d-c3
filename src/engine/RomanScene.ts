@@ -27,11 +27,27 @@ import {
 import { createAlertBeacon, createBuildingMesh, createFireIndicator, createShipMesh } from './buildingMeshes';
 import { createMaterialPalette, type MaterialPalette } from './materials';
 import {
+  buildMergedChunkGroup,
+  disposeStaticBuckets,
+  extractBuildingRenderData,
+  type StaticGeometryBucket,
+} from './meshOptimizer';
+import {
   paintBlendedTerrainPixels,
+  paintBlendedTerrainRegion,
   prepareTerrainGridBuffers,
+  updateTerrainGridBufferTile,
   type TerrainGridBuffers,
 } from './terrainBlending';
-import { createWalkerMesh } from './walkerMeshes';
+import {
+  computeBorderRockVariant,
+  computeBorderTreeVariant,
+  computeRockVariant,
+  computeTreeVariant,
+  type RockVariant,
+  type TreeVariant,
+} from './terrainProps';
+import { createWalkerMesh, getWalkerColorHex } from './walkerMeshes';
 import {
   type BoundaryTerrainConfig,
   fbm2D,
@@ -314,10 +330,30 @@ export class RomanSceneController {
   private worldSpan = GRID_SIZE * TILE_SIZE;
   private halfWorld = (GRID_SIZE * TILE_SIZE) / 2;
 
-  private buildingMeshes = new Map<
+  private buildingRecords = new Map<
     string,
     {
-      group: THREE.Group;
+      chunkKey: string;
+      staticBuckets: StaticGeometryBucket[];
+      worldMatrix: THREE.Matrix4;
+      dynamicGroup: THREE.Group | null;
+      animRefs: {
+        waterJet: THREE.Object3D | null;
+        smokePuff: THREE.Object3D | null;
+        alertBeacon: THREE.Object3D | null;
+        spinRotor: THREE.Object3D | null;
+        cropGrowth: THREE.Object3D | null;
+        cropBlossoms: THREE.Object3D | null;
+        cropFruits: THREE.Object3D | null;
+        cropBasketFill: THREE.Object3D | null;
+        farmLivestock: THREE.Object3D | null;
+        venueShow: THREE.Object3D | null;
+        venueActors: { obj: THREE.Object3D; armL: THREE.Object3D | null; armR: THREE.Object3D | null }[];
+        venueGladiators: { obj: THREE.Object3D; weapon: THREE.Object3D | null; armR: THREE.Object3D | null }[];
+        venueLions: THREE.Object3D[];
+        venueChariots: THREE.Object3D[];
+        venueCrowd: THREE.Object3D[];
+      };
       type: BuildingType;
       x: number;
       z: number;
@@ -337,23 +373,92 @@ export class RomanSceneController {
       alertKind: 'none' | 'crime' | 'workers' | 'plague' | 'blocked';
     }
   >();
+  private animatedBuildings = new Set<string>();
+  private staticChunks = new Map<string, { group: THREE.Group; buildingIds: Set<string> }>();
+  private dirtyChunks = new Set<string>();
   private buildingStateMap = new Map<string, BuildingEntity>();
-  private walkerMeshes = new Map<string, THREE.Group>();
-  private animalMeshes = new Map<string, THREE.Group>();
+  private walkerDetailGroup: THREE.Group;
+  private animalDetailGroup: THREE.Group;
+  private walkerLodBody: THREE.InstancedMesh;
+  private walkerLodHead: THREE.InstancedMesh;
+  private walkerMeshes = new Map<
+    string,
+    {
+      group: THREE.Group;
+      body: THREE.Object3D | null;
+      leftLeg: THREE.Object3D | null;
+      rightLeg: THREE.Object3D | null;
+      leftArm: THREE.Object3D | null;
+      rightArm: THREE.Object3D | null;
+      cartWheelL: THREE.Object3D | null;
+      cartWheelR: THREE.Object3D | null;
+    }
+  >();
+  private animalMeshes = new Map<
+    string,
+    {
+      group: THREE.Group;
+      legFL: THREE.Object3D | null;
+      legFR: THREE.Object3D | null;
+      legBL: THREE.Object3D | null;
+      legBR: THREE.Object3D | null;
+      head: THREE.Object3D | null;
+    }
+  >();
   private shipMeshes = new Map<string, THREE.Group>();
   private projectileMeshes = new Map<string, THREE.Mesh>();
+  private shadowDirty = true;
+  private lastShadowUpdateMs = 0;
+  private lastShadowCamSig = '';
+  private lastLightingMood: LightingMood = 'golden';
+  private lastSyncBuildingsMs = -1000;
+  private overlayFullMatrices: Float32Array | null = null;
+  private overlayFullMatricesReady = false;
+  private overlayLastUsedLotMode = false;
+  private lastOverlayUpdateMs = -1000;
+  private lastOverlayKey = '';
+  private lastViewportCx = -1;
+  private lastViewportCz = -1;
+  private lastViewportSpan = -1;
   private boltGeo: THREE.CylinderGeometry;
   private paletteMaterials = new Set<THREE.Material>();
   private boltMat: THREE.MeshBasicMaterial;
   private terrainGroup: THREE.Group;
+  private staticPropsGroup: THREE.Group | null = null;
   private propsGroup: THREE.Group | null = null;
   private terrainMesh: THREE.Mesh | null = null;
   private terrainBlendCanvas: HTMLCanvasElement | null = null;
+  private terrainBlendImageData: ImageData | null = null;
   private terrainBlendTex: THREE.CanvasTexture | null = null;
+  private tilePropState: Uint8Array | null = null;
+  private interiorTreeMeshes: {
+    trunkInst: THREE.InstancedMesh;
+    lowerInst: THREE.InstancedMesh;
+    upperInst: THREE.InstancedMesh;
+    crownInst: THREE.InstancedMesh;
+    shadowInst: THREE.InstancedMesh;
+  } | null = null;
+  private interiorTreeTileSlots = new Map<number, number[]>();
+  private interiorTreeMatrices: {
+    trunk: Float32Array;
+    lower: Float32Array;
+    upper: Float32Array;
+    crown: Float32Array;
+    shadow: Float32Array;
+  } | null = null;
+  private interiorRockMeshes: {
+    rInst: THREE.InstancedMesh;
+    shInst: THREE.InstancedMesh;
+  } | null = null;
+  private interiorRockTileSlots = new Map<number, number>();
+  private interiorRockMatrices: {
+    r: Float32Array;
+    sh: Float32Array;
+  } | null = null;
+  private borderTreeShadowInst: THREE.InstancedMesh | null = null;
   private waterDepthTex: THREE.DataTexture | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private gridHelper: THREE.GridHelper | null = null;
-  private lastPropsSignature = '';
   private currentBiome: ProvinceBiome = 'mediterranean';
   private currentMapSignature = '';
   private overlayMesh: THREE.InstancedMesh;
@@ -418,8 +523,12 @@ export class RomanSceneController {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.04;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    if (!this.isSoftwareGl) {
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -451,6 +560,31 @@ export class RomanSceneController {
     this.boltGeo = new THREE.CylinderGeometry(0.035, 0.055, 0.95, 5);
     this.boltGeo.rotateX(Math.PI / 2);
     this.boltMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
+
+    this.walkerDetailGroup = new THREE.Group();
+    this.scene.add(this.walkerDetailGroup);
+    this.animalDetailGroup = new THREE.Group();
+    this.scene.add(this.animalDetailGroup);
+
+    const lodBodyGeo = new THREE.CylinderGeometry(0.16, 0.2, 0.56, 6);
+    const lodBodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+    this.walkerLodBody = new THREE.InstancedMesh(lodBodyGeo, lodBodyMat, 256);
+    this.walkerLodBody.count = 0;
+    this.walkerLodBody.castShadow = false;
+    this.walkerLodBody.receiveShadow = false;
+    this.walkerLodBody.frustumCulled = false;
+    this.walkerLodBody.visible = false;
+    this.scene.add(this.walkerLodBody);
+
+    const lodHeadGeo = new THREE.SphereGeometry(0.14, 6, 5);
+    const lodHeadMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 });
+    this.walkerLodHead = new THREE.InstancedMesh(lodHeadGeo, lodHeadMat, 256);
+    this.walkerLodHead.count = 0;
+    this.walkerLodHead.castShadow = false;
+    this.walkerLodHead.receiveShadow = false;
+    this.walkerLodHead.frustumCulled = false;
+    this.walkerLodHead.visible = false;
+    this.scene.add(this.walkerLodHead);
 
     this.setupLighting();
     this.skyDome = this.buildSkyDome();
@@ -622,7 +756,17 @@ export class RomanSceneController {
       this.terrainGroup.remove(child);
     }
     this.terrainMesh = null;
+    this.staticPropsGroup = null;
     this.propsGroup = null;
+    this.interiorTreeMeshes = null;
+    this.interiorTreeTileSlots.clear();
+    this.interiorTreeMatrices = null;
+    this.interiorRockMeshes = null;
+    this.interiorRockTileSlots.clear();
+    this.interiorRockMatrices = null;
+    this.borderTreeShadowInst = null;
+    this.tilePropState = null;
+    this.terrainBlendImageData = null;
     this.seaMesh = null!;
     if (this.terrainBlendTex) {
       this.terrainBlendTex.dispose();
@@ -693,6 +837,7 @@ export class RomanSceneController {
     this.terrainBlendCanvas = canvas;
     const ctx = canvas.getContext('2d')!;
     const imgData = ctx.createImageData(texSize, texSize);
+    this.terrainBlendImageData = imgData;
     paintBlendedTerrainPixels(buffers, biome, texSize, imgData.data);
     ctx.putImageData(imgData, 0, 0);
 
@@ -907,11 +1052,13 @@ export class RomanSceneController {
       this.buildOffMapHighway(state.exitPoint.z, 1, buffers, boundaryCfg);
     }
 
-    // Dynamic Props Group (trees, craggy rock barriers, plateau cliffs, natural stairs & organic border groves)
+    // Split static props (cliffs, natural stairs, off-map border groves) from dynamic interior trees & rocks
+    this.staticPropsGroup = new THREE.Group();
+    this.terrainGroup.add(this.staticPropsGroup);
     this.propsGroup = new THREE.Group();
     this.terrainGroup.add(this.propsGroup);
-    this.lastPropsSignature = '';
-    this.syncTerrainProps(state, true);
+    this.buildStaticTerrainProps(state);
+    this.rebuildDynamicTerrainProps(state);
 
     // ONE seamless continuous depth-aware shimmering Mediterranean water sheet
     // Computes a blurred shoreline depth field directly from buffers.water so every lake, river & sea coast
@@ -1096,6 +1243,13 @@ export class RomanSceneController {
     const segGeo = new THREE.BoxGeometry(stepLen + 0.08, 0.14, TILE_SIZE * 0.86);
     const roadInst = new THREE.InstancedMesh(segGeo, this.palette.roadStone, segments);
     roadInst.receiveShadow = true;
+    const curbW = 0.13;
+    const curbGeo = new THREE.BoxGeometry(stepLen + 0.08, 0.19, curbW);
+    const curbNInst = new THREE.InstancedMesh(curbGeo, this.palette.travertine, segments);
+    const curbSInst = new THREE.InstancedMesh(curbGeo, this.palette.travertine, segments);
+    curbNInst.receiveShadow = true;
+    curbSInst.receiveShadow = true;
+    const curbHalfOffset = TILE_SIZE * 0.43 + curbW * 0.5;
     for (let i = 0; i < segments; i++) {
       const dist = (i + 0.5) * stepLen;
       const wx = side * (this.halfWorld + dist);
@@ -1112,63 +1266,333 @@ export class RomanSceneController {
       _dummy.rotation.set(0, 0, pitchZ);
       _dummy.updateMatrix();
       roadInst.setMatrixAt(i, _dummy.matrix);
+
+      _dummy.position.set(wx, wy + 0.045 + sinkOffset, roadWz - curbHalfOffset * taper);
+      _dummy.scale.set(1, 1, taper);
+      _dummy.rotation.set(0, 0, pitchZ);
+      _dummy.updateMatrix();
+      curbNInst.setMatrixAt(i, _dummy.matrix);
+
+      _dummy.position.set(wx, wy + 0.045 + sinkOffset, roadWz + curbHalfOffset * taper);
+      _dummy.scale.set(1, 1, taper);
+      _dummy.rotation.set(0, 0, pitchZ);
+      _dummy.updateMatrix();
+      curbSInst.setMatrixAt(i, _dummy.matrix);
     }
     roadInst.computeBoundingSphere();
-    this.terrainGroup.add(roadInst);
+    curbNInst.computeBoundingSphere();
+    curbSInst.computeBoundingSphere();
+    this.terrainGroup.add(roadInst, curbNInst, curbSInst);
   }
 
-  private updateBlendedTerrainTexture(state: GameState): void {
-    if (!this.terrainBlendCanvas || !this.terrainBlendTex) return;
-    const texSize = this.terrainBlendCanvas.width;
+  private static encodeTerrainState(terrain: string, hasBuilding: boolean): number {
+    let code = 0;
+    if (terrain === 'fertile') code = 1;
+    else if (terrain === 'water') code = 2;
+    else if (terrain === 'coast') code = 3;
+    else if (terrain === 'rock') code = 4;
+    else if (terrain === 'forest') code = 5;
+    else if (terrain === 'cliff') code = 6;
+    else if (terrain === 'ramp') code = 7;
+    return (code << 1) | (hasBuilding ? 1 : 0);
+  }
+
+  private updateBlendedTerrainRegion(state: GameState, changedIndices: number[]): void {
+    if (!this.terrainBlendCanvas || !this.terrainBlendTex || !this.terrainBlendImageData || !this.boundaryBuffers) {
+      return;
+    }
     const ctx = this.terrainBlendCanvas.getContext('2d');
     if (!ctx) return;
-    const buffers = prepareTerrainGridBuffers(state.tiles, this.gridSize, this.currentBiome);
-    const imgData = ctx.createImageData(texSize, texSize);
-    paintBlendedTerrainPixels(buffers, this.currentBiome, texSize, imgData.data);
-    ctx.putImageData(imgData, 0, 0);
+    const gs = this.gridSize;
+    const texSize = this.terrainBlendCanvas.width;
+    let minTx = gs;
+    let maxTx = -1;
+    let minTz = gs;
+    let maxTz = -1;
+    for (let i = 0; i < changedIndices.length; i++) {
+      const idx = changedIndices[i];
+      const t = state.tiles[idx];
+      updateTerrainGridBufferTile(this.boundaryBuffers, t, idx, this.currentBiome);
+      if (t.x < minTx) minTx = t.x;
+      if (t.x > maxTx) maxTx = t.x;
+      if (t.z < minTz) minTz = t.z;
+      if (t.z > maxTz) maxTz = t.z;
+    }
+    if (maxTx < 0) return;
+
+    const minPx = Math.max(0, Math.floor(((minTx - 2.2) / gs) * texSize));
+    const maxPx = Math.min(texSize - 1, Math.ceil(((maxTx + 1 + 2.2) / gs) * texSize));
+    const minPy = Math.max(0, Math.floor(((minTz - 2.2) / gs) * texSize));
+    const maxPy = Math.min(texSize - 1, Math.ceil(((maxTz + 1 + 2.2) / gs) * texSize));
+
+    paintBlendedTerrainRegion(
+      this.boundaryBuffers,
+      this.currentBiome,
+      texSize,
+      this.terrainBlendImageData.data,
+      minPx,
+      minPy,
+      maxPx,
+      maxPy,
+    );
+    ctx.putImageData(
+      this.terrainBlendImageData,
+      0,
+      0,
+      minPx,
+      minPy,
+      maxPx - minPx + 1,
+      maxPy - minPy + 1,
+    );
     this.terrainBlendTex.needsUpdate = true;
   }
 
-  private syncTerrainProps(state: GameState, skipBlendTextureUpdate = false): void {
-    if (!this.propsGroup) return;
-    let emptyForest = 0;
-    let emptyRock = 0;
-    let hash = 0;
-    for (let i = 0; i < state.tiles.length; i++) {
-      const t = state.tiles[i];
-      if (!t.buildingId && t.terrain === 'forest') {
-        emptyForest++;
-        hash = (hash * 31 + i) | 0;
-      } else if (!t.buildingId && t.terrain === 'rock') {
-        emptyRock++;
-        hash = (hash * 37 + i) | 0;
+  private buildTreeInstanceSet(
+    treePositions: { x: number; y: number; z: number; s: number; variant: TreeVariant }[],
+    biome: ProvinceBiome,
+  ): {
+    trunkInst: THREE.InstancedMesh;
+    lowerInst: THREE.InstancedMesh;
+    upperInst: THREE.InstancedMesh;
+    crownInst: THREE.InstancedMesh;
+    shadowInst: THREE.InstancedMesh;
+  } {
+    // Lighter segment counts cut main/shadow tree triangles by ~2.4x–4.8x with crisp RTS silhouettes
+    const trunkGeo =
+      biome === 'arid'
+        ? new THREE.CylinderGeometry(0.09, 0.16, 1.55, 6)
+        : new THREE.CylinderGeometry(0.09, 0.15, 1.18, 6);
+    const lowerCanopyGeo =
+      biome === 'arid'
+        ? new THREE.SphereGeometry(0.76, 8, 6)
+        : biome === 'northern'
+          ? new THREE.ConeGeometry(0.74, 1.35, 8)
+          : new THREE.SphereGeometry(0.74, 8, 6);
+    const upperCanopyGeo =
+      biome === 'arid'
+        ? new THREE.SphereGeometry(0.56, 8, 6)
+        : biome === 'northern'
+          ? new THREE.ConeGeometry(0.52, 1.25, 8)
+          : new THREE.SphereGeometry(0.56, 8, 6);
+    const crownGeo =
+      biome === 'arid'
+        ? new THREE.SphereGeometry(0.38, 7, 5)
+        : biome === 'northern'
+          ? new THREE.ConeGeometry(0.32, 0.95, 7)
+          : new THREE.SphereGeometry(0.4, 7, 5);
+
+    const foliageLowerMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.86,
+      metalness: 0.01,
+    });
+    const foliageUpperMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.84,
+      metalness: 0.01,
+    });
+
+    const count = treePositions.length;
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, this.palette.timberDark, count);
+    const lowerInst = new THREE.InstancedMesh(lowerCanopyGeo, foliageLowerMat, count);
+    const upperInst = new THREE.InstancedMesh(upperCanopyGeo, foliageUpperMat, count);
+    const crownInst = new THREE.InstancedMesh(crownGeo, foliageUpperMat, count);
+    lowerInst.castShadow = !this.isSoftwareGl;
+    upperInst.castShadow = false;
+    lowerInst.receiveShadow = true;
+    upperInst.receiveShadow = true;
+
+    const shadowGeo = new THREE.CircleGeometry(1.08, 10);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowInst = new THREE.InstancedMesh(shadowGeo, this.palette.contactShadow, count);
+
+    treePositions.forEach((p, idx) => {
+      const { isCypress, rotY, leanX, leanZ, hueShift, lightShift } = p.variant;
+      const trunkH = biome === 'arid' ? 0.78 : isCypress ? 0.44 : 0.62;
+      _dummy.position.set(p.x, p.y + trunkH * p.s, p.z);
+      _dummy.scale.set(
+        p.s * (isCypress ? 0.85 : 1.0),
+        p.s * (isCypress ? 0.82 : 1.08),
+        p.s * (isCypress ? 0.85 : 1.0),
+      );
+      _dummy.rotation.set(leanX, rotY, leanZ);
+      _dummy.updateMatrix();
+      trunkInst.setMatrixAt(idx, _dummy.matrix);
+
+      const baseHex =
+        biome === 'arid'
+          ? 0x6f8e48
+          : biome === 'northern'
+            ? 0x3b6346
+            : isCypress
+              ? 0x3f6537
+              : 0x5c8042;
+
+      if (isCypress) {
+        _dummy.position.set(p.x, p.y + 1.08 * p.s, p.z);
+        _dummy.scale.set(p.s * 0.56, p.s * 0.96, p.s * 0.56);
+        _dummy.rotation.set(0, rotY, 0);
+        _dummy.updateMatrix();
+        lowerInst.setMatrixAt(idx, _dummy.matrix);
+
+        _dummy.position.set(p.x, p.y + 1.76 * p.s, p.z);
+        _dummy.scale.set(p.s * 0.46, p.s * 0.94, p.s * 0.46);
+        _dummy.rotation.set(0, rotY + 0.8, 0);
+        _dummy.updateMatrix();
+        upperInst.setMatrixAt(idx, _dummy.matrix);
+
+        _dummy.position.set(p.x, p.y + 2.38 * p.s, p.z);
+        _dummy.scale.set(p.s * 0.34, p.s * 0.88, p.s * 0.34);
+        _dummy.rotation.set(0, rotY + 1.6, 0);
+        _dummy.updateMatrix();
+        crownInst.setMatrixAt(idx, _dummy.matrix);
+      } else if (biome === 'northern') {
+        _dummy.position.set(p.x, p.y + 1.1 * p.s, p.z);
+        _dummy.scale.set(p.s, p.s, p.s);
+        _dummy.rotation.set(0, rotY, 0);
+        _dummy.updateMatrix();
+        lowerInst.setMatrixAt(idx, _dummy.matrix);
+
+        _dummy.position.set(p.x, p.y + 1.76 * p.s, p.z);
+        _dummy.scale.set(p.s * 0.95, p.s * 0.95, p.s * 0.95);
+        _dummy.rotation.set(0, rotY + 0.5, 0);
+        _dummy.updateMatrix();
+        upperInst.setMatrixAt(idx, _dummy.matrix);
+
+        _dummy.position.set(p.x, p.y + 2.35 * p.s, p.z);
+        _dummy.scale.set(p.s * 0.9, p.s * 0.9, p.s * 0.9);
+        _dummy.rotation.set(0, rotY + 1.1, 0);
+        _dummy.updateMatrix();
+        crownInst.setMatrixAt(idx, _dummy.matrix);
+      } else {
+        _dummy.position.set(p.x - 0.14 * p.s, p.y + 1.48 * p.s, p.z + 0.08 * p.s);
+        _dummy.scale.set(p.s * 1.18, p.s * 0.56, p.s * 1.08);
+        _dummy.rotation.set(0, rotY, 0);
+        _dummy.updateMatrix();
+        lowerInst.setMatrixAt(idx, _dummy.matrix);
+
+        _dummy.position.set(p.x + 0.2 * p.s, p.y + 1.64 * p.s, p.z - 0.12 * p.s);
+        _dummy.scale.set(p.s * 1.1, p.s * 0.54, p.s * 1.04);
+        _dummy.rotation.set(0, rotY + 1.1, 0);
+        _dummy.updateMatrix();
+        upperInst.setMatrixAt(idx, _dummy.matrix);
+
+        _dummy.position.set(p.x, p.y + 1.88 * p.s, p.z);
+        _dummy.scale.set(p.s * 1.15, p.s * 0.52, p.s * 1.12);
+        _dummy.rotation.set(0, rotY + 2.2, 0);
+        _dummy.updateMatrix();
+        crownInst.setMatrixAt(idx, _dummy.matrix);
       }
-    }
-    const sig = `${this.currentMapSignature}_${emptyForest}_${emptyRock}_${hash}`;
-    if (sig === this.lastPropsSignature) return;
-    this.lastPropsSignature = sig;
 
-    if (!skipBlendTextureUpdate) {
-      this.updateBlendedTerrainTexture(state);
-    }
+      _color.setHex(baseHex).offsetHSL(hueShift, 0, lightShift - 0.03);
+      lowerInst.setColorAt(idx, _color);
+      _color.setHex(baseHex).offsetHSL(hueShift, 0.02, lightShift + 0.02);
+      upperInst.setColorAt(idx, _color);
+      _color.setHex(baseHex).offsetHSL(hueShift + 0.015, 0.04, lightShift + 0.06);
+      crownInst.setColorAt(idx, _color);
 
-    while (this.propsGroup.children.length > 0) {
-      const child = this.propsGroup.children[0];
-      this.disposeGroupResources(child);
-      this.propsGroup.remove(child);
-    }
+      _dummy.position.set(p.x - 0.28 * p.s, p.y + 0.055, p.z + 0.18 * p.s);
+      _dummy.scale.set(p.s * (isCypress ? 0.72 : 1.18), 1, p.s * (isCypress ? 0.72 : 1.12));
+      _dummy.rotation.set(0, 0, 0);
+      _dummy.updateMatrix();
+      shadowInst.setMatrixAt(idx, _dummy.matrix);
+    });
 
+    trunkInst.computeBoundingSphere();
+    lowerInst.computeBoundingSphere();
+    upperInst.computeBoundingSphere();
+    crownInst.computeBoundingSphere();
+    shadowInst.computeBoundingSphere();
+    return { trunkInst, lowerInst, upperInst, crownInst, shadowInst };
+  }
+
+  private buildRockInstanceSet(
+    rockPositions: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number; variant: RockVariant }[],
+    biome: ProvinceBiome,
+  ): { rInst: THREE.InstancedMesh; shInst: THREE.InstancedMesh } {
+    const cragGeo = new THREE.CylinderGeometry(0.28, 1.32, 2.05, 6, 3);
+    const cPos = cragGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < cPos.count; i++) {
+      const vx = cPos.getX(i);
+      const vy = cPos.getY(i);
+      const vz = cPos.getZ(i);
+      const ang = Math.atan2(vz, vx);
+      const strataStep = Math.floor((vy + 1.05) * 2.2) * 0.08;
+      const ridge = 0.84 + Math.sin(ang * 3 + vy * 1.4) * 0.22 + Math.cos(ang * 5 - strataStep * 6) * 0.1;
+      const bevelTop = vy > 0.7 ? 0.82 : 1.0;
+      const yJag = vy > 0.65 ? vy + Math.sin(ang * 2.0) * 0.16 : vy;
+      cPos.setXYZ(i, vx * ridge * bevelTop, yJag + 0.72, vz * ridge * bevelTop);
+    }
+    cragGeo.computeVertexNormals();
+
+    const shoulderGeo = new THREE.DodecahedronGeometry(0.68, 0);
+    const sPos = shoulderGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < sPos.count; i++) {
+      const vx = sPos.getX(i);
+      const vy = sPos.getY(i);
+      const vz = sPos.getZ(i);
+      sPos.setXYZ(i, vx * 1.18, vy * 0.72 + 0.34, vz * 0.96);
+    }
+    shoulderGeo.computeVertexNormals();
+
+    const cragMat = new THREE.MeshStandardMaterial({
+      color: biome === 'arid' ? 0xb48454 : biome === 'northern' ? 0x7b8590 : 0x908777,
+      roughness: 0.93,
+      flatShading: true,
+    });
+    const shoulderMat = new THREE.MeshStandardMaterial({
+      color: biome === 'arid' ? 0x9c6e42 : biome === 'northern' ? 0x67727d : 0x7c7465,
+      roughness: 0.95,
+      flatShading: true,
+    });
+    const rInst = new THREE.InstancedMesh(cragGeo, cragMat, rockPositions.length);
+    const shInst = new THREE.InstancedMesh(shoulderGeo, shoulderMat, rockPositions.length);
+    rInst.castShadow = !this.isSoftwareGl;
+    rInst.receiveShadow = true;
+    shInst.castShadow = !this.isSoftwareGl;
+    shInst.receiveShadow = true;
+
+    const rockHex = biome === 'arid' ? 0xb88858 : biome === 'northern' ? 0x828c96 : 0x968d7d;
+    const shHex = biome === 'arid' ? 0xa07246 : biome === 'northern' ? 0x6c7782 : 0x7f7768;
+    rockPositions.forEach((p, idx) => {
+      const v = p.variant;
+      const yaw = v.rotY;
+      const s = p.s * v.scaleJitter;
+      _dummy.position.set(p.x + p.jx, p.y - 0.16, p.z + p.jz);
+      _dummy.scale.set(s * 1.14, s * p.tall * 0.88, s * 1.08);
+      _dummy.rotation.set(v.rotX, yaw, v.rotZ);
+      _dummy.updateMatrix();
+      rInst.setMatrixAt(idx, _dummy.matrix);
+      _color.setHex(rockHex).offsetHSL(0, 0, v.colorShift);
+      rInst.setColorAt(idx, _color);
+
+      const ox = Math.cos(yaw + 0.9) * 0.62 * s;
+      const oz = Math.sin(yaw + 0.9) * 0.62 * s;
+      _dummy.position.set(p.x + p.jx + ox, p.y - 0.08, p.z + p.jz + oz);
+      _dummy.scale.set(s * 1.05, s * v.shoulderTallJitter, s * 0.95);
+      _dummy.rotation.set(0.08, yaw + 1.4, -0.06);
+      _dummy.updateMatrix();
+      shInst.setMatrixAt(idx, _dummy.matrix);
+      _color.setHex(shHex).offsetHSL(0, 0, v.shoulderColorShift);
+      shInst.setColorAt(idx, _color);
+    });
+    rInst.computeBoundingSphere();
+    shInst.computeBoundingSphere();
+    return { rInst, shInst };
+  }
+
+  private buildStaticTerrainProps(state: GameState): void {
+    if (!this.staticPropsGroup) return;
     const biome = this.currentBiome;
-    const rockPositions: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number }[] = [];
     const cliffPositions: { x: number; y: number; z: number; s: number; jx: number; jz: number }[] = [];
     const rampTiles: { gx: number; gz: number; x: number; y: number; z: number; dir: 'n' | 's' | 'e' | 'w' }[] = [];
-    const treePositions: { x: number; y: number; z: number; s: number }[] = [];
+    const borderTrees: { x: number; y: number; z: number; s: number; variant: TreeVariant }[] = [];
+    const borderRocks: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number; variant: RockVariant }[] = [];
 
     for (let i = 0; i < state.tiles.length; i++) {
       const t = state.tiles[i];
       const pos = gridToWorld(t.x, t.z, this.gridSize);
       const y = t.elevation;
-
       if (t.terrain === 'cliff') {
         cliffPositions.push({
           x: pos.x,
@@ -1178,34 +1602,12 @@ export class RomanSceneController {
           jx: (((t.x * 13 + t.z * 7) % 5) - 2) * 0.14,
           jz: (((t.x * 7 + t.z * 11) % 5) - 2) * 0.14,
         });
-        continue;
-      }
-      if (t.terrain === 'ramp') {
+      } else if (t.terrain === 'ramp') {
         rampTiles.push({ gx: t.x, gz: t.z, x: pos.x, y, z: pos.z, dir: t.rampDir ?? 'n' });
-        continue;
-      }
-      if (t.buildingId) continue;
-
-      if (t.terrain === 'rock') {
-        const isCore = t.elevation >= 0.3;
-        rockPositions.push({
-          x: pos.x,
-          y,
-          z: pos.z,
-          s: (isCore ? 1.18 : 0.96) + ((t.x * 3 + t.z * 5) % 4) * 0.12,
-          tall: isCore ? 1.38 : 0.88,
-          jx: (((t.x * 11 + t.z * 3) % 5) - 2) * 0.18,
-          jz: (((t.x * 5 + t.z * 13) % 5) - 2) * 0.18,
-        });
-      } else if (t.terrain === 'forest') {
-        treePositions.push({ x: pos.x - 0.35, y, z: pos.z - 0.25, s: 0.85 + ((t.x + t.z) % 4) * 0.14 });
-        if ((t.x + t.z) % 2 === 0) {
-          treePositions.push({ x: pos.x + 0.42, y, z: pos.z + 0.3, s: 0.78 + ((t.x * 2 + t.z) % 4) * 0.12 });
-        }
       }
     }
 
-    // Organic clustered Mediterranean woodland groves & foothill boulders blending seamlessly beyond the map border
+    // Organic clustered Mediterranean woodland groves & foothill boulders beyond the map border (never rebuilt on tile edits)
     if (this.boundaryBuffers && this.boundaryCfg) {
       const bBuf = this.boundaryBuffers;
       const bCfg = this.boundaryCfg;
@@ -1215,9 +1617,8 @@ export class RomanSceneController {
       const exitWz =
         bCfg.exitZ !== undefined ? (bCfg.exitZ + 0.5) * TILE_SIZE - hw : Number.POSITIVE_INFINITY;
 
-      // Deterministic quasi-random sampling across West, North, and East rolling foothills
       for (let i = 0; i < 640; i++) {
-        const side = i % 3; // 0: North, 1: West, 2: East
+        const side = i % 3;
         const h1 = Math.abs(Math.sin(i * 12.9898 + 4.1414) * 43758.5453) % 1;
         const h2 = Math.abs(Math.sin(i * 78.233 + 1.9191) * 28461.1234) % 1;
         const h3 = Math.abs(Math.sin(i * 37.719 + 9.271) * 19381.771) % 1;
@@ -1236,24 +1637,23 @@ export class RomanSceneController {
           wz = -hw - 12 + h1 * (this.worldSpan + 4);
         }
 
-        // Keep Imperial Highway corridors clear
         if (wx < -hw && Math.abs(wz - entryWz) < 4.5) continue;
         if (wx > hw && Math.abs(wz - exitWz) < 4.5) continue;
 
         const elev = sampleUnifiedWorldElevation(bBuf, wx, wz, bCfg);
-        if (elev < 0.08) continue; // never place in continuing river canyons or sea
+        if (elev < 0.08) continue;
 
         const groveCluster = fbm2D(wx * 0.055 + 3.7, wz * 0.055 + 8.1, 3);
         if (elev < 6.4 && groveCluster > 0.44) {
-          treePositions.push({
+          borderTrees.push({
             x: wx,
             y: elev - 0.05,
             z: wz,
             s: 0.85 + h3 * 0.55,
+            variant: computeBorderTreeVariant(i, biome),
           });
         } else if (elev >= 1.3 && elev < 10.5 && h3 > 0.72) {
-          // Scattered limestone foothill crags bridging interior rock ridges & exterior mountain cliffs
-          rockPositions.push({
+          borderRocks.push({
             x: wx,
             y: elev - 0.15,
             z: wz,
@@ -1261,239 +1661,27 @@ export class RomanSceneController {
             tall: 0.92 + h1 * 0.45,
             jx: 0,
             jz: 0,
+            variant: computeBorderRockVariant(i),
           });
         }
       }
     }
 
-    if (treePositions.length > 0) {
-      // Sculpted multi-tier Mediterranean Stone Pines, Tuscan Cypresses & Alpine Firs with smooth sunlit foliage
-      const trunkGeo =
-        biome === 'arid'
-          ? new THREE.CylinderGeometry(0.09, 0.16, 1.55, 8)
-          : new THREE.CylinderGeometry(0.09, 0.15, 1.18, 8);
-      const lowerCanopyGeo =
-        biome === 'arid'
-          ? new THREE.SphereGeometry(0.76, 12, 9)
-          : biome === 'northern'
-            ? new THREE.ConeGeometry(0.74, 1.35, 10)
-            : new THREE.SphereGeometry(0.74, 12, 9);
-      const upperCanopyGeo =
-        biome === 'arid'
-          ? new THREE.SphereGeometry(0.56, 12, 9)
-          : biome === 'northern'
-            ? new THREE.ConeGeometry(0.52, 1.25, 10)
-            : new THREE.SphereGeometry(0.56, 12, 9);
-      const crownGeo =
-        biome === 'arid'
-          ? new THREE.SphereGeometry(0.38, 10, 8)
-          : biome === 'northern'
-            ? new THREE.ConeGeometry(0.32, 0.95, 8)
-            : new THREE.SphereGeometry(0.4, 10, 8);
-
-      // White-base foliage materials so per-instance setColorAt yields true luminous Tuscan greens (no double-darkening!)
-      const foliageLowerMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.86,
-        metalness: 0.01,
-      });
-      const foliageUpperMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.84,
-        metalness: 0.01,
-      });
-
-      const trunkInst = new THREE.InstancedMesh(trunkGeo, this.palette.timberDark, treePositions.length);
-      const lowerInst = new THREE.InstancedMesh(lowerCanopyGeo, foliageLowerMat, treePositions.length);
-      const upperInst = new THREE.InstancedMesh(upperCanopyGeo, foliageUpperMat, treePositions.length);
-      const crownInst = new THREE.InstancedMesh(crownGeo, foliageUpperMat, treePositions.length);
-      lowerInst.castShadow = !this.isSoftwareGl;
-      upperInst.castShadow = !this.isSoftwareGl;
-      lowerInst.receiveShadow = true;
-      upperInst.receiveShadow = true;
-
-      const shadowGeo = new THREE.CircleGeometry(1.08, 14);
-      shadowGeo.rotateX(-Math.PI / 2);
-      const shadowInst = new THREE.InstancedMesh(
-        shadowGeo,
-        this.palette.contactShadow,
-        treePositions.length,
+    if (borderTrees.length > 0) {
+      const trees = this.buildTreeInstanceSet(borderTrees, biome);
+      this.borderTreeShadowInst = trees.shadowInst;
+      this.staticPropsGroup.add(
+        trees.shadowInst,
+        trees.trunkInst,
+        trees.lowerInst,
+        trees.upperInst,
+        trees.crownInst,
       );
-
-      treePositions.forEach((p, idx) => {
-        const isCypress = biome === 'mediterranean' && idx % 3 === 0;
-        const rotY = idx * 1.37;
-        const leanX = ((idx % 5) - 2) * 0.025;
-        const leanZ = (((idx * 3) % 5) - 2) * 0.025;
-
-        const trunkH = biome === 'arid' ? 0.78 : isCypress ? 0.44 : 0.62;
-        _dummy.position.set(p.x, p.y + trunkH * p.s, p.z);
-        _dummy.scale.set(p.s * (isCypress ? 0.85 : 1.0), p.s * (isCypress ? 0.82 : 1.08), p.s * (isCypress ? 0.85 : 1.0));
-        _dummy.rotation.set(leanX, rotY, leanZ);
-        _dummy.updateMatrix();
-        trunkInst.setMatrixAt(idx, _dummy.matrix);
-
-        const baseHex =
-          biome === 'arid'
-            ? 0x6f8e48
-            : biome === 'northern'
-              ? 0x3b6346
-              : isCypress
-                ? 0x3f6537
-                : 0x5c8042;
-        const hueShift = ((idx % 5) - 2) * 0.014;
-        const lightShift = ((idx % 3) - 1) * 0.035;
-
-        if (isCypress) {
-          // Tapered 3-tier organic Tuscan cypress silhouette
-          _dummy.position.set(p.x, p.y + 1.08 * p.s, p.z);
-          _dummy.scale.set(p.s * 0.56, p.s * 0.96, p.s * 0.56);
-          _dummy.rotation.set(0, rotY, 0);
-          _dummy.updateMatrix();
-          lowerInst.setMatrixAt(idx, _dummy.matrix);
-
-          _dummy.position.set(p.x, p.y + 1.76 * p.s, p.z);
-          _dummy.scale.set(p.s * 0.46, p.s * 0.94, p.s * 0.46);
-          _dummy.rotation.set(0, rotY + 0.8, 0);
-          _dummy.updateMatrix();
-          upperInst.setMatrixAt(idx, _dummy.matrix);
-
-          _dummy.position.set(p.x, p.y + 2.38 * p.s, p.z);
-          _dummy.scale.set(p.s * 0.34, p.s * 0.88, p.s * 0.34);
-          _dummy.rotation.set(0, rotY + 1.6, 0);
-          _dummy.updateMatrix();
-          crownInst.setMatrixAt(idx, _dummy.matrix);
-        } else if (biome === 'northern') {
-          // Layered Alpine Spruce
-          _dummy.position.set(p.x, p.y + 1.1 * p.s, p.z);
-          _dummy.scale.set(p.s, p.s, p.s);
-          _dummy.rotation.set(0, rotY, 0);
-          _dummy.updateMatrix();
-          lowerInst.setMatrixAt(idx, _dummy.matrix);
-
-          _dummy.position.set(p.x, p.y + 1.76 * p.s, p.z);
-          _dummy.scale.set(p.s * 0.95, p.s * 0.95, p.s * 0.95);
-          _dummy.rotation.set(0, rotY + 0.5, 0);
-          _dummy.updateMatrix();
-          upperInst.setMatrixAt(idx, _dummy.matrix);
-
-          _dummy.position.set(p.x, p.y + 2.35 * p.s, p.z);
-          _dummy.scale.set(p.s * 0.9, p.s * 0.9, p.s * 0.9);
-          _dummy.rotation.set(0, rotY + 1.1, 0);
-          _dummy.updateMatrix();
-          crownInst.setMatrixAt(idx, _dummy.matrix);
-        } else {
-          // Spreading Italian Umbrella Stone Pine (Pinus pinea) / Oasis Date Palm Crown
-          _dummy.position.set(p.x - 0.14 * p.s, p.y + 1.48 * p.s, p.z + 0.08 * p.s);
-          _dummy.scale.set(p.s * 1.18, p.s * 0.56, p.s * 1.08);
-          _dummy.rotation.set(0, rotY, 0);
-          _dummy.updateMatrix();
-          lowerInst.setMatrixAt(idx, _dummy.matrix);
-
-          _dummy.position.set(p.x + 0.2 * p.s, p.y + 1.64 * p.s, p.z - 0.12 * p.s);
-          _dummy.scale.set(p.s * 1.1, p.s * 0.54, p.s * 1.04);
-          _dummy.rotation.set(0, rotY + 1.1, 0);
-          _dummy.updateMatrix();
-          upperInst.setMatrixAt(idx, _dummy.matrix);
-
-          _dummy.position.set(p.x, p.y + 1.88 * p.s, p.z);
-          _dummy.scale.set(p.s * 1.15, p.s * 0.52, p.s * 1.12);
-          _dummy.rotation.set(0, rotY + 2.2, 0);
-          _dummy.updateMatrix();
-          crownInst.setMatrixAt(idx, _dummy.matrix);
-        }
-
-        _color.setHex(baseHex).offsetHSL(hueShift, 0, lightShift - 0.03);
-        lowerInst.setColorAt(idx, _color);
-        _color.setHex(baseHex).offsetHSL(hueShift, 0.02, lightShift + 0.02);
-        upperInst.setColorAt(idx, _color);
-        _color.setHex(baseHex).offsetHSL(hueShift + 0.015, 0.04, lightShift + 0.06);
-        crownInst.setColorAt(idx, _color);
-
-        // Directional ground shadow offset opposite the cross-lighting sun (-X, +Z)
-        _dummy.position.set(p.x - 0.28 * p.s, p.y + 0.055, p.z + 0.18 * p.s);
-        _dummy.scale.set(p.s * (isCypress ? 0.72 : 1.18), 1, p.s * (isCypress ? 0.72 : 1.12));
-        _dummy.rotation.set(0, 0, 0);
-        _dummy.updateMatrix();
-        shadowInst.setMatrixAt(idx, _dummy.matrix);
-      });
-      trunkInst.computeBoundingSphere();
-      lowerInst.computeBoundingSphere();
-      upperInst.computeBoundingSphere();
-      crownInst.computeBoundingSphere();
-      shadowInst.computeBoundingSphere();
-      this.propsGroup.add(shadowInst, trunkInst, lowerInst, upperInst, crownInst);
     }
 
-    // Stratified craggy rock outcrops (angular peak spire + flanking shoulder boulder for Iron Mines & ridges)
-    if (rockPositions.length > 0) {
-      const cragGeo = new THREE.CylinderGeometry(0.28, 1.32, 2.05, 6, 3);
-      const cPos = cragGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < cPos.count; i++) {
-        const vx = cPos.getX(i);
-        const vy = cPos.getY(i);
-        const vz = cPos.getZ(i);
-        const ang = Math.atan2(vz, vx);
-        const strataStep = Math.floor((vy + 1.05) * 2.2) * 0.08;
-        const ridge = 0.84 + Math.sin(ang * 3 + vy * 1.4) * 0.22 + Math.cos(ang * 5 - strataStep * 6) * 0.1;
-        const bevelTop = vy > 0.7 ? 0.82 : 1.0;
-        const yJag = vy > 0.65 ? vy + Math.sin(ang * 2.0) * 0.16 : vy;
-        cPos.setXYZ(i, vx * ridge * bevelTop, yJag + 0.72, vz * ridge * bevelTop);
-      }
-      cragGeo.computeVertexNormals();
-
-      const shoulderGeo = new THREE.DodecahedronGeometry(0.68, 0);
-      const sPos = shoulderGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < sPos.count; i++) {
-        const vx = sPos.getX(i);
-        const vy = sPos.getY(i);
-        const vz = sPos.getZ(i);
-        sPos.setXYZ(i, vx * 1.18, vy * 0.72 + 0.34, vz * 0.96);
-      }
-      shoulderGeo.computeVertexNormals();
-
-      const cragMat = new THREE.MeshStandardMaterial({
-        color: biome === 'arid' ? 0xb48454 : biome === 'northern' ? 0x7b8590 : 0x908777,
-        roughness: 0.93,
-        flatShading: true,
-      });
-      const shoulderMat = new THREE.MeshStandardMaterial({
-        color: biome === 'arid' ? 0x9c6e42 : biome === 'northern' ? 0x67727d : 0x7c7465,
-        roughness: 0.95,
-        flatShading: true,
-      });
-      const rInst = new THREE.InstancedMesh(cragGeo, cragMat, rockPositions.length);
-      const shInst = new THREE.InstancedMesh(shoulderGeo, shoulderMat, rockPositions.length);
-      rInst.castShadow = !this.isSoftwareGl;
-      rInst.receiveShadow = true;
-      shInst.castShadow = !this.isSoftwareGl;
-      shInst.receiveShadow = true;
-
-      const rockHex = biome === 'arid' ? 0xb88858 : biome === 'northern' ? 0x828c96 : 0x968d7d;
-      const shHex = biome === 'arid' ? 0xa07246 : biome === 'northern' ? 0x6c7782 : 0x7f7768;
-      rockPositions.forEach((p, idx) => {
-        const yaw = idx * 1.31;
-        _dummy.position.set(p.x + p.jx, p.y - 0.16, p.z + p.jz);
-        _dummy.scale.set(p.s * 1.14, p.s * p.tall * 0.88, p.s * 1.08);
-        _dummy.rotation.set(0.04, yaw, -0.04);
-        _dummy.updateMatrix();
-        rInst.setMatrixAt(idx, _dummy.matrix);
-        _color.setHex(rockHex).offsetHSL(0, 0, ((idx % 5) - 2) * 0.032);
-        rInst.setColorAt(idx, _color);
-
-        const ox = Math.cos(yaw + 0.9) * 0.62 * p.s;
-        const oz = Math.sin(yaw + 0.9) * 0.62 * p.s;
-        _dummy.position.set(p.x + p.jx + ox, p.y - 0.08, p.z + p.jz + oz);
-        _dummy.scale.set(p.s * 1.05, p.s * (0.72 + (idx % 3) * 0.12), p.s * 0.95);
-        _dummy.rotation.set(0.08, yaw + 1.4, -0.06);
-        _dummy.updateMatrix();
-        shInst.setMatrixAt(idx, _dummy.matrix);
-        _color.setHex(shHex).offsetHSL(0, 0, ((idx % 4) - 1.5) * 0.028);
-        shInst.setColorAt(idx, _color);
-      });
-      rInst.computeBoundingSphere();
-      shInst.computeBoundingSphere();
-      this.propsGroup.add(rInst, shInst);
+    if (borderRocks.length > 0) {
+      const rocks = this.buildRockInstanceSet(borderRocks, biome);
+      this.staticPropsGroup.add(rocks.rInst, rocks.shInst);
     }
 
     // Geological stratified cliff buttresses + basal scree talus + weathered plateau rim cap slabs
@@ -1505,7 +1693,6 @@ export class RomanSceneController {
         const vy = clPos.getY(i);
         const vz = clPos.getZ(i);
         const ang = Math.atan2(vz, vx);
-        // Horizontal sedimentary bedding planes + angular vertical fracture flutes
         const ledgeBand = Math.sin(vy * 4.8) * 0.09;
         const fracture = 0.88 + Math.sin(ang * 3 + 0.6) * 0.14 + Math.cos(ang * 5 - vy * 0.8) * 0.07;
         const flatTopY = vy > 1.05 ? 1.05 + (vy - 1.05) * 0.2 : vy;
@@ -1572,7 +1759,6 @@ export class RomanSceneController {
         _color.setHex(cliffHex).offsetHSL(0, 0, ((idx % 4) - 1.5) * 0.026);
         cInst.setColorAt(idx, _color);
 
-        // Weathered rim cap crowning each cliff pillar flush with the plateau lip
         _dummy.position.set(p.x + p.jx, baseY + 1.04 * p.s * 0.96, p.z + p.jz);
         _dummy.scale.set(p.s * 1.18, 1.0, p.s * 1.18);
         _dummy.rotation.set(0, yaw, 0);
@@ -1581,7 +1767,6 @@ export class RomanSceneController {
         _color.setHex(rimHex).offsetHSL(0, 0, ((idx % 3) - 1) * 0.024);
         rimInst.setColorAt(idx, _color);
 
-        // Two basal talus/scree boulders grounding the cliff wall into the terrain
         for (let b = 0; b < 2; b++) {
           const ang = yaw + b * 2.5 + 0.4;
           const dist = 0.88 * p.s;
@@ -1603,7 +1788,7 @@ export class RomanSceneController {
       cInst.computeBoundingSphere();
       rimInst.computeBoundingSphere();
       screeInst.computeBoundingSphere();
-      this.propsGroup.add(cInst, rimInst, screeInst);
+      this.staticPropsGroup.add(cInst, rimInst, screeInst);
     }
 
     // Monumental carved Roman travertine staircases with solid masonry foundation, 5 treads & outer flanking balustrades
@@ -1629,26 +1814,22 @@ export class RomanSceneController {
       const stepPalette = [0xe8dcc2, 0xe2d4b8, 0xddd0b4, 0xe5d8be, 0xdccdb0];
 
       rampTiles.forEach((r, rIdx) => {
-        // Climb direction vector (towards higher hilltop)
         const dirX = r.dir === 'e' ? 1 : r.dir === 'w' ? -1 : 0;
         const dirZ = r.dir === 's' ? 1 : r.dir === 'n' ? -1 : 0;
-        // Lateral right-hand vector perpendicular to climb
         const latX = -dirZ;
         const latZ = dirX;
         const rotY =
           r.dir === 'n' ? 0 : r.dir === 's' ? Math.PI : r.dir === 'e' ? -Math.PI / 2 : Math.PI / 2;
-        const slopePitch = 0.27; // pitched upward along -Z in local frame (dir 'n')
+        const slopePitch = 0.27;
 
-        // Solid masonry core anchoring the stair flight into the cliff face
         _dummy.position.set(r.x, r.y - 0.36, r.z);
         _dummy.scale.set(1, 1, 1);
         _dummy.rotation.set(slopePitch, rotY, 0, 'YXZ');
         _dummy.updateMatrix();
         foundationInst.setMatrixAt(rIdx, _dummy.matrix);
 
-        // 5 chiseled overhanging travertine stair treads
         for (let k = 0; k < stepsPerTile; k++) {
-          const frac = (k - (stepsPerTile - 1) / 2) / stepsPerTile; // -0.4 .. +0.4 across tile
+          const frac = (k - (stepsPerTile - 1) / 2) / stepsPerTile;
           const sx = r.x + dirX * frac * TILE_SIZE;
           const sz = r.z + dirZ * frac * TILE_SIZE;
           const sy = r.y + frac * 0.68 + 0.08;
@@ -1662,7 +1843,6 @@ export class RomanSceneController {
           sIdx++;
         }
 
-        // Flanking masonry balustrades ONLY on outer sides (so the 2-tile staircase center stays wide open)
         const hasPrevRamp = rampSet.has(`${r.gx - dirX},${r.gz - dirZ}`);
         const hasNextRamp = rampSet.has(`${r.gx + dirX},${r.gz + dirZ}`);
         for (const side of [-1, 1]) {
@@ -1674,7 +1854,6 @@ export class RomanSceneController {
           const wz = r.z + latZ * offset;
           flankWalls.push({ x: wx, y: r.y + 0.22, z: wz, rotY, pitch: slopePitch });
 
-          // Stone corner bollards at the foot and summit of each balustrade
           if (!hasPrevRamp) {
             bollards.push({
               x: wx - dirX * (TILE_SIZE * 0.46),
@@ -1696,7 +1875,7 @@ export class RomanSceneController {
 
       foundationInst.computeBoundingSphere();
       stepInst.computeBoundingSphere();
-      this.propsGroup.add(foundationInst, stepInst);
+      this.staticPropsGroup.add(foundationInst, stepInst);
 
       if (flankWalls.length > 0) {
         const wallInst = new THREE.InstancedMesh(wallGeo, this.palette.stoneDark, flankWalls.length);
@@ -1710,7 +1889,7 @@ export class RomanSceneController {
           wallInst.setMatrixAt(idx, _dummy.matrix);
         });
         wallInst.computeBoundingSphere();
-        this.propsGroup.add(wallInst);
+        this.staticPropsGroup.add(wallInst);
       }
 
       if (bollards.length > 0) {
@@ -1725,9 +1904,211 @@ export class RomanSceneController {
           bollardInst.setMatrixAt(idx, _dummy.matrix);
         });
         bollardInst.computeBoundingSphere();
-        this.propsGroup.add(bollardInst);
+        this.staticPropsGroup.add(bollardInst);
       }
     }
+  }
+
+  private rebuildDynamicTerrainProps(state: GameState): void {
+    if (!this.propsGroup) return;
+    while (this.propsGroup.children.length > 0) {
+      const child = this.propsGroup.children[0];
+      this.disposeGroupResources(child);
+      this.propsGroup.remove(child);
+    }
+    this.interiorTreeMeshes = null;
+    this.interiorTreeTileSlots.clear();
+    this.interiorTreeMatrices = null;
+    this.interiorRockMeshes = null;
+    this.interiorRockTileSlots.clear();
+    this.interiorRockMatrices = null;
+
+    const biome = this.currentBiome;
+    const treePositions: { x: number; y: number; z: number; s: number; variant: TreeVariant }[] = [];
+    const rockPositions: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number; variant: RockVariant }[] = [];
+
+    const propState = new Uint8Array(state.tiles.length);
+    for (let i = 0; i < state.tiles.length; i++) {
+      const t = state.tiles[i];
+      propState[i] = RomanSceneController.encodeTerrainState(t.terrain, Boolean(t.buildingId));
+      if (t.buildingId) continue;
+
+      const pos = gridToWorld(t.x, t.z, this.gridSize);
+      const y = t.elevation;
+      if (t.terrain === 'rock') {
+        const isCore = t.elevation >= 0.3;
+        const slot = rockPositions.length;
+        this.interiorRockTileSlots.set(i, slot);
+        rockPositions.push({
+          x: pos.x,
+          y,
+          z: pos.z,
+          s: (isCore ? 1.18 : 0.96) + ((t.x * 3 + t.z * 5) % 4) * 0.12,
+          tall: isCore ? 1.38 : 0.88,
+          jx: (((t.x * 11 + t.z * 3) % 5) - 2) * 0.18,
+          jz: (((t.x * 5 + t.z * 13) % 5) - 2) * 0.18,
+          variant: computeRockVariant(t.x, t.z),
+        });
+      } else if (t.terrain === 'forest') {
+        const slots: number[] = [];
+        slots.push(treePositions.length);
+        treePositions.push({
+          x: pos.x - 0.35,
+          y,
+          z: pos.z - 0.25,
+          s: 0.85 + ((t.x + t.z) % 4) * 0.14,
+          variant: computeTreeVariant(t.x, t.z, 0, biome),
+        });
+        if ((t.x + t.z) % 2 === 0) {
+          slots.push(treePositions.length);
+          treePositions.push({
+            x: pos.x + 0.42,
+            y,
+            z: pos.z + 0.3,
+            s: 0.78 + ((t.x * 2 + t.z) % 4) * 0.12,
+            variant: computeTreeVariant(t.x, t.z, 1, biome),
+          });
+        }
+        this.interiorTreeTileSlots.set(i, slots);
+      }
+    }
+
+    this.tilePropState = propState;
+
+    if (treePositions.length > 0) {
+      const trees = this.buildTreeInstanceSet(treePositions, biome);
+      this.interiorTreeMeshes = trees;
+      this.interiorTreeMatrices = {
+        trunk: new Float32Array(trees.trunkInst.instanceMatrix.array),
+        lower: new Float32Array(trees.lowerInst.instanceMatrix.array),
+        upper: new Float32Array(trees.upperInst.instanceMatrix.array),
+        crown: new Float32Array(trees.crownInst.instanceMatrix.array),
+        shadow: new Float32Array(trees.shadowInst.instanceMatrix.array),
+      };
+      this.propsGroup.add(
+        trees.shadowInst,
+        trees.trunkInst,
+        trees.lowerInst,
+        trees.upperInst,
+        trees.crownInst,
+      );
+    }
+
+    if (rockPositions.length > 0) {
+      const rocks = this.buildRockInstanceSet(rockPositions, biome);
+      this.interiorRockMeshes = rocks;
+      this.interiorRockMatrices = {
+        r: new Float32Array(rocks.rInst.instanceMatrix.array),
+        sh: new Float32Array(rocks.shInst.instanceMatrix.array),
+      };
+      this.propsGroup.add(rocks.rInst, rocks.shInst);
+    }
+  }
+
+  private syncTerrainProps(state: GameState): void {
+    if (!this.propsGroup) return;
+    if (!this.tilePropState || this.tilePropState.length !== state.tiles.length) {
+      this.rebuildDynamicTerrainProps(state);
+      return;
+    }
+
+    const changedIndices: number[] = [];
+    for (let i = 0; i < state.tiles.length; i++) {
+      const t = state.tiles[i];
+      const nextCode = RomanSceneController.encodeTerrainState(t.terrain, Boolean(t.buildingId));
+      if (this.tilePropState[i] !== nextCode) {
+        this.tilePropState[i] = nextCode;
+        changedIndices.push(i);
+      }
+    }
+    if (changedIndices.length === 0) return;
+
+    let needsDynamicRebuild = false;
+    let treesDirty = false;
+    let rocksDirty = false;
+    const hiddenMat = new THREE.Matrix4().makeScale(0, 0, 0);
+    const restoreMat = new THREE.Matrix4();
+
+    for (let ci = 0; ci < changedIndices.length; ci++) {
+      const idx = changedIndices[ci];
+      const t = state.tiles[idx];
+      const wantTree = !t.buildingId && t.terrain === 'forest';
+      const wantRock = !t.buildingId && t.terrain === 'rock';
+
+      if (wantTree && !this.interiorTreeTileSlots.has(idx)) {
+        needsDynamicRebuild = true;
+        break;
+      }
+      if (wantRock && !this.interiorRockTileSlots.has(idx)) {
+        needsDynamicRebuild = true;
+        break;
+      }
+
+      const treeSlots = this.interiorTreeTileSlots.get(idx);
+      if (treeSlots && this.interiorTreeMeshes && this.interiorTreeMatrices) {
+        const tm = this.interiorTreeMeshes;
+        const base = this.interiorTreeMatrices;
+        for (const slot of treeSlots) {
+          if (wantTree) {
+            restoreMat.fromArray(base.trunk, slot * 16);
+            tm.trunkInst.setMatrixAt(slot, restoreMat);
+            restoreMat.fromArray(base.lower, slot * 16);
+            tm.lowerInst.setMatrixAt(slot, restoreMat);
+            restoreMat.fromArray(base.upper, slot * 16);
+            tm.upperInst.setMatrixAt(slot, restoreMat);
+            restoreMat.fromArray(base.crown, slot * 16);
+            tm.crownInst.setMatrixAt(slot, restoreMat);
+            restoreMat.fromArray(base.shadow, slot * 16);
+            tm.shadowInst.setMatrixAt(slot, restoreMat);
+          } else {
+            tm.trunkInst.setMatrixAt(slot, hiddenMat);
+            tm.lowerInst.setMatrixAt(slot, hiddenMat);
+            tm.upperInst.setMatrixAt(slot, hiddenMat);
+            tm.crownInst.setMatrixAt(slot, hiddenMat);
+            tm.shadowInst.setMatrixAt(slot, hiddenMat);
+          }
+        }
+        treesDirty = true;
+      }
+
+      const rockSlot = this.interiorRockTileSlots.get(idx);
+      if (rockSlot !== undefined && this.interiorRockMeshes && this.interiorRockMatrices) {
+        const rm = this.interiorRockMeshes;
+        const base = this.interiorRockMatrices;
+        if (wantRock) {
+          restoreMat.fromArray(base.r, rockSlot * 16);
+          rm.rInst.setMatrixAt(rockSlot, restoreMat);
+          restoreMat.fromArray(base.sh, rockSlot * 16);
+          rm.shInst.setMatrixAt(rockSlot, restoreMat);
+        } else {
+          rm.rInst.setMatrixAt(rockSlot, hiddenMat);
+          rm.shInst.setMatrixAt(rockSlot, hiddenMat);
+        }
+        rocksDirty = true;
+      }
+    }
+
+    if (needsDynamicRebuild) {
+      this.rebuildDynamicTerrainProps(state);
+      this.shadowDirty = true;
+    } else {
+      if (treesDirty && this.interiorTreeMeshes) {
+        this.interiorTreeMeshes.trunkInst.instanceMatrix.needsUpdate = true;
+        this.interiorTreeMeshes.lowerInst.instanceMatrix.needsUpdate = true;
+        this.interiorTreeMeshes.upperInst.instanceMatrix.needsUpdate = true;
+        this.interiorTreeMeshes.crownInst.instanceMatrix.needsUpdate = true;
+        this.interiorTreeMeshes.shadowInst.instanceMatrix.needsUpdate = true;
+      }
+      if (rocksDirty && this.interiorRockMeshes) {
+        this.interiorRockMeshes.rInst.instanceMatrix.needsUpdate = true;
+        this.interiorRockMeshes.shInst.instanceMatrix.needsUpdate = true;
+      }
+      if (treesDirty || rocksDirty) {
+        this.shadowDirty = true;
+      }
+    }
+
+    this.updateBlendedTerrainRegion(state, changedIndices);
   }
 
   private buildDragPreviewLayer(): THREE.InstancedMesh {
@@ -1769,6 +2150,10 @@ export class RomanSceneController {
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     inst.visible = false;
     inst.frustumCulled = false;
+    this.overlayFullMatrices = null;
+    this.overlayFullMatricesReady = false;
+    this.overlayLastUsedLotMode = false;
+    this.lastOverlayKey = '';
     this.scene.add(inst);
     return inst;
   }
@@ -1918,17 +2303,44 @@ export class RomanSceneController {
     return g;
   }
 
-  public syncBuildings(state: GameState): void {
+  public syncBuildings(state: GameState, force = true): void {
     this.ensureMapSynced(state);
+
+    const now = performance.now();
+    if (
+      !force &&
+      this.dirtyChunks.size === 0 &&
+      this.buildingRecords.size === state.buildings.length &&
+      now - this.lastSyncBuildingsMs < 200
+    ) {
+      if (state.rallyPoint) {
+        const rp = gridToWorld(state.rallyPoint.x, state.rallyPoint.z, state.gridSize);
+        const rTile = inBounds(state.rallyPoint.x, state.rallyPoint.z, state.gridSize)
+          ? state.tiles[tileIndex(state.rallyPoint.x, state.rallyPoint.z, state.gridSize)]
+          : null;
+        const rElev = Math.max(0, rTile?.elevation ?? 0);
+        this.rallyBanner.position.set(rp.x, rElev + 0.04, rp.z);
+        this.rallyBanner.visible = state.cohorts.length > 0;
+      } else {
+        this.rallyBanner.visible = false;
+      }
+      return;
+    }
+    this.lastSyncBuildingsMs = now;
+
     this.syncTerrainProps(state);
     const govRank = getGovernorRankIndex(state);
     const seen = new Set<string>();
-    const byId = new Map<string, BuildingEntity>();
-    for (const b of state.buildings) byId.set(b.id, b);
+    this.buildingStateMap.clear();
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      this.buildingStateMap.set(b.id, b);
+    }
+    const byId = this.buildingStateMap;
 
     for (const b of state.buildings) {
       seen.add(b.id);
-      const existing = this.buildingMeshes.get(b.id);
+      const existing = this.buildingRecords.get(b.id);
       const connMask = computeConnMask(state, b, byId);
       const size = b.size ?? BUILDINGS[b.type].footprint ?? 1;
       const stockLevel =
@@ -2002,11 +2414,23 @@ export class RomanSceneController {
         existing.alertKind !== alertKind;
 
       if (needsRebuild) {
+        const chunkKey = `${b.x >> 4}_${b.z >> 4}`;
         if (existing) {
-          this.disposeGroupResources(existing.group);
-          this.scene.remove(existing.group);
+          disposeStaticBuckets(existing.staticBuckets);
+          if (existing.dynamicGroup) {
+            this.disposeGroupResources(existing.dynamicGroup);
+            this.scene.remove(existing.dynamicGroup);
+          }
+          if (existing.chunkKey !== chunkKey) {
+            const oldChunk = this.staticChunks.get(existing.chunkKey);
+            if (oldChunk) {
+              oldChunk.buildingIds.delete(b.id);
+              this.dirtyChunks.add(existing.chunkKey);
+            }
+          }
         }
-        const group = createBuildingMesh(
+
+        const rawGroup = createBuildingMesh(
           b.type,
           this.palette,
           b.houseTier,
@@ -2018,14 +2442,15 @@ export class RomanSceneController {
           { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp },
         );
         if (b.onFire) {
-          group.add(createFireIndicator(this.palette, size));
+          rawGroup.add(createFireIndicator(this.palette, size));
         } else if (alertKind !== 'none') {
-          group.add(createAlertBeacon(alertKind, this.palette, size));
+          rawGroup.add(createAlertBeacon(alertKind, this.palette, size));
         }
+
         const offset = (size - 1) * 0.5;
         const pos = gridToWorld(b.x + offset, b.z + offset, state.gridSize);
         const isBridge = BRIDGE_SET.has(b.type);
-        group.position.set(pos.x, isBridge ? 0 : Math.max(0, tile?.elevation ?? 0), pos.z);
+        const wy = isBridge ? 0 : Math.max(0, tile?.elevation ?? 0);
         const isAutoTiled =
           b.type === 'road' ||
           b.type === 'plaza' ||
@@ -2034,10 +2459,90 @@ export class RomanSceneController {
           b.type === 'aqueduct' ||
           b.type === 'reservoir' ||
           isBridge;
-        group.rotation.y = isAutoTiled ? 0 : (b.rotation * Math.PI) / 2;
-        this.scene.add(group);
-        this.buildingMeshes.set(b.id, {
-          group,
+        const rotY = isAutoTiled ? 0 : (b.rotation * Math.PI) / 2;
+
+        const worldMatrix = new THREE.Matrix4();
+        _dummy.position.set(pos.x, wy, pos.z);
+        _dummy.rotation.set(0, rotY, 0);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.updateMatrix();
+        worldMatrix.copy(_dummy.matrix);
+
+        const { staticBuckets, dynamicGroup } = extractBuildingRenderData(rawGroup);
+
+        let venueShow: THREE.Object3D | null = null;
+        let venueActors: { obj: THREE.Object3D; armL: THREE.Object3D | null; armR: THREE.Object3D | null }[] = [];
+        let venueGladiators: { obj: THREE.Object3D; weapon: THREE.Object3D | null; armR: THREE.Object3D | null }[] = [];
+        let venueLions: THREE.Object3D[] = [];
+        let venueChariots: THREE.Object3D[] = [];
+        let venueCrowd: THREE.Object3D[] = [];
+
+        if (dynamicGroup) {
+          dynamicGroup.position.set(pos.x, wy, pos.z);
+          dynamicGroup.rotation.y = rotY;
+          this.scene.add(dynamicGroup);
+          venueShow = dynamicGroup.getObjectByName('venueShow') ?? null;
+          if (venueShow) {
+            const actorsGroup = venueShow.getObjectByName('venueActors');
+            if (actorsGroup) {
+              venueActors = actorsGroup.children.map((obj) => ({
+                obj,
+                armL: obj.getObjectByName('armL') ?? null,
+                armR: obj.getObjectByName('armR') ?? null,
+              }));
+            }
+            const gladGroup = venueShow.getObjectByName('venueGladiators');
+            if (gladGroup) {
+              venueGladiators = gladGroup.children.map((obj) => ({
+                obj,
+                weapon: obj.getObjectByName('weapon') ?? null,
+                armR: obj.getObjectByName('armR') ?? null,
+              }));
+            }
+            const lionsGroup = venueShow.getObjectByName('venueLions');
+            if (lionsGroup) venueLions = lionsGroup.children.slice();
+            const chariotsGroup = venueShow.getObjectByName('venueChariots');
+            if (chariotsGroup) venueChariots = chariotsGroup.children.slice();
+            const crowdGroup = venueShow.getObjectByName('venueCrowd');
+            if (crowdGroup) venueCrowd = crowdGroup.children.slice();
+          }
+          this.animatedBuildings.add(b.id);
+        } else {
+          this.animatedBuildings.delete(b.id);
+        }
+
+        const animRefs = {
+          waterJet: dynamicGroup?.getObjectByName('waterJet') ?? null,
+          smokePuff: dynamicGroup?.getObjectByName('smokePuff') ?? null,
+          alertBeacon: dynamicGroup?.getObjectByName('alert_beacon') ?? null,
+          spinRotor: dynamicGroup?.getObjectByName('spinRotor') ?? null,
+          cropGrowth: dynamicGroup?.getObjectByName('cropGrowth') ?? null,
+          cropBlossoms: dynamicGroup?.getObjectByName('cropBlossoms') ?? null,
+          cropFruits: dynamicGroup?.getObjectByName('cropFruits') ?? null,
+          cropBasketFill: dynamicGroup?.getObjectByName('cropBasketFill') ?? null,
+          farmLivestock: dynamicGroup?.getObjectByName('farmLivestock') ?? null,
+          venueShow,
+          venueActors,
+          venueGladiators,
+          venueLions,
+          venueChariots,
+          venueCrowd,
+        };
+
+        let chunk = this.staticChunks.get(chunkKey);
+        if (!chunk) {
+          chunk = { group: new THREE.Group(), buildingIds: new Set<string>() };
+          this.staticChunks.set(chunkKey, chunk);
+        }
+        chunk.buildingIds.add(b.id);
+        this.dirtyChunks.add(chunkKey);
+
+        this.buildingRecords.set(b.id, {
+          chunkKey,
+          staticBuckets,
+          worldMatrix,
+          dynamicGroup,
+          animRefs,
           type: b.type,
           x: b.x,
           z: b.z,
@@ -2059,12 +2564,46 @@ export class RomanSceneController {
       }
     }
 
-    for (const [id, entry] of this.buildingMeshes.entries()) {
+    for (const [id, rec] of this.buildingRecords.entries()) {
       if (!seen.has(id)) {
-        this.disposeGroupResources(entry.group);
-        this.scene.remove(entry.group);
-        this.buildingMeshes.delete(id);
+        disposeStaticBuckets(rec.staticBuckets);
+        if (rec.dynamicGroup) {
+          this.disposeGroupResources(rec.dynamicGroup);
+          this.scene.remove(rec.dynamicGroup);
+        }
+        this.animatedBuildings.delete(id);
+        const chunk = this.staticChunks.get(rec.chunkKey);
+        if (chunk) {
+          chunk.buildingIds.delete(id);
+          this.dirtyChunks.add(rec.chunkKey);
+        }
+        this.buildingRecords.delete(id);
       }
+    }
+
+    if (this.dirtyChunks.size > 0) {
+      for (const chunkKey of this.dirtyChunks) {
+        const chunk = this.staticChunks.get(chunkKey);
+        if (!chunk) continue;
+        this.scene.remove(chunk.group);
+        this.disposeGroupResources(chunk.group);
+        if (chunk.buildingIds.size === 0) {
+          this.staticChunks.delete(chunkKey);
+          continue;
+        }
+        const items: { buckets: StaticGeometryBucket[]; matrix: THREE.Matrix4 }[] = [];
+        for (const id of chunk.buildingIds) {
+          const rec = this.buildingRecords.get(id);
+          if (rec && rec.staticBuckets.length > 0) {
+            items.push({ buckets: rec.staticBuckets, matrix: rec.worldMatrix });
+          }
+        }
+        const merged = buildMergedChunkGroup(items);
+        chunk.group = merged;
+        this.scene.add(merged);
+      }
+      this.dirtyChunks.clear();
+      this.shadowDirty = true;
     }
 
     if (state.rallyPoint) {
@@ -2113,71 +2652,133 @@ export class RomanSceneController {
   }
 
   private syncWalkers(state: GameState, elapsed: number): void {
+    if (this.buildingStateMap.size !== state.buildings.length) {
+      this.buildingStateMap.clear();
+      for (let i = 0; i < state.buildings.length; i++) {
+        const b = state.buildings[i];
+        this.buildingStateMap.set(b.id, b);
+      }
+    }
+    const byId = this.buildingStateMap;
+    const useLod = this.zoomDist > 62;
+
+    if (useLod) {
+      this.walkerDetailGroup.visible = false;
+      this.walkerLodBody.visible = state.walkers.length > 0;
+      this.walkerLodHead.visible = state.walkers.length > 0;
+      const maxCount = this.walkerLodBody.instanceMatrix.count;
+      const count = Math.min(state.walkers.length, maxCount);
+      for (let i = 0; i < count; i++) {
+        const w = state.walkers[i];
+        const pos = gridToWorld(w.x, w.z, state.gridSize);
+        const wy = sampleWalkableElevation(state, w.x, w.z, byId);
+        const scale = w.koTimer !== undefined ? 0.5 + Math.max(0, w.koTimer / 0.45) * 0.5 : 1;
+
+        _dummy.position.set(pos.x, wy + 0.28 * scale, pos.z);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.setScalar(scale);
+        _dummy.updateMatrix();
+        this.walkerLodBody.setMatrixAt(i, _dummy.matrix);
+        _color.setHex(getWalkerColorHex(w.role));
+        this.walkerLodBody.setColorAt(i, _color);
+
+        _dummy.position.set(pos.x, wy + 0.68 * scale, pos.z);
+        _dummy.updateMatrix();
+        this.walkerLodHead.setMatrixAt(i, _dummy.matrix);
+        _color.setHex(0xe6c3a5);
+        this.walkerLodHead.setColorAt(i, _color);
+      }
+      this.walkerLodBody.count = count;
+      this.walkerLodHead.count = count;
+      this.walkerLodBody.instanceMatrix.needsUpdate = true;
+      this.walkerLodHead.instanceMatrix.needsUpdate = true;
+      if (this.walkerLodBody.instanceColor) this.walkerLodBody.instanceColor.needsUpdate = true;
+      if (this.walkerLodHead.instanceColor) this.walkerLodHead.instanceColor.needsUpdate = true;
+
+      if (this.walkerMeshes.size > 0) {
+        const seen = new Set<string>();
+        for (let i = 0; i < state.walkers.length; i++) seen.add(state.walkers[i].id);
+        for (const [id, rec] of this.walkerMeshes.entries()) {
+          if (!seen.has(id)) {
+            this.walkerDetailGroup.remove(rec.group);
+            this.walkerMeshes.delete(id);
+          }
+        }
+      }
+      return;
+    }
+
+    this.walkerDetailGroup.visible = true;
+    this.walkerLodBody.visible = false;
+    this.walkerLodHead.visible = false;
     const seen = new Set<string>();
-    const byId = new Map<string, BuildingEntity>();
-    for (const b of state.buildings) byId.set(b.id, b);
+
     for (const w of state.walkers) {
       seen.add(w.id);
-      let mesh = this.walkerMeshes.get(w.id);
-      if (mesh && mesh.userData.role !== w.role) {
-        this.scene.remove(mesh);
-        mesh = undefined;
+      let rec = this.walkerMeshes.get(w.id);
+      if (rec && rec.group.userData.role !== w.role) {
+        this.walkerDetailGroup.remove(rec.group);
+        rec = undefined;
       }
-      if (!mesh) {
-        mesh = createWalkerMesh(w.role, this.palette);
-        this.scene.add(mesh);
-        this.walkerMeshes.set(w.id, mesh);
+      if (!rec) {
+        const group = createWalkerMesh(w.role, this.palette);
+        const body = group.getObjectByName('body') ?? null;
+        rec = {
+          group,
+          body,
+          leftLeg: body?.getObjectByName('leftLeg') ?? null,
+          rightLeg: body?.getObjectByName('rightLeg') ?? null,
+          leftArm: body?.getObjectByName('leftArm') ?? null,
+          rightArm: body?.getObjectByName('rightArm') ?? null,
+          cartWheelL: body?.getObjectByName('cartWheelL') ?? null,
+          cartWheelR: body?.getObjectByName('cartWheelR') ?? null,
+        };
+        this.walkerDetailGroup.add(group);
+        this.walkerMeshes.set(w.id, rec);
       }
       const pos = gridToWorld(w.x, w.z, state.gridSize);
       const wy = sampleWalkableElevation(state, w.x, w.z, byId);
-      mesh.position.set(pos.x, wy, pos.z);
+      rec.group.position.set(pos.x, wy, pos.z);
 
       const dx = w.targetX - w.x;
       const dz = w.targetZ - w.z;
       const moving = Math.abs(dx) + Math.abs(dz) > 0.01;
       if (moving) {
-        mesh.rotation.y = Math.atan2(dx, dz);
+        rec.group.rotation.y = Math.atan2(dx, dz);
       }
 
-      const body = mesh.getObjectByName('body');
-      if (body) {
+      if (rec.body) {
         if (w.koTimer !== undefined) {
           const ratio = Math.max(0, w.koTimer / 0.45);
-          body.rotation.x = (1 - ratio) * (Math.PI * 0.48);
-          mesh.scale.setScalar(0.5 + ratio * 0.5);
+          rec.body.rotation.x = (1 - ratio) * (Math.PI * 0.48);
+          rec.group.scale.setScalar(0.5 + ratio * 0.5);
         } else {
-          body.rotation.x = 0;
-          mesh.scale.setScalar(1);
+          rec.body.rotation.x = 0;
+          rec.group.scale.setScalar(1);
           const phase = elapsed * (w.state === 'fighting' ? 14 : 9.5) + w.x * 2.6 + w.z * 1.9;
           const swing = moving ? Math.sin(phase) * 0.58 : 0;
-          body.position.y = moving ? Math.abs(Math.sin(phase)) * 0.045 : 0;
+          rec.body.position.y = moving ? Math.abs(Math.sin(phase)) * 0.045 : 0;
 
-          const leftLeg = body.getObjectByName('leftLeg');
-          const rightLeg = body.getObjectByName('rightLeg');
-          const leftArm = body.getObjectByName('leftArm');
-          const rightArm = body.getObjectByName('rightArm');
-          if (leftLeg) leftLeg.rotation.x = swing;
-          if (rightLeg) rightLeg.rotation.x = -swing;
+          if (rec.leftLeg) rec.leftLeg.rotation.x = swing;
+          if (rec.rightLeg) rec.rightLeg.rotation.x = -swing;
 
           if (w.role !== 'cart_pusher' && w.role !== 'merchant') {
-            if (leftArm) leftArm.rotation.x = w.state === 'fighting' ? -0.6 : -swing * 0.72;
-            if (rightArm) {
-              rightArm.rotation.x =
+            if (rec.leftArm) rec.leftArm.rotation.x = w.state === 'fighting' ? -0.6 : -swing * 0.72;
+            if (rec.rightArm) {
+              rec.rightArm.rotation.x =
                 w.state === 'fighting' ? -0.9 + Math.sin(elapsed * 18) * 0.75 : swing * 0.72;
             }
           } else if (moving) {
-            const wL = body.getObjectByName('cartWheelL');
-            const wR = body.getObjectByName('cartWheelR');
-            if (wL) wL.rotation.x = elapsed * 6;
-            if (wR) wR.rotation.x = elapsed * 6;
+            if (rec.cartWheelL) rec.cartWheelL.rotation.x = elapsed * 6;
+            if (rec.cartWheelR) rec.cartWheelR.rotation.x = elapsed * 6;
           }
         }
       }
     }
 
-    for (const [id, mesh] of this.walkerMeshes.entries()) {
+    for (const [id, rec] of this.walkerMeshes.entries()) {
       if (!seen.has(id)) {
-        this.scene.remove(mesh);
+        this.walkerDetailGroup.remove(rec.group);
         this.walkerMeshes.delete(id);
       }
     }
@@ -2185,48 +2786,67 @@ export class RomanSceneController {
 
   private syncAnimals(state: GameState, elapsed: number): void {
     const list = state.animals ?? [];
+    if (this.zoomDist > 62) {
+      this.animalDetailGroup.visible = false;
+      if (this.animalMeshes.size > 0) {
+        const seen = new Set<string>();
+        for (let i = 0; i < list.length; i++) seen.add(list[i].id);
+        for (const [id, rec] of this.animalMeshes.entries()) {
+          if (!seen.has(id)) {
+            this.animalDetailGroup.remove(rec.group);
+            this.animalMeshes.delete(id);
+          }
+        }
+      }
+      return;
+    }
+
+    this.animalDetailGroup.visible = true;
     const seen = new Set<string>();
     for (const a of list) {
       seen.add(a.id);
-      let mesh = this.animalMeshes.get(a.id);
-      if (mesh && mesh.userData.kind !== a.kind) {
-        this.scene.remove(mesh);
-        mesh = undefined;
+      let rec = this.animalMeshes.get(a.id);
+      if (rec && rec.group.userData.kind !== a.kind) {
+        this.animalDetailGroup.remove(rec.group);
+        rec = undefined;
       }
-      if (!mesh) {
-        mesh = createAnimalMesh(a.kind);
-        this.scene.add(mesh);
-        this.animalMeshes.set(a.id, mesh);
+      if (!rec) {
+        const group = createAnimalMesh(a.kind);
+        rec = {
+          group,
+          legFL: group.getObjectByName('legFL') ?? null,
+          legFR: group.getObjectByName('legFR') ?? null,
+          legBL: group.getObjectByName('legBL') ?? null,
+          legBR: group.getObjectByName('legBR') ?? null,
+          head: group.getObjectByName('headGroup') ?? null,
+        };
+        this.animalDetailGroup.add(group);
+        this.animalMeshes.set(a.id, rec);
       }
       const pos = gridToWorld(a.x, a.z, state.gridSize);
       const gx = Math.max(0, Math.min(state.gridSize - 1, Math.floor(a.x)));
       const gz = Math.max(0, Math.min(state.gridSize - 1, Math.floor(a.z)));
       const tile = state.tiles[tileIndex(gx, gz, state.gridSize)];
       const ay = Math.max(0, tile?.elevation ?? 0.02);
-      mesh.position.set(pos.x, ay, pos.z);
-      mesh.rotation.y = a.facing;
+      rec.group.position.set(pos.x, ay, pos.z);
+      rec.group.rotation.y = a.facing;
 
       const walking = a.state === 'walk';
       const stride = walking ? Math.sin(elapsed * 8.5 + a.x * 3.1 + a.z * 2.2) * 0.45 : 0;
-      const legFL = mesh.getObjectByName('legFL');
-      const legFR = mesh.getObjectByName('legFR');
-      const legBL = mesh.getObjectByName('legBL');
-      const legBR = mesh.getObjectByName('legBR');
-      if (legFL) legFL.rotation.x = stride;
-      if (legBR) legBR.rotation.x = stride;
-      if (legFR) legFR.rotation.x = -stride;
-      if (legBL) legBL.rotation.x = -stride;
+      if (rec.legFL) rec.legFL.rotation.x = stride;
+      if (rec.legBR) rec.legBR.rotation.x = stride;
+      if (rec.legFR) rec.legFR.rotation.x = -stride;
+      if (rec.legBL) rec.legBL.rotation.x = -stride;
 
-      const head = mesh.getObjectByName('headGroup');
-      if (head) {
-        head.rotation.x = walking
+      if (rec.head) {
+        rec.head.rotation.x = walking
           ? Math.sin(elapsed * 4.2 + a.x) * 0.06
           : 0.46 + Math.sin(elapsed * 2.4 + a.x * 2.3) * 0.14;
       }
     }
-    for (const [id, mesh] of this.animalMeshes.entries()) {
+    for (const [id, rec] of this.animalMeshes.entries()) {
       if (!seen.has(id)) {
-        this.scene.remove(mesh);
+        this.animalDetailGroup.remove(rec.group);
         this.animalMeshes.delete(id);
       }
     }
@@ -2284,9 +2904,22 @@ export class RomanSceneController {
       this.overlayMesh.visible = false;
       return;
     }
+
+    const now = performance.now();
+    const overlayKey = `${mode}|${showLotRoadZones ? 1 : 0}|${state.gridSize}|${state.buildings.length}`;
+    if (
+      this.overlayMesh.visible &&
+      overlayKey === this.lastOverlayKey &&
+      now - this.lastOverlayUpdateMs < 250
+    ) {
+      return;
+    }
+
     this.overlayMesh.visible = true;
     const overlayMat = this.overlayMesh.material as THREE.MeshBasicMaterial;
     overlayMat.opacity = showLotRoadZones ? 0.36 : 0.54;
+    this.lastOverlayKey = overlayKey;
+    this.lastOverlayUpdateMs = now;
 
     if (showLotRoadZones) {
       // Classic Caesar 3 helper: gently highlight valid empty land within 2 tiles of any road when zoning Lots!
@@ -2308,27 +2941,55 @@ export class RomanSceneController {
       this.overlayMesh.count = count;
       this.overlayMesh.instanceMatrix.needsUpdate = true;
       if (this.overlayMesh.instanceColor) this.overlayMesh.instanceColor.needsUpdate = true;
+      this.overlayLastUsedLotMode = true;
       return;
     }
 
-    this.overlayMesh.count = state.tiles.length;
-    const byId = new Map<string, BuildingEntity>();
-    for (const b of state.buildings) byId.set(b.id, b);
+    const total = state.tiles.length;
+    const needFullMatrices =
+      !this.overlayFullMatricesReady ||
+      !this.overlayFullMatrices ||
+      this.overlayFullMatrices.length !== total * 16;
+    if (needFullMatrices) {
+      const matrices = new Float32Array(total * 16);
+      for (let i = 0; i < total; i++) {
+        const t = state.tiles[i];
+        const pos = gridToWorld(t.x, t.z, state.gridSize);
+        _dummy.position.set(pos.x, Math.max(0, t.elevation) + 0.14, pos.z);
+        _dummy.scale.set(1, 1, 1);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.updateMatrix();
+        _dummy.matrix.toArray(matrices, i * 16);
+      }
+      this.overlayFullMatrices = matrices;
+      this.overlayFullMatricesReady = true;
+      (this.overlayMesh.instanceMatrix.array as Float32Array).set(matrices);
+      this.overlayMesh.instanceMatrix.needsUpdate = true;
+      this.overlayLastUsedLotMode = false;
+    } else if (this.overlayLastUsedLotMode && this.overlayFullMatrices) {
+      (this.overlayMesh.instanceMatrix.array as Float32Array).set(this.overlayFullMatrices);
+      this.overlayMesh.instanceMatrix.needsUpdate = true;
+      this.overlayLastUsedLotMode = false;
+    }
 
-    for (let i = 0; i < state.tiles.length; i++) {
+    this.overlayMesh.count = total;
+    if (this.buildingStateMap.size !== state.buildings.length) {
+      this.buildingStateMap.clear();
+      for (let i = 0; i < state.buildings.length; i++) {
+        const b = state.buildings[i];
+        this.buildingStateMap.set(b.id, b);
+      }
+    }
+    const byId = this.buildingStateMap;
+
+    for (let i = 0; i < total; i++) {
       const t = state.tiles[i];
-      const pos = gridToWorld(t.x, t.z, state.gridSize);
-      _dummy.position.set(pos.x, Math.max(0, t.elevation) + 0.14, pos.z);
-      _dummy.scale.set(1, 1, 1);
-      _dummy.rotation.set(0, 0, 0);
-      _dummy.updateMatrix();
-      this.overlayMesh.setMatrixAt(i, _dummy.matrix);
-
       const b = t.buildingId ? byId.get(t.buildingId) : null;
 
       if (mode === 'water') {
         if (t.aqueductPowered) _color.setHex(0x4be6eb);
         else if (t.waterCoverage > 15) _color.setHex(0x289fd6);
+        else if (t.reservoirPiped) _color.setHex(0x1b5670);
         else _color.setHex(0x3a3228);
       } else if (mode === 'desirability') {
         if (t.desirability >= 14) _color.setHex(0x3cb371);
@@ -2387,7 +3048,6 @@ export class RomanSceneController {
       }
       this.overlayMesh.setColorAt(i, _color);
     }
-    this.overlayMesh.instanceMatrix.needsUpdate = true;
     if (this.overlayMesh.instanceColor) this.overlayMesh.instanceColor.needsUpdate = true;
   }
 
@@ -2873,7 +3533,12 @@ export class RomanSceneController {
       this.lastViewportEmitMs = now;
       const g = worldToGrid(this.currentTarget.x, this.currentTarget.z, this.gridSize);
       const span = Math.max(8, Math.round((this.zoomDist * 0.78) / TILE_SIZE));
-      this.callbacks.onViewportChange({ cx: g.x, cz: g.z, span });
+      if (g.x !== this.lastViewportCx || g.z !== this.lastViewportCz || span !== this.lastViewportSpan) {
+        this.lastViewportCx = g.x;
+        this.lastViewportCz = g.z;
+        this.lastViewportSpan = span;
+        this.callbacks.onViewportChange({ cx: g.x, cz: g.z, span });
+      }
     }
   }
 
@@ -2923,29 +3588,44 @@ export class RomanSceneController {
       this.overlayMesh.dispose();
       this.overlayMesh = this.buildOverlayLayer(state.gridSize);
     }
-    // Clear cached buildings, ships, walkers, projectiles & wildlife so they re-anchor cleanly
-    for (const entry of this.buildingMeshes.values()) {
-      this.disposeGroupResources(entry.group);
-      this.scene.remove(entry.group);
+    // Clear cached spatial chunks, buildings, ships, walkers, projectiles & wildlife so they re-anchor cleanly
+    for (const chunk of this.staticChunks.values()) {
+      this.disposeGroupResources(chunk.group);
+      this.scene.remove(chunk.group);
     }
-    this.buildingMeshes.clear();
+    this.staticChunks.clear();
+    this.dirtyChunks.clear();
+    for (const rec of this.buildingRecords.values()) {
+      disposeStaticBuckets(rec.staticBuckets);
+      if (rec.dynamicGroup) {
+        this.disposeGroupResources(rec.dynamicGroup);
+        this.scene.remove(rec.dynamicGroup);
+      }
+    }
+    this.buildingRecords.clear();
+    this.animatedBuildings.clear();
     for (const mesh of this.shipMeshes.values()) {
       this.disposeGroupResources(mesh);
       this.scene.remove(mesh);
     }
     this.shipMeshes.clear();
-    for (const mesh of this.walkerMeshes.values()) {
-      this.scene.remove(mesh);
+    for (const rec of this.walkerMeshes.values()) {
+      this.walkerDetailGroup.remove(rec.group);
     }
     this.walkerMeshes.clear();
     for (const mesh of this.projectileMeshes.values()) {
       this.scene.remove(mesh);
     }
     this.projectileMeshes.clear();
-    for (const group of this.animalMeshes.values()) {
-      this.scene.remove(group);
+    for (const rec of this.animalMeshes.values()) {
+      this.animalDetailGroup.remove(rec.group);
     }
     this.animalMeshes.clear();
+    this.overlayFullMatrices = null;
+    this.overlayFullMatricesReady = false;
+    this.lastOverlayKey = '';
+    this.lastSyncBuildingsMs = -1000;
+    this.shadowDirty = true;
     this.centerCameraOnProvince(state, true);
   }
 
@@ -3017,23 +3697,26 @@ export class RomanSceneController {
     }
     const simRunning = state.speed > 0;
 
-    for (const [id, entry] of this.buildingMeshes.entries()) {
-      const jet = entry.group.getObjectByName('waterJet');
-      if (jet) {
-        const pulse = 0.88 + Math.sin(elapsed * 6 + entry.group.position.x) * 0.16;
-        jet.scale.set(1, pulse, 1);
+    const animateVenues = this.zoomDist <= 75;
+    for (const id of this.animatedBuildings) {
+      const rec = this.buildingRecords.get(id);
+      if (!rec || !rec.dynamicGroup) continue;
+      const ar = rec.animRefs;
+      const px = rec.dynamicGroup.position.x;
+
+      if (ar.waterJet) {
+        const pulse = 0.88 + Math.sin(elapsed * 6 + px) * 0.16;
+        ar.waterJet.scale.set(1, pulse, 1);
       }
-      const smoke = entry.group.getObjectByName('smokePuff');
-      if (smoke) {
-        const cyc = (elapsed * 0.55 + Math.abs(entry.group.position.x)) % 1;
-        const baseY = (smoke.userData?.baseY as number) ?? 1.85;
-        smoke.position.y = baseY + cyc * 0.65;
-        smoke.scale.setScalar(0.65 + cyc * 0.75);
+      if (ar.smokePuff) {
+        const cyc = (elapsed * 0.55 + Math.abs(px)) % 1;
+        const baseY = (ar.smokePuff.userData?.baseY as number) ?? 1.85;
+        ar.smokePuff.position.y = baseY + cyc * 0.65;
+        ar.smokePuff.scale.setScalar(0.65 + cyc * 0.75);
       }
-      const beacon = entry.group.getObjectByName('alert_beacon');
-      if (beacon) {
-        beacon.position.y = Math.sin(elapsed * 4.2) * 0.16;
-        beacon.rotation.y = elapsed * 2.2;
+      if (ar.alertBeacon) {
+        ar.alertBeacon.position.y = Math.sin(elapsed * 4.2) * 0.16;
+        ar.alertBeacon.rotation.y = elapsed * 2.2;
       }
 
       const b = this.buildingStateMap.get(id);
@@ -3043,36 +3726,30 @@ export class RomanSceneController {
         const employed = staffRatio > 0.15 && !b.onFire;
         const p = Math.min(1, Math.max(0, b.productionProgress));
 
-        const rotor = entry.group.getObjectByName('spinRotor');
-        if (rotor && employed && simRunning) {
-          rotor.rotation.y = (elapsed * 1.45 + b.x * 0.7) % (Math.PI * 2);
+        if (ar.spinRotor && employed && simRunning) {
+          ar.spinRotor.rotation.y = (elapsed * 1.45 + b.x * 0.7) % (Math.PI * 2);
         }
 
-        const cropGrowth = entry.group.getObjectByName('cropGrowth');
-        if (cropGrowth) {
-          const cropMat = cropGrowth.userData?.cropMat as THREE.MeshStandardMaterial | undefined;
+        if (ar.cropGrowth) {
+          const cropMat = ar.cropGrowth.userData?.cropMat as THREE.MeshStandardMaterial | undefined;
           if (employed) {
             if (cropMat) {
-              cropGrowth.scale.y = 0.18 + p * 0.96;
-              cropGrowth.rotation.z = simRunning ? Math.sin(elapsed * 2.1 + b.x * 0.7) * 0.025 * p : 0;
+              ar.cropGrowth.scale.y = 0.18 + p * 0.96;
+              ar.cropGrowth.rotation.z = simRunning ? Math.sin(elapsed * 2.1 + b.x * 0.7) * 0.025 * p : 0;
               cropMat.color.copy(_cropSproutColor).lerp(_cropGoldColor, Math.min(1, p * 1.15));
             } else {
-              cropGrowth.scale.y = 0.24 + p * 0.86;
+              ar.cropGrowth.scale.y = 0.24 + p * 0.86;
             }
           } else {
-            cropGrowth.scale.y = cropMat ? 0.16 : 0.22;
-            cropGrowth.rotation.z = 0;
-            if (cropMat) {
-              cropMat.color.copy(_cropDormantColor);
-            }
+            ar.cropGrowth.scale.y = cropMat ? 0.16 : 0.22;
+            ar.cropGrowth.rotation.z = 0;
+            if (cropMat) cropMat.color.copy(_cropDormantColor);
           }
         }
 
-        const cropBlossoms = entry.group.getObjectByName('cropBlossoms');
-        if (cropBlossoms) {
-          // Spring blossoms bloom smoothly across p = 0.03..0.44 and fade as fruits set
-          for (let bi = 0; bi < cropBlossoms.children.length; bi++) {
-            const child = cropBlossoms.children[bi];
+        if (ar.cropBlossoms) {
+          for (let bi = 0; bi < ar.cropBlossoms.children.length; bi++) {
+            const child = ar.cropBlossoms.children[bi];
             const phase = (child.userData.phase as number) ?? 0;
             const localP = p - phase * 0.08;
             let bScale = 0.001;
@@ -3082,53 +3759,44 @@ export class RomanSceneController {
               bScale = 0.05 + bScale * bScale * 0.95;
             }
             child.visible = bScale > 0.04;
-            if (child.visible) {
-              child.scale.setScalar(bScale);
-            }
+            if (child.visible) child.scale.setScalar(bScale);
           }
         }
 
-        const cropFruits = entry.group.getObjectByName('cropFruits');
-        if (cropFruits) {
-          const fruitMat = cropFruits.userData?.fruitMat as THREE.MeshStandardMaterial | undefined;
+        if (ar.cropFruits) {
+          const fruitMat = ar.cropFruits.userData?.fruitMat as THREE.MeshStandardMaterial | undefined;
           if (fruitMat) {
-            // Ripen organically from young green buds -> golden yellow -> lush ripe Mediterranean citrus-orange
             const ripenT = Math.min(1, Math.max(0, (p - 0.30) / 0.65));
             if (ripenT < 0.5) {
               fruitMat.color.copy(_fruitUnripeColor).lerp(_fruitMidColor, ripenT * 2);
             } else {
               fruitMat.color.copy(_fruitMidColor).lerp(_fruitRipeColor, (ripenT - 0.5) * 2);
             }
-            for (let ci = 0; ci < cropFruits.children.length; ci++) {
-              const child = cropFruits.children[ci];
+            for (let ci = 0; ci < ar.cropFruits.children.length; ci++) {
+              const child = ar.cropFruits.children[ci];
               const phase = (child.userData.phase as number) ?? 0;
               const startP = 0.24 + phase * 0.14;
               const tGrow = employed ? Math.min(1, Math.max(0, (p - startP) / 0.52)) : 0;
-              // Smoothstep curve for organic fruit swelling (no jarring pop)
               const smooth = tGrow * tGrow * (3 - 2 * tGrow);
               child.visible = smooth > 0.03;
-              if (child.visible) {
-                child.scale.setScalar(0.18 + smooth * 0.88);
-              }
+              if (child.visible) child.scale.setScalar(0.18 + smooth * 0.88);
             }
           } else {
             const fruitScale = employed ? 0.08 + Math.min(1, Math.max(0, (p - 0.1) / 0.9)) * 1.05 : 0.01;
-            for (let ci = 0; ci < cropFruits.children.length; ci++) {
-              cropFruits.children[ci].scale.setScalar(fruitScale);
+            for (let ci = 0; ci < ar.cropFruits.children.length; ci++) {
+              ar.cropFruits.children[ci].scale.setScalar(fruitScale);
             }
           }
         }
 
-        const basketFill = entry.group.getObjectByName('cropBasketFill');
-        if (basketFill) {
+        if (ar.cropBasketFill) {
           const fillLevel = Math.min(1, Math.max(b.outputBuffer > 0 ? 0.72 : 0.15, (p - 0.55) / 0.45));
-          basketFill.scale.set(1, 0.35 + fillLevel * 0.75, 1);
+          ar.cropBasketFill.scale.set(1, 0.35 + fillLevel * 0.75, 1);
         }
 
-        const livestock = entry.group.getObjectByName('farmLivestock');
-        if (livestock) {
-          for (let li = 0; li < livestock.children.length; li++) {
-            const pig = livestock.children[li];
+        if (ar.farmLivestock && animateVenues) {
+          for (let li = 0; li < ar.farmLivestock.children.length; li++) {
+            const pig = ar.farmLivestock.children[li];
             const baseX = (pig.userData.baseX as number) ?? pig.position.x;
             const baseZ = (pig.userData.baseZ as number) ?? pig.position.z;
             const baseRot = (pig.userData.baseRot as number) ?? pig.rotation.y;
@@ -3147,35 +3815,26 @@ export class RomanSceneController {
           }
         }
 
-        // Animated entertainment venue interiors (plays, gladiator duels, prowling lions, racing chariots)
-        // Strictly hidden (empty venue!) whenever unstaffed, lacking a feeder, or on fire.
-        const venueShow = entry.group.getObjectByName('venueShow');
-        if (venueShow) {
+        if (ar.venueShow) {
           const venueActive = employed && b.feederReady !== false && !b.onFire;
-          venueShow.visible = venueActive;
-          if (venueActive && simRunning) {
-            const actors = venueShow.getObjectByName('venueActors');
-            if (actors) {
-              for (let ai = 0; ai < actors.children.length; ai++) {
-                const act = actors.children[ai];
-                const baseX = (act.userData.baseX as number) ?? 0;
-                const phase = (act.userData.phase as number) ?? ai * 2.1;
-                const t = elapsed * 1.85 + phase + b.x * 0.2;
-                act.position.x = baseX + Math.sin(t * 0.72) * 0.28;
-                act.position.y = 0.64 + Math.abs(Math.sin(t * 1.9)) * 0.05;
-                act.rotation.y = Math.PI + Math.sin(t * 0.9) * 0.55;
-                const armL = act.getObjectByName('armL');
-                const armR = act.getObjectByName('armR');
-                if (armL) armL.rotation.x = -0.6 + Math.sin(t * 2.4) * 0.75;
-                if (armR) armR.rotation.x = -0.6 + Math.cos(t * 2.2) * 0.75;
-              }
+          ar.venueShow.visible = venueActive;
+          if (venueActive && simRunning && animateVenues) {
+            for (let ai = 0; ai < ar.venueActors.length; ai++) {
+              const { obj: act, armL, armR } = ar.venueActors[ai];
+              const baseX = (act.userData.baseX as number) ?? 0;
+              const phase = (act.userData.phase as number) ?? ai * 2.1;
+              const t = elapsed * 1.85 + phase + b.x * 0.2;
+              act.position.x = baseX + Math.sin(t * 0.72) * 0.28;
+              act.position.y = 0.64 + Math.abs(Math.sin(t * 1.9)) * 0.05;
+              act.rotation.y = Math.PI + Math.sin(t * 0.9) * 0.55;
+              if (armL) armL.rotation.x = -0.6 + Math.sin(t * 2.4) * 0.75;
+              if (armR) armR.rotation.x = -0.6 + Math.cos(t * 2.2) * 0.75;
             }
 
-            const glads = venueShow.getObjectByName('venueGladiators');
-            if (glads) {
+            if (ar.venueGladiators.length > 0) {
               const arenaFloorY = b.type === 'amphitheater' ? 0.37 : 0.46;
-              for (let gi = 0; gi < glads.children.length; gi++) {
-                const fighter = glads.children[gi];
+              for (let gi = 0; gi < ar.venueGladiators.length; gi++) {
+                const { obj: fighter, weapon, armR } = ar.venueGladiators[gi];
                 const pairIdx = (fighter.userData.pairIdx as number) ?? Math.floor(gi / 2);
                 const side = (fighter.userData.side as number) ?? (gi % 2 === 0 ? -1 : 1);
                 const radius = (fighter.userData.radius as number) ?? 0.6;
@@ -3191,53 +3850,42 @@ export class RomanSceneController {
                 fighter.position.z = fz;
                 fighter.position.y = arenaFloorY + Math.abs(Math.sin(duelT * 3.2)) * 0.055;
                 fighter.rotation.y = Math.atan2(cx - fx, cz - fz);
-                const weapon = fighter.getObjectByName('weapon');
-                const armR = fighter.getObjectByName('armR');
                 const swing = Math.sin(duelT * 3.8 + (side < 0 ? 0 : 1.7)) * 0.85;
                 if (weapon) weapon.rotation.x = -0.4 + swing;
                 if (armR) armR.rotation.x = -0.5 + swing;
               }
             }
 
-            const lions = venueShow.getObjectByName('venueLions');
-            if (lions) {
-              for (let li = 0; li < lions.children.length; li++) {
-                const lion = lions.children[li];
-                const phase = (lion.userData.phase as number) ?? li * Math.PI;
-                const rx = (lion.userData.rx as number) ?? 2.3;
-                const rz = (lion.userData.rz as number) ?? 1.7;
-                const a = elapsed * 0.72 + phase + b.x * 0.15;
-                const lx = Math.cos(a) * rx;
-                const lz = Math.sin(a) * rz;
-                lion.position.set(lx, 0.46 + Math.abs(Math.sin(a * 8)) * 0.045, lz);
-                lion.rotation.y = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
-              }
+            for (let li = 0; li < ar.venueLions.length; li++) {
+              const lion = ar.venueLions[li];
+              const phase = (lion.userData.phase as number) ?? li * Math.PI;
+              const rx = (lion.userData.rx as number) ?? 2.3;
+              const rz = (lion.userData.rz as number) ?? 1.7;
+              const a = elapsed * 0.72 + phase + b.x * 0.15;
+              const lx = Math.cos(a) * rx;
+              const lz = Math.sin(a) * rz;
+              lion.position.set(lx, 0.46 + Math.abs(Math.sin(a * 8)) * 0.045, lz);
+              lion.rotation.y = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
             }
 
-            const chariots = venueShow.getObjectByName('venueChariots');
-            if (chariots) {
-              for (let ci = 0; ci < chariots.children.length; ci++) {
-                const ch = chariots.children[ci];
-                const phase = (ch.userData.phase as number) ?? ci * 1.5;
-                const speed = (ch.userData.speed as number) ?? 0.85;
-                const rx = (ch.userData.rx as number) ?? 3.85;
-                const rz = (ch.userData.rz as number) ?? 2.0;
-                const a = elapsed * speed * 1.35 + phase + b.x * 0.1;
-                const cx = Math.cos(a) * rx;
-                const cz = Math.sin(a) * rz;
-                ch.position.set(cx, 0.3 + Math.abs(Math.sin(a * 10)) * 0.035, cz);
-                ch.rotation.y = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
-              }
+            for (let ci = 0; ci < ar.venueChariots.length; ci++) {
+              const ch = ar.venueChariots[ci];
+              const phase = (ch.userData.phase as number) ?? ci * 1.5;
+              const speed = (ch.userData.speed as number) ?? 0.85;
+              const rx = (ch.userData.rx as number) ?? 3.85;
+              const rz = (ch.userData.rz as number) ?? 2.0;
+              const a = elapsed * speed * 1.35 + phase + b.x * 0.1;
+              const cx = Math.cos(a) * rx;
+              const cz = Math.sin(a) * rz;
+              ch.position.set(cx, 0.3 + Math.abs(Math.sin(a * 10)) * 0.035, cz);
+              ch.rotation.y = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
             }
 
-            const crowd = venueShow.getObjectByName('venueCrowd');
-            if (crowd) {
-              for (let si = 0; si < crowd.children.length; si++) {
-                const sp = crowd.children[si];
-                const baseY = (sp.userData.baseY as number) ?? sp.position.y;
-                const phase = (sp.userData.phase as number) ?? si * 0.5;
-                sp.position.y = baseY + Math.max(0, Math.sin(elapsed * 4.2 + phase)) * 0.075;
-              }
+            for (let si = 0; si < ar.venueCrowd.length; si++) {
+              const sp = ar.venueCrowd[si];
+              const baseY = (sp.userData.baseY as number) ?? sp.position.y;
+              const phase = (sp.userData.phase as number) ?? si * 0.5;
+              sp.position.y = baseY + Math.max(0, Math.sin(elapsed * 4.2 + phase)) * 0.075;
             }
           }
         }
@@ -3245,6 +3893,10 @@ export class RomanSceneController {
     }
 
     const mood = this.callbacks.getLightingMood?.() ?? 'golden';
+    if (mood !== this.lastLightingMood) {
+      this.lastLightingMood = mood;
+      this.shadowDirty = true;
+    }
     const weather = state.weather ?? 'clear';
     let targetSunInt = 2.85;
     let targetHemiInt = 0.48;
@@ -3358,6 +4010,7 @@ export class RomanSceneController {
       this.sunLight.shadow.camera.top = shadowHalf;
       this.sunLight.shadow.camera.bottom = -shadowHalf;
       this.sunLight.shadow.camera.updateProjectionMatrix();
+      this.shadowDirty = true;
     }
     this.sunLight.target.position.set(snapX, 0, snapZ);
     this.sunLight.position.set(snapX + this.sunOffset.x, this.sunOffset.y, snapZ + this.sunOffset.z);
@@ -3393,7 +4046,12 @@ export class RomanSceneController {
       this.scene.fog.density += (targetFogDensity - this.scene.fog.density) * lk;
     }
 
-    this.syncBuildings(state);
+    // Hide sub-pixel alpha-blended tree contact shadow discs at strategic zoom-out distances
+    const showTreeDiscs = this.zoomDist <= 72;
+    if (this.interiorTreeMeshes) this.interiorTreeMeshes.shadowInst.visible = showTreeDiscs;
+    if (this.borderTreeShadowInst) this.borderTreeShadowInst.visible = showTreeDiscs;
+
+    this.syncBuildings(state, false);
     this.syncWalkers(state, elapsed);
     this.syncAnimals(state, elapsed);
     this.syncMaritime(state, elapsed);
@@ -3402,6 +4060,22 @@ export class RomanSceneController {
     this.updateOverlay(state);
     this.updateHoverPreview();
     this.updateCamera(rawDt, state);
+
+    // Zoom-adaptive shadow map updates: 60Hz zoomed in, dirty or ~15Hz while panning/zooming zoomed out
+    if (!this.isSoftwareGl) {
+      const camSig = `${snapX}_${snapZ}_${Math.round(shadowHalf)}`;
+      if (this.zoomDist <= 64) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.shadowDirty = false;
+        this.lastShadowUpdateMs = now;
+        this.lastShadowCamSig = camSig;
+      } else if (this.shadowDirty || (camSig !== this.lastShadowCamSig && now - this.lastShadowUpdateMs >= 65)) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.shadowDirty = false;
+        this.lastShadowUpdateMs = now;
+        this.lastShadowCamSig = camSig;
+      }
+    }
 
     this.renderer.render(this.scene, this.camera);
 
@@ -3428,24 +4102,40 @@ export class RomanSceneController {
     dom.removeEventListener('wheel', this.onWheel);
     dom.removeEventListener('contextmenu', this.onContextMenu);
 
-    for (const entry of this.buildingMeshes.values()) {
-      this.disposeGroupResources(entry.group);
-      this.scene.remove(entry.group);
+    for (const chunk of this.staticChunks.values()) {
+      this.disposeGroupResources(chunk.group);
+      this.scene.remove(chunk.group);
     }
-    this.buildingMeshes.clear();
+    this.staticChunks.clear();
+    this.dirtyChunks.clear();
+    for (const rec of this.buildingRecords.values()) {
+      disposeStaticBuckets(rec.staticBuckets);
+      if (rec.dynamicGroup) {
+        this.disposeGroupResources(rec.dynamicGroup);
+        this.scene.remove(rec.dynamicGroup);
+      }
+    }
+    this.buildingRecords.clear();
+    this.animatedBuildings.clear();
     for (const mesh of this.shipMeshes.values()) {
       this.disposeGroupResources(mesh);
       this.scene.remove(mesh);
     }
     this.shipMeshes.clear();
-    for (const mesh of this.walkerMeshes.values()) {
-      this.scene.remove(mesh);
+    for (const rec of this.walkerMeshes.values()) {
+      this.walkerDetailGroup.remove(rec.group);
     }
     this.walkerMeshes.clear();
-    for (const mesh of this.animalMeshes.values()) {
-      this.scene.remove(mesh);
+    for (const rec of this.animalMeshes.values()) {
+      this.animalDetailGroup.remove(rec.group);
     }
     this.animalMeshes.clear();
+    this.walkerLodBody.geometry.dispose();
+    (this.walkerLodBody.material as THREE.Material).dispose();
+    this.walkerLodBody.dispose();
+    this.walkerLodHead.geometry.dispose();
+    (this.walkerLodHead.material as THREE.Material).dispose();
+    this.walkerLodHead.dispose();
     for (const mesh of this.projectileMeshes.values()) {
       this.scene.remove(mesh);
     }
@@ -3460,7 +4150,17 @@ export class RomanSceneController {
       this.disposeGroupResources(child);
       this.terrainGroup.remove(child);
     }
+    this.staticPropsGroup = null;
     this.propsGroup = null;
+    this.interiorTreeMeshes = null;
+    this.interiorTreeTileSlots.clear();
+    this.interiorTreeMatrices = null;
+    this.interiorRockMeshes = null;
+    this.interiorRockTileSlots.clear();
+    this.interiorRockMatrices = null;
+    this.borderTreeShadowInst = null;
+    this.tilePropState = null;
+    this.terrainBlendImageData = null;
     this.terrainMesh = null;
     this.mapWaterMesh = null;
     this.seaMesh = null!;

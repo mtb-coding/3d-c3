@@ -362,51 +362,117 @@ export function buildCivicBuildingMesh(
       const sideCurbCenter = roadHalf + curbW + sideCurbLen / 2; // 0.96
       const curbEdge = roadHalf + curbW / 2; // 0.655
 
-      // Central flagstone junction pad
-      g.add(box(roadW, roadH, roadW, mat.roadStone, 0, roadH / 2, 0, false));
-      const armsCount = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
-      if (armsCount >= 3) {
-        // Subtle Roman crossroads medallion stone raised cleanly above roadH
-        g.add(cyl(0.28, 0.3, 0.025, 8, mat.travertine, 0, roadH + 0.014, 0, false));
-      }
+      const roadSlabBox = (
+        w: number,
+        h: number,
+        d: number,
+        material: THREE.Material,
+        x: number,
+        y: number,
+        z: number,
+      ): THREE.Mesh => {
+        const geo = new THREE.BoxGeometry(w, h, d);
+        const pos = geo.attributes.position as THREE.BufferAttribute;
+        const norm = geo.attributes.normal as THREE.BufferAttribute;
+        const uv = geo.attributes.uv as THREE.BufferAttribute;
+        for (let i = 0; i < pos.count; i++) {
+          const vx = pos.getX(i);
+          const vy = pos.getY(i);
+          const vz = pos.getZ(i);
+          const ny = norm.getY(i);
+          const nx = norm.getX(i);
+          if (Math.abs(ny) > 0.5) {
+            uv.setXY(i, (x + vx + halfTile) / S, (z + vz + halfTile) / S);
+          } else if (Math.abs(nx) > 0.5) {
+            uv.setXY(i, (z + vz + halfTile) / S, (y + vy) / S);
+          } else {
+            uv.setXY(i, (x + vx + halfTile) / S, (y + vy) / S);
+          }
+        }
+        uv.needsUpdate = true;
+        const mesh = new THREE.Mesh(geo, material);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        return mesh;
+      };
 
-      if (n) {
-        g.add(box(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, -armCenter, false));
-        g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, -sideCurbCenter, false));
-        g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, -sideCurbCenter, false));
-      } else {
-        g.add(box(roadW, curbH, curbW, mat.travertine, 0, curbH / 2, -curbEdge, false));
-      }
-      if (s) {
-        g.add(box(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, armCenter, false));
-        g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, sideCurbCenter, false));
-        g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, sideCurbCenter, false));
-      } else {
-        g.add(box(roadW, curbH, curbW, mat.travertine, 0, curbH / 2, curbEdge, false));
-      }
-      if (e) {
-        g.add(box(armLen, roadH, roadW, mat.roadStone, armCenter, roadH / 2, 0, false));
-        g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, -curbEdge, false));
-        g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, curbEdge, false));
-      } else {
-        g.add(box(curbW, curbH, roadW, mat.travertine, curbEdge, curbH / 2, 0, false));
-      }
-      if (w) {
-        g.add(box(armLen, roadH, roadW, mat.roadStone, -armCenter, roadH / 2, 0, false));
-        g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, -curbEdge, false));
-        g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, curbEdge, false));
-      } else {
-        g.add(box(curbW, curbH, roadW, mat.travertine, -curbEdge, curbH / 2, 0, false));
-      }
+      const footingW = 0.06;
+      const footingH = 0.045;
+      const footingEdge = curbEdge + curbW / 2 + footingW / 2;
 
-      // Four exact non-overlapping corner curb stones at (±curbEdge, ±curbEdge)
-      for (const [cx, cz] of [
-        [-curbEdge, -curbEdge],
-        [curbEdge, -curbEdge],
-        [-curbEdge, curbEdge],
-        [curbEdge, curbEdge],
-      ]) {
-        g.add(box(curbW, curbH, curbW, mat.travertine, cx, curbH / 2, cz, false));
+      if (n && s && !e && !w) {
+        // Straight N–S road: 1 continuous paving slab + 2 travertine curb rails + 2 low dark-stone curb footings
+        g.add(roadSlabBox(roadW, roadH, S, mat.roadStone, 0, roadH / 2, 0));
+        g.add(box(curbW, curbH, S, mat.travertine, -curbEdge, curbH / 2, 0, false));
+        g.add(box(curbW, curbH, S, mat.travertine, curbEdge, curbH / 2, 0, false));
+        g.add(box(footingW, footingH, S, mat.stoneDark, -footingEdge, footingH / 2, 0, false));
+        g.add(box(footingW, footingH, S, mat.stoneDark, footingEdge, footingH / 2, 0, false));
+      } else if (e && w && !n && !s) {
+        // Straight E–W road: 1 continuous paving slab + 2 travertine curb rails + 2 low dark-stone curb footings
+        g.add(roadSlabBox(S, roadH, roadW, mat.roadStone, 0, roadH / 2, 0));
+        g.add(box(S, curbH, curbW, mat.travertine, 0, curbH / 2, -curbEdge, false));
+        g.add(box(S, curbH, curbW, mat.travertine, 0, curbH / 2, curbEdge, false));
+        g.add(box(S, footingH, footingW, mat.stoneDark, 0, footingH / 2, -footingEdge, false));
+        g.add(box(S, footingH, footingW, mat.stoneDark, 0, footingH / 2, footingEdge, false));
+      } else {
+        // Central flagstone junction pad + arms with seamless tile-continuous UVs
+        g.add(roadSlabBox(roadW, roadH, roadW, mat.roadStone, 0, roadH / 2, 0));
+        const armsCount = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
+        if (armsCount >= 3) {
+          // Subtle Roman crossroads medallion stone raised cleanly above roadH
+          g.add(cyl(0.28, 0.3, 0.025, 8, mat.travertine, 0, roadH + 0.014, 0, false));
+        }
+
+        // Merge uninterrupted full closed curbs clamped cleanly to the outer corner bounds (zero protrusion, zero overlap)
+        const outerCurb = roadHalf + curbW; // 0.72
+        if (!n) {
+          const xMin = w ? -halfTile : -outerCurb;
+          const xMax = e ? halfTile : outerCurb;
+          g.add(box(xMax - xMin, curbH, curbW, mat.travertine, (xMin + xMax) / 2, curbH / 2, -curbEdge, false));
+        }
+        if (!s) {
+          const xMin = w ? -halfTile : -outerCurb;
+          const xMax = e ? halfTile : outerCurb;
+          g.add(box(xMax - xMin, curbH, curbW, mat.travertine, (xMin + xMax) / 2, curbH / 2, curbEdge, false));
+        }
+        if (!e) {
+          const zMin = n ? -halfTile : -roadHalf;
+          const zMax = s ? halfTile : roadHalf;
+          g.add(box(curbW, curbH, zMax - zMin, mat.travertine, curbEdge, curbH / 2, (zMin + zMax) / 2, false));
+        }
+        if (!w) {
+          const zMin = n ? -halfTile : -roadHalf;
+          const zMax = s ? halfTile : roadHalf;
+          g.add(box(curbW, curbH, zMax - zMin, mat.travertine, -curbEdge, curbH / 2, (zMin + zMax) / 2, false));
+        }
+
+        if (n) {
+          g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, -armCenter));
+          if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, -sideCurbCenter, false));
+          if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, -sideCurbCenter, false));
+        }
+        if (s) {
+          g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, armCenter));
+          if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, sideCurbCenter, false));
+          if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, sideCurbCenter, false));
+        }
+        if (e) {
+          g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, armCenter, roadH / 2, 0));
+          if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, -curbEdge, false));
+          if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, curbEdge, false));
+        }
+        if (w) {
+          g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, -armCenter, roadH / 2, 0));
+          if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, -curbEdge, false));
+          if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, curbEdge, false));
+        }
+
+        // Corner curb stones only where both adjacent edges are open (closed edges already span the corner)
+        if (n && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, -curbEdge, false));
+        if (n && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, -curbEdge, false));
+        if (s && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, curbEdge, false));
+        if (s && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, curbEdge, false));
       }
 
       if (hasAqueduct) {

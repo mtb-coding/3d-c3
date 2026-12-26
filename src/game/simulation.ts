@@ -299,6 +299,8 @@ export function generateWalkerThought(state: GameState, role: WalkerRole): strin
       return 'Sound the tibiae! The whole Forum celebrates the blessed Pantheon!';
     case 'immigrant':
       return 'We heard Aurelia has clean fountains, work, and low taxes—we came to settle!';
+    case 'emigrant':
+      return 'Our home fell into decline — we must leave this province in search of shelter.';
     case 'labor_seeker':
       return 'Seeking able hands to staff the workshops and civic posts!';
     case 'rioter':
@@ -467,6 +469,7 @@ export function recomputeCityFields(state: GameState): void {
     const t = state.tiles[i];
     t.waterCoverage = 0;
     t.aqueductPowered = false;
+    t.reservoirPiped = false;
     t.desirability =
       t.terrain === 'coast'
         ? 4
@@ -629,7 +632,7 @@ export function recomputeCityFields(state: GameState): void {
       }
     }
 
-    // Water structures (authentic Caesar 3 piping!)
+    // Water structures (authentic Caesar 3 piping: reservoirs supply pipe pressure only, wells & fountains supply house water!)
     if (b.type === 'reservoir' && b.watered && !b.onFire) {
       const r = def.serviceRadius;
       for (let dz = -r; dz <= r + (sz - 1); dz++) {
@@ -638,9 +641,8 @@ export function recomputeCityFields(state: GameState): void {
           const nz = b.z + dz;
           if (!inBounds(nx, nz, n)) continue;
           const dist = Math.hypot(nx - cx, nz - cz);
-          if (dist > r + 0.45) continue;
-          const tile = state.tiles[tileIndex(nx, nz, n)];
-          tile.waterCoverage = Math.max(tile.waterCoverage, Math.round(92 * (1 - dist / (r + 2.5))));
+          if (dist > r + 0.5) continue;
+          state.tiles[tileIndex(nx, nz, n)].reservoirPiped = true;
         }
       }
       continue;
@@ -866,6 +868,111 @@ export function getDebtLimit(state: GameState): number {
   return state.endless ? -5000 : DEBT_LIMIT;
 }
 
+function validateAqueductRoadCrossing(
+  state: GameState,
+  type: BuildingType,
+  x: number,
+  z: number,
+  existing: BuildingEntity | null | undefined,
+): { ok: boolean; reason?: string } {
+  const n = state.gridSize;
+  const byId = new Map<string, BuildingEntity>();
+  for (const b of state.buildings) byId.set(b.id, b);
+
+  const isRoadLikeType = (t: BuildingType): boolean =>
+    t === 'road' || t === 'plaza' || t === 'roadblock' || t === 'gatehouse' || BRIDGE_TYPES.has(t);
+  const isRoadLikeAt = (tx: number, tz: number): boolean => {
+    if (!inBounds(tx, tz, n)) return false;
+    const bid = state.tiles[tileIndex(tx, tz, n)].buildingId;
+    if (!bid) return false;
+    const nb = byId.get(bid);
+    return Boolean(nb && isRoadLikeType(nb.type));
+  };
+  const isAqueductLikeAt = (tx: number, tz: number): boolean => {
+    if (!inBounds(tx, tz, n)) return false;
+    const nt = state.tiles[tileIndex(tx, tz, n)];
+    if (nt.hasAqueduct) return true;
+    if (!nt.buildingId) return false;
+    const nb = byId.get(nt.buildingId);
+    return Boolean(nb && (nb.type === 'aqueduct' || nb.type === 'reservoir'));
+  };
+
+  const getAxes = (
+    tx: number,
+    tz: number,
+    extraRoad?: [number, number],
+    extraAq?: [number, number],
+  ) => {
+    const roadAt = (cx: number, cz: number) =>
+      (extraRoad !== undefined && cx === extraRoad[0] && cz === extraRoad[1]) || isRoadLikeAt(cx, cz);
+    const aqAt = (cx: number, cz: number) =>
+      (extraAq !== undefined && cx === extraAq[0] && cz === extraAq[1]) || isAqueductLikeAt(cx, cz);
+    return {
+      roadNS: roadAt(tx, tz - 1) || roadAt(tx, tz + 1),
+      roadEW: roadAt(tx - 1, tz) || roadAt(tx + 1, tz),
+      aqNS: aqAt(tx, tz - 1) || aqAt(tx, tz + 1),
+      aqEW: aqAt(tx - 1, tz) || aqAt(tx + 1, tz),
+    };
+  };
+
+  // Case 1: Placing an aqueduct on top of an existing 1x1 road or plaza
+  if (type === 'aqueduct' && existing && (existing.type === 'road' || existing.type === 'plaza')) {
+    if ((existing.size ?? 1) > 1) return { ok: false, reason: 'Aqueducts cannot cross 2×2 plazas' };
+    const { roadNS, roadEW, aqNS, aqEW } = getAxes(x, z);
+    if (roadNS && roadEW) return { ok: false, reason: 'Aqueducts can only cross straight roads' };
+    if ((roadNS && aqNS) || (roadEW && aqEW)) {
+      return { ok: false, reason: 'Aqueduct must cross road perpendicularly' };
+    }
+    if (aqNS && aqEW) return { ok: false, reason: 'Aqueducts cannot turn on top of a road' };
+  }
+
+  // Case 2: Placing a road or 1x1 plaza across an existing standalone aqueduct
+  if ((type === 'road' || type === 'plaza') && existing && existing.type === 'aqueduct') {
+    const { roadNS, roadEW, aqNS, aqEW } = getAxes(x, z);
+    if (aqNS && aqEW) return { ok: false, reason: 'Roads can only cross straight aqueducts' };
+    if ((aqNS && roadNS) || (aqEW && roadEW)) {
+      return { ok: false, reason: 'Road must cross aqueduct perpendicularly' };
+    }
+    if (roadNS && roadEW) return { ok: false, reason: 'Roads can only cross straight aqueducts' };
+  }
+
+  // Case 3: Placing a road-like tile or aqueduct adjacent to an existing crossing tile (hasAqueduct === true)
+  const placingRoad = isRoadLikeType(type);
+  const placingAq = type === 'aqueduct';
+  if (placingRoad || placingAq) {
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    for (const [dx, dz] of dirs) {
+      const nx = x + dx;
+      const nz = z + dz;
+      if (!inBounds(nx, nz, n)) continue;
+      const nt = state.tiles[tileIndex(nx, nz, n)];
+      if (!nt.hasAqueduct || !nt.buildingId) continue;
+      const { roadNS, roadEW, aqNS, aqEW } = getAxes(
+        nx,
+        nz,
+        placingRoad ? [x, z] : undefined,
+        placingAq ? [x, z] : undefined,
+      );
+      if (placingRoad) {
+        if ((roadNS && roadEW) || (roadNS && aqNS) || (roadEW && aqEW)) {
+          return { ok: false, reason: 'Cannot bend road at aqueduct crossing' };
+        }
+      } else if (placingAq) {
+        if ((aqNS && aqEW) || (aqNS && roadNS) || (aqEW && roadEW)) {
+          return { ok: false, reason: 'Aqueduct must cross road perpendicularly' };
+        }
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
 export function canPlaceBuilding(
   state: GameState,
   type: BuildingType,
@@ -945,13 +1052,39 @@ export function canPlaceBuilding(
         type === 'aqueduct' &&
         existing &&
         (existing.type === 'road' || existing.type === 'plaza') &&
+        (existing.size ?? 1) === 1 &&
+        !tile.hasAqueduct;
+      const canRoadCrossAqueduct =
+        footprint === 1 &&
+        (type === 'road' || type === 'plaza') &&
+        existing &&
+        existing.type === 'aqueduct' &&
         !tile.hasAqueduct;
 
-      if (tile.buildingId && !canUpgradeRoad && !canUpgradeBridge && !canAqueductCrossRoad) {
+      if (
+        tile.buildingId &&
+        !canUpgradeRoad &&
+        !canUpgradeBridge &&
+        !canAqueductCrossRoad &&
+        !canRoadCrossAqueduct
+      ) {
         return {
           ok: false,
           reason: footprint > 1 ? `Needs open ${footprint}×${footprint} plot` : 'Tile occupied',
         };
+      }
+
+      if (
+        footprint === 1 &&
+        (type === 'aqueduct' ||
+          type === 'road' ||
+          type === 'plaza' ||
+          type === 'roadblock' ||
+          type === 'gatehouse' ||
+          isBridge)
+      ) {
+        const crossCheck = validateAqueductRoadCrossing(state, type, tx, tz, existing);
+        if (!crossCheck.ok) return crossCheck;
       }
 
       if (isBridge) {
@@ -1186,7 +1319,15 @@ export function placeBuilding(
     }
   }
 
-  // Replace underlying road if upgrading road -> plaza/roadblock/gatehouse
+  // Classic Caesar 3: Road or 1×1 Plaza crossing perpendicularly under a straight standalone Aqueduct!
+  if ((type === 'road' || type === 'plaza') && tile.buildingId) {
+    const existingAq = state.buildings.find((b) => b.id === tile.buildingId);
+    if (existingAq && existingAq.type === 'aqueduct' && !tile.hasAqueduct) {
+      tile.hasAqueduct = true;
+    }
+  }
+
+  // Replace underlying road if upgrading road -> plaza/roadblock/gatehouse (or aqueduct -> road/plaza crossing)
   if (footprint === 1 && tile.buildingId) {
     const idx = state.buildings.findIndex((b) => b.id === tile.buildingId);
     if (idx !== -1) state.buildings.splice(idx, 1);
@@ -1319,9 +1460,10 @@ export function placeBuilding(
     for (const item of state.buildings) byId.set(item.id, item);
     const adj = getAdjacentRoadsForBuilding(state, resultBuilding, true, byId);
     if (adj.length > 0 && state.walkers.filter((w) => w.role === 'labor_seeker' && !w.koTimer).length < 24) {
+      const maxLaborSteps = getMaxLaborWalkSteps(state.gridSize);
       spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, resultBuilding.id, {
-        stepsRemaining: MAX_LABOR_WALK_STEPS,
-        maxSteps: MAX_LABOR_WALK_STEPS,
+        stepsRemaining: maxLaborSteps,
+        maxSteps: maxLaborSteps,
       });
     }
   }
@@ -1355,6 +1497,9 @@ function removeBoatsForWharf(state: GameState, b: BuildingEntity): void {
 function destroyBuildingByEnemy(state: GameState, b: BuildingEntity, leaveRuins: boolean): void {
   const idx = state.buildings.findIndex((item) => item.id === b.id);
   if (idx === -1) return;
+  if (b.type === 'house' && b.residents > 0) {
+    spawnEmigrantsFromBuilding(state, b, b.residents);
+  }
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
   state.buildings.splice(idx, 1);
   deductBuildingStorageFromStockpile(state, b);
@@ -1418,6 +1563,9 @@ function destroyBuildingByEnemy(state: GameState, b: BuildingEntity, leaveRuins:
 export function convertBuildingToRuins(state: GameState, b: BuildingEntity, reason: 'fire' | 'collapse'): void {
   const idx = state.buildings.findIndex((item) => item.id === b.id);
   if (idx === -1 || b.type === 'ruins') return;
+  if (b.type === 'house' && b.residents > 0) {
+    spawnEmigrantsFromBuilding(state, b, b.residents);
+  }
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
   state.buildings.splice(idx, 1);
   deductBuildingStorageFromStockpile(state, b);
@@ -1503,6 +1651,9 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
     return { ok: false, refund: 0 };
   }
   const b = state.buildings[idx];
+  if (b.type === 'house' && b.residents > 0) {
+    spawnEmigrantsFromBuilding(state, b, b.residents);
+  }
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
   const refundMult = b.type === 'garden' || b.type === 'plaza' ? sz * sz : 1;
   let refund = Math.round(BUILDINGS[b.type].cost * 0.4 * refundMult);
@@ -1554,19 +1705,25 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
 }
 
 export const MAX_LABOR_WALK_STEPS = 44;
+export const HOUSE_DOWNGRADE_GRACE_SEC = 12;
+export const HOUSE_DOWNGRADE_CASCADE_SEC = 6;
+
+export function getMaxLaborWalkSteps(gridSize: number): number {
+  return gridSize >= 96 ? 66 : gridSize >= 80 ? 55 : MAX_LABOR_WALK_STEPS;
+}
 
 /**
  * Pure Caesar III road-network commute efficiency curve.
  * Nearby workers (<=14 road tiles) work at 100%; moderate commutes (15..28) taper to 70%;
- * distant workplaces (29..44 road tiles) drop down to 35% efficiency.
+ * distant workplaces (29..maxSteps road tiles) drop down to 35% efficiency.
  */
-export function computeLaborEfficiency(roadSteps: number): number {
+export function computeLaborEfficiency(roadSteps: number, maxSteps = MAX_LABOR_WALK_STEPS): number {
   if (roadSteps <= 14) return 1.0;
   if (roadSteps <= 28) {
     return Number((1.0 - ((roadSteps - 14) / 14) * 0.3).toFixed(3));
   }
-  const clamped = Math.min(MAX_LABOR_WALK_STEPS, roadSteps);
-  return Number((0.7 - ((clamped - 28) / (MAX_LABOR_WALK_STEPS - 28)) * 0.35).toFixed(3));
+  const clamped = Math.min(maxSteps, roadSteps);
+  return Number((0.7 - ((clamped - 28) / Math.max(1, maxSteps - 28)) * 0.35).toFixed(3));
 }
 
 export function allocateWorkforce(state: GameState): void {
@@ -1645,10 +1802,11 @@ export function allocateWorkforce(state: GameState): void {
     [0, 1],
     [0, -1],
   ];
+  const maxLaborSteps = getMaxLaborWalkSteps(state.gridSize);
   while (head < bfsQueue.length) {
     const curIdx = bfsQueue[head++];
     const d = laborRoadDist.get(curIdx) ?? 0;
-    if (d >= MAX_LABOR_WALK_STEPS) continue;
+    if (d >= maxLaborSteps) continue;
     const cx = curIdx % n;
     const cz = (curIdx - cx) / n;
     for (const [dx, dz] of dirs) {
@@ -1708,11 +1866,11 @@ export function allocateWorkforce(state: GameState): void {
     b.hasLaborAccess = b.roadConnected && (connectedToHousing || (b.laborAccessTimer ?? 0) > 0);
     if (connectedToHousing) {
       b.laborDistance = minRoadSteps;
-      b.laborEfficiency = computeLaborEfficiency(minRoadSteps);
+      b.laborEfficiency = computeLaborEfficiency(minRoadSteps, maxLaborSteps);
     } else if (b.hasLaborAccess) {
       const walkedDist = b.laborDistance ?? 30;
       b.laborDistance = walkedDist;
-      b.laborEfficiency = computeLaborEfficiency(walkedDist);
+      b.laborEfficiency = computeLaborEfficiency(walkedDist, maxLaborSteps);
     } else {
       b.laborDistance = undefined;
       b.laborEfficiency = 0;
@@ -1884,11 +2042,28 @@ export function getHouseDowngradeRisks(state: GameState, house: BuildingEntity):
   if (curr.needsFountainWater && cov.waterCoverage < 40) risks.push('Lost Fountain water');
   else if (curr.needsWater && cov.waterCoverage <= 5) risks.push('No water');
   if (curr.needsFood && house.foodStock <= 0) risks.push('No food');
+  if (curr.minFoodTypes >= 2 && (house.foodTypes?.length ?? 0) < curr.minFoodTypes) {
+    risks.push(`Need ${curr.minFoodTypes} food types`);
+  }
+  if (curr.needsPottery && house.potteryStock <= 0) risks.push('No Pottery');
+  if (curr.needsFurniture && (house.furnitureStock ?? 0) <= 0) risks.push('No Furniture');
+  if (curr.needsOil && house.oilStock <= 0) risks.push('No Olive Oil');
+  if (curr.needsWine && house.wineStock <= 0) risks.push('No Wine');
+  if (curr.needsReligion && !cov.religionCoverage) risks.push('Lost Temple');
+  if (curr.minGods >= 2 && getServedGodsCount(state) < curr.minGods) {
+    risks.push(`Need ${curr.minGods} gods served`);
+  }
+  if (curr.needsBath && !cov.bathCoverage) risks.push('Lost Baths');
+  if (curr.needsBarber && !cov.barberCoverage) risks.push('Lost Barber');
+  if (curr.needsHealth && !cov.healthCoverage) risks.push('Lost Doctor');
+  if (curr.needsHospital && !cov.hospitalCoverage) risks.push('Lost Hospital');
+  if (curr.needsSchool && !cov.schoolCoverage) risks.push('Lost School');
+  if (curr.needsEducation && !cov.educationCoverage) risks.push('Lost Academy');
+  if (curr.needsEntertainment && !cov.entertainmentCoverage) risks.push('Lost Entertainment');
+  if (curr.needsGrandEntertainment && !cov.grandEntertainmentCoverage) risks.push('Lost Grand Venue');
   if (cov.desirability < curr.minDesirability - 8) risks.push('Low appeal');
   if (house.crimeRisk >= 78) risks.push('High crime');
   if (house.happiness < 26) risks.push('Low happiness');
-  if (curr.needsReligion && !cov.religionCoverage) risks.push('Lost Temple');
-  if (curr.needsBath && !cov.bathCoverage) risks.push('Lost Baths');
   return risks;
 }
 
@@ -1933,6 +2108,151 @@ function spawnWalker(
   return walker;
 }
 
+function findNextRoadStepBfs(
+  state: GameState,
+  startX: number,
+  startZ: number,
+  goalCheck: (gx: number, gz: number) => boolean,
+  maxSteps: number,
+  byId: Map<string, BuildingEntity>,
+): { x: number; z: number } | null {
+  const n = state.gridSize;
+  const startIdx = tileIndex(startX, startZ, n);
+  const visited = new Set<number>([startIdx]);
+  const parent = new Map<number, number>();
+  const dist = new Map<number, number>([[startIdx, 0]]);
+  const queue: number[] = [startIdx];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  let head = 0;
+  let goalIdx = -1;
+  while (head < queue.length) {
+    const curIdx = queue[head++];
+    const d = dist.get(curIdx) ?? 0;
+    const cx = curIdx % n;
+    const cz = (curIdx - cx) / n;
+    if (d > 0 && goalCheck(cx, cz)) {
+      goalIdx = curIdx;
+      break;
+    }
+    if (d >= maxSteps) continue;
+    for (const [dx, dz] of dirs) {
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (!inBounds(nx, nz, n)) continue;
+      const nIdx = tileIndex(nx, nz, n);
+      if (visited.has(nIdx)) continue;
+      const bid = state.tiles[nIdx].buildingId;
+      if (!bid) continue;
+      const nb = byId.get(bid);
+      if (!nb || !isWalkableRoadType(nb.type)) continue;
+      visited.add(nIdx);
+      parent.set(nIdx, curIdx);
+      dist.set(nIdx, d + 1);
+      queue.push(nIdx);
+    }
+  }
+
+  if (goalIdx === -1) return null;
+  let stepIdx = goalIdx;
+  while (parent.has(stepIdx) && parent.get(stepIdx) !== startIdx) {
+    stepIdx = parent.get(stepIdx)!;
+  }
+  const sx = stepIdx % n;
+  const sz = (stepIdx - sx) / n;
+  return { x: sx, z: sz };
+}
+
+function findReachableOpenHouse(
+  state: GameState,
+  startX: number,
+  startZ: number,
+  byId: Map<string, BuildingEntity>,
+): { target: BuildingEntity | null; hasVacant: boolean; openSlots: number } {
+  const n = state.gridSize;
+  const maxSteps = n * 3;
+  const visited = new Set<number>();
+  const queue: { x: number; z: number; d: number }[] = [];
+  if (inBounds(startX, startZ, n)) {
+    visited.add(tileIndex(startX, startZ, n));
+    queue.push({ x: startX, z: startZ, d: 0 });
+  }
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const seenHouses = new Set<string>();
+  let firstVacant: BuildingEntity | null = null;
+  let firstOpen: BuildingEntity | null = null;
+  let openSlots = 0;
+
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    // Scan Chebyshev distance <= 2 for vacant lots or open houses
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const hx = cur.x + dx;
+        const hz = cur.z + dz;
+        if (!inBounds(hx, hz, n)) continue;
+        const bid = state.tiles[tileIndex(hx, hz, n)].buildingId;
+        if (!bid || seenHouses.has(bid)) continue;
+        const hb = byId.get(bid);
+        if (!hb || hb.type !== 'house') continue;
+        seenHouses.add(bid);
+        if (hb.houseTier === 0) {
+          if (!firstVacant) firstVacant = hb;
+          openSlots += 4;
+        } else if (hb.happiness >= 48 && (hb.plagueSeverity ?? 0) < 20) {
+          const cap = getHouseMaxResidents(hb);
+          const room = cap - hb.residents;
+          if (room > 0) {
+            if (!firstOpen) firstOpen = hb;
+            openSlots += room;
+          }
+        }
+      }
+    }
+    if (cur.d >= maxSteps) continue;
+    for (const [dx, dz] of dirs) {
+      const nx = cur.x + dx;
+      const nz = cur.z + dz;
+      if (!inBounds(nx, nz, n)) continue;
+      const nIdx = tileIndex(nx, nz, n);
+      if (visited.has(nIdx)) continue;
+      const bid = state.tiles[nIdx].buildingId;
+      if (!bid) continue;
+      const nb = byId.get(bid);
+      if (!nb || !isWalkableRoadType(nb.type)) continue;
+      visited.add(nIdx);
+      queue.push({ x: nx, z: nz, d: cur.d + 1 });
+    }
+  }
+  return { target: firstVacant ?? firstOpen, hasVacant: firstVacant !== null, openSlots };
+}
+
+function spawnEmigrantsFromBuilding(state: GameState, b: BuildingEntity, count: number): void {
+  if (count <= 0) return;
+  const activeEmigrants = state.walkers.filter((w) => w.role === 'emigrant' && !w.koTimer).length;
+  if (activeEmigrants >= 16) return;
+  const road = getAdjacentRoadsForBuilding(state, b, false)[0] ?? { x: b.x, z: b.z };
+  const xp = state.exitPoint ?? { x: state.gridSize - 1, z: Math.round(state.gridSize * 0.48) };
+  spawnWalker(state, 'emigrant', road.x, road.z, null, {
+    speed: 2.6,
+    partySize: count,
+    destX: xp.x,
+    destZ: xp.z,
+    stepsRemaining: state.gridSize * 3 + 24,
+  });
+}
+
 export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: number; z: number } | null {
   const gx = Math.round(w.x);
   const gz = Math.round(w.z);
@@ -1942,9 +2262,84 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
   const nonBacktrack = adj.filter((r) => !(r.x === w.prevX && r.z === w.prevZ));
   const pool = nonBacktrack.length > 0 ? nonBacktrack : adj;
 
-  // Point-to-point steering: Cart Pushers, Market Buyers, and Immigrants route purposefully along roads!
+  // True road-graph BFS steering for Immigrants & fleeing Emigrants (ignores roadblocks)
+  if (w.role === 'immigrant' || w.role === 'emigrant') {
+    const byId = new Map<string, BuildingEntity>();
+    for (const b of state.buildings) byId.set(b.id, b);
+    const maxSteps = state.gridSize * 3;
+    const isNear = (rx: number, rz: number, hx: number, hz: number, sz = 1) =>
+      Math.max(0, hx - rx, rx - (hx + sz - 1)) <= 2 &&
+      Math.max(0, hz - rz, rz - (hz + sz - 1)) <= 2;
+
+    if (w.role === 'emigrant') {
+      const xp = state.exitPoint ?? { x: state.gridSize - 1, z: Math.round(state.gridSize * 0.48) };
+      const step = findNextRoadStepBfs(
+        state,
+        gx,
+        gz,
+        (rx, rz) => Math.max(Math.abs(rx - xp.x), Math.abs(rz - xp.z)) <= 2,
+        maxSteps,
+        byId,
+      );
+      if (step) return step;
+    } else {
+      let destHouse = w.destBuildingId ? byId.get(w.destBuildingId) : undefined;
+      const destStillOpen =
+        destHouse &&
+        destHouse.type === 'house' &&
+        (destHouse.houseTier === 0 || (destHouse.happiness >= 45 && destHouse.residents < getHouseMaxResidents(destHouse)));
+      if (!destStillOpen) {
+        const nextOpen = findReachableOpenHouse(state, gx, gz, byId);
+        destHouse = nextOpen.target ?? undefined;
+        if (destHouse) {
+          w.destBuildingId = destHouse.id;
+          w.destX = destHouse.x;
+          w.destZ = destHouse.z;
+        }
+      }
+      if (destHouse) {
+        const sz = destHouse.size ?? 1;
+        const hx = destHouse.x;
+        const hz = destHouse.z;
+        const step = findNextRoadStepBfs(
+          state,
+          gx,
+          gz,
+          (rx, rz) => isNear(rx, rz, hx, hz, sz),
+          maxSteps,
+          byId,
+        );
+        if (step) return step;
+      } else if (w.destX !== undefined && w.destZ !== undefined) {
+        const tx = w.destX;
+        const tz = w.destZ;
+        const step = findNextRoadStepBfs(
+          state,
+          gx,
+          gz,
+          (rx, rz) => Math.max(Math.abs(rx - tx), Math.abs(rz - tz)) <= 2,
+          maxSteps,
+          byId,
+        );
+        if (step) return step;
+      }
+      // If no open houses remain, steer toward the exit highway to depart cleanly
+      const xp = state.exitPoint ?? { x: state.gridSize - 1, z: Math.round(state.gridSize * 0.48) };
+      const exitStep = findNextRoadStepBfs(
+        state,
+        gx,
+        gz,
+        (rx, rz) => Math.max(Math.abs(rx - xp.x), Math.abs(rz - xp.z)) <= 2,
+        maxSteps,
+        byId,
+      );
+      if (exitStep) return exitStep;
+    }
+  }
+
+  // Point-to-point steering: Cart Pushers and Market Buyers route purposefully along roads!
   if (
-    (w.role === 'cart_pusher' || w.role === 'market_buyer' || w.role === 'immigrant') &&
+    (w.role === 'cart_pusher' || w.role === 'market_buyer' || w.role === 'immigrant' || w.role === 'emigrant') &&
     w.destX !== undefined &&
     w.destZ !== undefined
   ) {
@@ -2053,6 +2448,14 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   const gx = Math.round(w.x);
   const gz = Math.round(w.z);
   const freePortMult = hasEdict(state, 'free_port') ? 0.85 : 1.0;
+
+  if (w.role === 'emigrant') {
+    const xp = state.exitPoint ?? { x: state.gridSize - 1, z: Math.round(state.gridSize * 0.48) };
+    if (Math.hypot(gx - xp.x, gz - xp.z) <= 2.2) {
+      w.stepsRemaining = 0;
+    }
+    return;
+  }
 
   // Complete point-to-point Cart Pusher delivery OR workshop raw-input fetch on arrival
   if (w.role === 'cart_pusher' && w.destX !== undefined && w.destZ !== undefined) {
@@ -2184,14 +2587,15 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         b.residents > 0
       ) {
         if (homeBuilding) {
-          const walked = Math.max(0, (w.maxSteps ?? MAX_LABOR_WALK_STEPS) - w.stepsRemaining);
+          const maxLaborSteps = getMaxLaborWalkSteps(state.gridSize);
+          const walked = Math.max(0, (w.maxSteps ?? maxLaborSteps) - w.stepsRemaining);
           homeBuilding.hasLaborAccess = true;
           homeBuilding.laborAccessTimer = 110;
           homeBuilding.laborDistance =
             homeBuilding.laborDistance !== undefined
               ? Math.min(homeBuilding.laborDistance, walked)
               : walked;
-          homeBuilding.laborEfficiency = computeLaborEfficiency(homeBuilding.laborDistance);
+          homeBuilding.laborEfficiency = computeLaborEfficiency(homeBuilding.laborDistance, maxLaborSteps);
           allocateWorkforce(state);
         }
         w.stepsRemaining = 0;
@@ -2218,22 +2622,36 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         state.nativeHarmony = Math.min(100, (state.nativeHarmony ?? 55) + 8);
         state.ratings.peace = Math.min(100, state.ratings.peace + 1);
       } else if (w.role === 'immigrant' && b.type === 'house') {
+        const remaining = w.partySize ?? 4;
+        if (remaining <= 0) {
+          w.stepsRemaining = 0;
+          return;
+        }
         if (b.houseTier === 0) {
           b.houseTier = 1;
-          b.residents = 4;
+          const settled = Math.min(getHouseMaxResidents(b), remaining);
+          b.residents = settled;
           b.happiness = 72;
           b.foodStock = 18;
           b.foodTypes = [];
-          w.stepsRemaining = 0;
+          w.partySize = remaining - settled;
           allocateWorkforce(state);
-          return;
+          if (w.partySize <= 0) {
+            w.stepsRemaining = 0;
+            return;
+          }
+          continue;
         }
         const cap = getHouseMaxResidents(b);
         if (b.residents < cap && b.happiness >= 45) {
-          b.residents = Math.min(cap, b.residents + 2);
-          w.stepsRemaining = 0;
+          const added = Math.min(cap - b.residents, remaining);
+          b.residents += added;
+          w.partySize = remaining - added;
           allocateWorkforce(state);
-          return;
+          if (w.partySize <= 0) {
+            w.stepsRemaining = 0;
+            return;
+          }
         }
       } else if (w.role === 'rioter' && b.type === 'house' && b.houseTier >= 1) {
         b.crimeRisk = Math.min(100, b.crimeRisk + 12);
@@ -2378,9 +2796,10 @@ function stepWalkers(state: GameState, dt: number): void {
           adj.length > 0 &&
           state.walkers.filter((w) => w.role === 'labor_seeker' && !w.koTimer).length < 20
         ) {
+          const maxLaborSteps = getMaxLaborWalkSteps(state.gridSize);
           spawnWalker(state, 'labor_seeker', adj[0].x, adj[0].z, b.id, {
-            stepsRemaining: MAX_LABOR_WALK_STEPS,
-            maxSteps: MAX_LABOR_WALK_STEPS,
+            stepsRemaining: maxLaborSteps,
+            maxSteps: maxLaborSteps,
           });
         }
         if (b.workers < Math.max(1, Math.floor(def.workersRequired * 0.2))) {
@@ -2590,33 +3009,60 @@ function stepWalkers(state: GameState, dt: number): void {
       }
     }
 
-    // Spawn visible Immigrant families from the Imperial Road entry heading to Vacant Lots or open houses!
-    const vacantLot = state.buildings.find((b) => b.type === 'house' && b.houseTier === 0);
-    const openHouse =
-      vacantLot ??
-      state.buildings.find(
-        (b) => b.type === 'house' && b.houseTier >= 1 && b.happiness >= 55 && b.residents < getHouseMaxResidents(b),
-      );
-    const activeImmigrants = state.walkers.filter((w) => w.role === 'immigrant' && !w.koTimer).length;
-    const desiredImmigrants = vacantLot ? 4 : 2;
-    if (
-      openHouse &&
-      state.taxRate <= 14 &&
-      Math.floor(state.simTime * 10) % 18 === 0 &&
-      activeImmigrants < desiredImmigrants
-    ) {
+    // Spawn visible Immigrant parties from the Imperial Highway entry heading to road-reachable Vacant Lots or open houses!
+    state.immigrantSpawnTimer = (state.immigrantSpawnTimer ?? 0) - dt;
+    if (state.taxRate <= 14 && state.immigrantSpawnTimer <= 0) {
       const ep = state.entryPoint ?? { x: 0, z: Math.round(state.gridSize * 0.48) };
+      let entryRoad: { x: number; z: number } | null = null;
       const entryTileB = getBuildingAt(state, ep.x, ep.z);
-      const entryRoad =
-        (entryTileB && isWalkableRoadType(entryTileB.type) ? ep : null) ??
-        state.buildings.find((b) => isWalkableRoadType(b.type));
+      if (entryTileB && isWalkableRoadType(entryTileB.type)) {
+        entryRoad = ep;
+      } else {
+        // Fallback only within 3 tiles of entryPoint (never teleport onto disconnected isolated roads!)
+        let bestDist = Infinity;
+        for (let dz = -3; dz <= 3; dz++) {
+          for (let dx = -3; dx <= 3; dx++) {
+            const tx = ep.x + dx;
+            const tz = ep.z + dz;
+            if (!inBounds(tx, tz, state.gridSize)) continue;
+            const nb = getBuildingAt(state, tx, tz);
+            if (nb && isWalkableRoadType(nb.type)) {
+              const d = Math.abs(dx) + Math.abs(dz);
+              if (d < bestDist) {
+                bestDist = d;
+                entryRoad = { x: tx, z: tz };
+              }
+            }
+          }
+        }
+      }
+
       if (entryRoad) {
-        spawnWalker(state, 'immigrant', entryRoad.x, entryRoad.z, null, {
-          speed: 2.8,
-          destX: openHouse.x,
-          destZ: openHouse.z,
-          stepsRemaining: state.gridSize * 2 + 12,
-        });
+        const reachable = findReachableOpenHouse(state, entryRoad.x, entryRoad.z, byId);
+        if (reachable.target && reachable.openSlots > 0) {
+          const activeImmigrants = state.walkers.filter((w) => w.role === 'immigrant' && !w.koTimer).length;
+          const maxConcurrent = Math.min(12, Math.max(2, Math.ceil(reachable.openSlots / 8)));
+          if (activeImmigrants < maxConcurrent) {
+            const partySize = Math.min(8, Math.max(4, Math.ceil(reachable.openSlots / 4)));
+            spawnWalker(state, 'immigrant', entryRoad.x, entryRoad.z, null, {
+              speed: 3.1,
+              partySize,
+              destBuildingId: reachable.target.id,
+              destX: reachable.target.x,
+              destZ: reachable.target.z,
+              stepsRemaining: state.gridSize * 3 + 24,
+            });
+          }
+          state.immigrantSpawnTimer = hasEdict(state, 'grain_dole')
+            ? 1.6
+            : reachable.hasVacant || reachable.openSlots >= 24
+              ? 1.2
+              : 2.6;
+        } else {
+          state.immigrantSpawnTimer = 1.5;
+        }
+      } else {
+        state.immigrantSpawnTimer = 1.5;
       }
     }
   }
@@ -3065,7 +3511,7 @@ export function tryMergePatricianEstates(state: GameState): boolean {
       if (!h00 || !h10 || !h01 || !h11) continue;
       const group = [h00, h10, h01, h11];
       if (new Set(group.map((h) => h.id)).size !== 4) continue;
-      const eligible = group.every((h) => h.type === 'house' && (h.size ?? 1) === 1 && h.houseTier >= PATRICIAN_MIN_TIER - 1);
+      const eligible = group.every((h) => h.type === 'house' && (h.size ?? 1) === 1 && h.houseTier >= PATRICIAN_MIN_TIER);
       if (!eligible) continue;
 
       // Merge 4 adjacent Grand Insulae/Villas into a single 2x2 Patrician Estate!
@@ -3203,12 +3649,12 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
     }
     if (!isVacantLot && def.collapseRiskRate > 0) {
       b.collapseRisk = Math.min(100, b.collapseRisk + def.collapseRiskRate * jupiterRiskMult * dt * 0.55);
-      if (b.collapseRisk >= 98) {
-        b.hp -= dt * 6;
-        if (b.hp <= 0) {
-          destroyedQueue.push({ building: b, reason: 'collapse' });
-          continue;
-        }
+    }
+    if (!isVacantLot && b.collapseRisk >= 98) {
+      b.hp -= dt * 6;
+      if (b.hp <= 0) {
+        destroyedQueue.push({ building: b, reason: 'collapse' });
+        continue;
       }
     }
     if (b.onFire) {
@@ -3301,17 +3747,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
     // Housing consumption & 6-tier evolution (aggregates coverage across all 2×2 estate footprint tiles!)
     if (b.type === 'house') {
       if (b.houseTier === 0) {
-        if (state.taxRate <= 13 && isNearRoad(state, b.x, b.z, 2)) {
-          b.productionProgress += dt * (hasEdict(state, 'grain_dole') ? 0.11 : 0.075);
-          if (b.productionProgress >= 1) {
-            b.productionProgress = 0;
-            b.houseTier = 1;
-            b.residents = 4;
-            b.happiness = 72;
-            b.foodStock = 16;
-            houseChanged = true;
-          }
-        }
+        // Authentic Caesar 3: vacant lots remain empty until real immigrant walkers arrive along connected roads!
         continue;
       }
 
@@ -3353,8 +3789,10 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       }
 
       // Market proximity trickle backup: checks nearby staffed Market localInventory FIRST, then city storage!
+      const currTierDef = HOUSING_TIERS[b.houseTier - 1];
       const nextTierPreview = HOUSING_TIERS[b.houseTier];
-      const wantsVariety = nextTierPreview && b.foodTypes.length < nextTierPreview.minFoodTypes;
+      const requiredFoodTypes = Math.max(currTierDef?.minFoodTypes ?? 1, nextTierPreview?.minFoodTypes ?? 1);
+      const wantsVariety = b.foodTypes.length < requiredFoodTypes;
       if (cov.marketCoverage) {
         const takeMarketSupply = (res: ResourceId): boolean => {
           for (const mk of state.buildings) {
@@ -3498,8 +3936,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
 
         if (meetsAll && b.happiness >= 60) {
           b.houseTier = next.tier;
-          const cap = getHouseMaxResidents(b);
-          b.residents = Math.min(cap, b.residents + (b.size === 2 ? 16 : 4));
+          // Authentic Caesar 3: upgrading increases housing capacity; new residents arrive via immigrant walkers!
           houseChanged = true;
           if (next.tier === MAX_HOUSING_TIER) {
             pushChronicle(state, 'civic', 'An Imperial Palace has arisen in Aurelia!');
@@ -3507,16 +3944,23 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         }
       }
 
-      // Check devolution (downgrading) with sustained 16s grace hysteresis so brief dips never flicker tiers
+      // Check devolution (downgrading): 12s initial grace, then 6s per subsequent tier while criteria stay unmet
       if (b.houseTier > 1) {
         const downgradeReasons = getHouseDowngradeRisks(state, b);
         if (downgradeReasons.length > 0) {
           b.downgradeTimer = (b.downgradeTimer ?? 0) + dt;
-          if (b.downgradeTimer >= 16) {
+          if (b.downgradeTimer >= HOUSE_DOWNGRADE_GRACE_SEC) {
             const prevTier = b.houseTier;
+            const prevResidents = b.residents;
             b.houseTier -= 1;
-            b.downgradeTimer = 0;
             b.residents = Math.min(b.residents, getHouseMaxResidents(b));
+            const excess = prevResidents - b.residents;
+            if (excess > 0) {
+              spawnEmigrantsFromBuilding(state, b, excess);
+            }
+            const remainingRisks = getHouseDowngradeRisks(state, b);
+            b.downgradeTimer =
+              remainingRisks.length > 0 ? HOUSE_DOWNGRADE_GRACE_SEC - HOUSE_DOWNGRADE_CASCADE_SEC : 0;
             houseChanged = true;
             if (prevTier >= 7) {
               pushChronicle(
@@ -3533,14 +3977,14 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         b.downgradeTimer = 0;
       }
 
-      // Immigration / Emigration
-      const maxRes = getHouseMaxResidents(b);
-      const immigMod = hasEdict(state, 'grain_dole') ? 10 : 15;
-      if (b.happiness >= 50 && (b.plagueSeverity ?? 0) < 20 && b.residents < maxRes && Math.floor(state.simTime * 10) % immigMod === 0) {
-        b.residents = Math.min(maxRes, b.residents + (b.size === 2 ? 2 : 1));
-        houseChanged = true;
-      } else if ((b.happiness < 30 || (b.plagueSeverity ?? 0) >= 35) && b.residents > 2 && Math.floor(state.simTime * 10) % 18 === 0) {
+      // Emigration under severe misery or plague (growth strictly arrives via immigrant walkers!)
+      if (
+        (b.happiness < 30 || (b.plagueSeverity ?? 0) >= 35) &&
+        b.residents > 2 &&
+        Math.floor(state.simTime * 10) % 18 === 0
+      ) {
         b.residents = Math.max(2, b.residents - 1);
+        spawnEmigrantsFromBuilding(state, b, 1);
         houseChanged = true;
       }
     }
@@ -3771,14 +4215,20 @@ export function stepWeather(state: GameState, dt: number): void {
   state.weatherTimer = next === 'clear' ? 24 : 18;
 }
 
+const EARTHQUAKE_VULNERABLE_WATER: ReadonlySet<BuildingType> = new Set([
+  'reservoir',
+  'aqueduct',
+  'fountain',
+]);
+
 export function triggerEarthquake(state: GameState): void {
   state.earthquakeShake = 1.0;
   let damagedCount = 0;
   for (const b of state.buildings) {
-    if (BUILDINGS[b.type].collapseRiskRate > 0) {
+    if (BUILDINGS[b.type].collapseRiskRate > 0 || EARTHQUAKE_VULNERABLE_WATER.has(b.type)) {
       const dmg = b.collapseRisk > 45 ? 36 : 18;
       b.hp = Math.max(15, b.hp - dmg);
-      b.collapseRisk = Math.min(95, b.collapseRisk + 24);
+      b.collapseRisk = Math.min(100, b.collapseRisk + 24);
       if (b.collapseRisk > 65) damagedCount += 1;
     }
   }
@@ -4196,6 +4646,28 @@ function stepMonthlyCycle(state: GameState): void {
     } else {
       state.activeEdicts = state.activeEdicts.filter((e) => e !== 'grain_dole');
       pushChronicle(state, 'civic', 'Granaries emptied—Cura Annonae Grain Dole suspended.');
+    }
+  }
+
+  // Gentle monthly food-variety expiry: if a food type has 0 units in both stockpiles and staffed market stalls,
+  // drop at most 1 unavailable variety per house per month so cutting off food supplies genuinely devolves high tiers.
+  const availableFoodTypes = new Set<ResourceId>();
+  for (const fRes of FOOD_RESOURCES) {
+    if ((state.stockpile[fRes] ?? 0) > 0) {
+      availableFoodTypes.add(fRes);
+    }
+  }
+  for (const mk of state.buildings) {
+    if (mk.type !== 'market' || mk.onFire || mk.workers <= 0 || !mk.localInventory) continue;
+    for (const fRes of FOOD_RESOURCES) {
+      if ((mk.localInventory[fRes] ?? 0) > 0) availableFoodTypes.add(fRes);
+    }
+  }
+  for (const h of state.buildings) {
+    if (h.type !== 'house' || h.houseTier < 1 || !h.foodTypes || h.foodTypes.length <= 1) continue;
+    const staleIdx = h.foodTypes.findIndex((f) => !availableFoodTypes.has(f));
+    if (staleIdx !== -1) {
+      h.foodTypes.splice(staleIdx, 1);
     }
   }
 
@@ -4820,6 +5292,16 @@ export function getCityAlerts(state: GameState): CityAlert[] {
     }
   }
 
+  if (state.demographics.patricianCount > 0 && state.totalJobsRequired > state.totalWorkforce && warnings.length < 6) {
+    warnings.push({
+      id: 'patrician_labor_deficit',
+      severity: 'warning',
+      label: 'Labor short: Villas (T10–12) give 0 workers',
+      x: Math.floor(state.gridSize / 2),
+      z: Math.floor(state.gridSize / 2),
+    });
+  }
+
   return [...criticals, ...warnings].slice(0, 6);
 }
 
@@ -5180,6 +5662,7 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
   }
   for (const t of parsed.tiles) {
     t.aqueductPowered ??= false;
+    t.reservoirPiped ??= false;
     t.healthCoverage ??= false;
     t.barberCoverage ??= false;
     t.hospitalCoverage ??= false;

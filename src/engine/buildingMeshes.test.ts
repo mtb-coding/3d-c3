@@ -275,4 +275,57 @@ describe('Procedural Roman 3D building meshes', () => {
     });
     assert.ok(amphYxz >= 1, 'Amphitheater velarium sails must use YXZ Euler rotation order');
   });
+
+  it('builds continuous straight N-S and E-W road slabs with tile-continuous [0, 1] UVs', () => {
+    const ns = createBuildingMesh('road', mat, 1, undefined, 5, 0, 1);
+    const ew = createBuildingMesh('road', mat, 1, undefined, 10, 0, 1);
+
+    assert.equal(countMeshes(ns), 5, 'Straight N-S road should have 5 meshes (slab + 2 curbs + 2 footings)');
+    assert.equal(countMeshes(ew), 5, 'Straight E-W road should have 5 meshes (slab + 2 curbs + 2 footings)');
+
+    const checkContinuousSlab = (group: THREE.Group, axis: 'z' | 'x') => {
+      const roadMeshes: THREE.Mesh[] = [];
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.material === mat.roadStone) roadMeshes.push(obj);
+      });
+      assert.equal(roadMeshes.length, 1, `Straight ${axis.toUpperCase()} road must have exactly 1 paving slab`);
+      const slab = roadMeshes[0];
+      const box = new THREE.Box3().setFromObject(slab);
+      if (axis === 'z') {
+        assert.ok(Math.abs(box.min.z + 1.2) < 1e-4 && Math.abs(box.max.z - 1.2) < 1e-4, 'N-S slab must span [-1.2, 1.2]');
+      } else {
+        assert.ok(Math.abs(box.min.x + 1.2) < 1e-4 && Math.abs(box.max.x - 1.2) < 1e-4, 'E-W slab must span [-1.2, 1.2]');
+      }
+      const norm = slab.geometry.attributes.normal as THREE.BufferAttribute;
+      const uv = slab.geometry.attributes.uv as THREE.BufferAttribute;
+      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      for (let i = 0; i < norm.count; i++) {
+        if (norm.getY(i) > 0.5) {
+          minU = Math.min(minU, uv.getX(i));
+          maxU = Math.max(maxU, uv.getX(i));
+          minV = Math.min(minV, uv.getY(i));
+          maxV = Math.max(maxV, uv.getY(i));
+        }
+      }
+      if (axis === 'z') {
+        assert.ok(Math.abs(minV - 0) < 1e-4 && Math.abs(maxV - 1) < 1e-4, `N-S top V must span [0, 1], got [${minV}, ${maxV}]`);
+      } else {
+        assert.ok(Math.abs(minU - 0) < 1e-4 && Math.abs(maxU - 1) < 1e-4, `E-W top U must span [0, 1], got [${minU}, ${maxU}]`);
+      }
+    };
+
+    checkContinuousSlab(ns, 'z');
+    checkContinuousSlab(ew, 'x');
+
+    const isolated = createBuildingMesh('road', mat, 1, undefined, 0, 0, 1);
+    const cornerSE = createBuildingMesh('road', mat, 1, undefined, 6, 0, 1);
+    assert.ok(countMeshes(isolated) >= 5, 'Isolated road must have >=5 meshes');
+    assert.ok(countMeshes(cornerSE) >= 5, 'Corner road must have >=5 meshes');
+    const isoBox = new THREE.Box3().setFromObject(isolated);
+    assert.ok(isoBox.min.x >= -0.721 && isoBox.max.x <= 0.721, `Isolated road X bounds out of range: [${isoBox.min.x}, ${isoBox.max.x}]`);
+    assert.ok(isoBox.min.z >= -0.721 && isoBox.max.z <= 0.721, `Isolated road Z bounds out of range: [${isoBox.min.z}, ${isoBox.max.z}]`);
+    const cornerBox = new THREE.Box3().setFromObject(cornerSE);
+    assert.ok(cornerBox.min.x >= -0.721, `SE corner closed west curb must not protrude: ${cornerBox.min.x}`);
+    assert.ok(cornerBox.min.z >= -0.721, `SE corner closed north curb must not protrude: ${cornerBox.min.z}`);
+  });
 });

@@ -104,8 +104,16 @@ function getBuildingFill(type: string, houseTier: number, onFire: boolean): stri
   }
 }
 
+function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 export const Minimap: React.FC<MinimapProps> = ({ state, viewport, onPanTo }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseSigRef = useRef('');
+  const lastBaseDrawMsRef = useRef(0);
   const draggingRef = useRef(false);
 
   useEffect(() => {
@@ -121,19 +129,59 @@ export const Minimap: React.FC<MinimapProps> = ({ state, viewport, onPanTo }) =>
     const cellH = h / n;
     const biome = state.biome ?? 'mediterranean';
 
-    const byId = new Map(state.buildings.map((b) => [b.id, b]));
-
-    for (let i = 0; i < state.tiles.length; i++) {
-      const t = state.tiles[i];
-      const b = t.buildingId ? byId.get(t.buildingId) : null;
-      ctx.fillStyle = b ? getBuildingFill(b.type, b.houseTier, b.onFire) : getTerrainFill(t.terrain, biome);
-      ctx.fillRect(
-        Math.floor(t.x * cellW),
-        Math.floor(t.z * cellH),
-        Math.ceil(cellW),
-        Math.ceil(cellH),
-      );
+    let baseCanvas = baseCanvasRef.current;
+    if (!baseCanvas) {
+      baseCanvas = document.createElement('canvas');
+      baseCanvas.width = w;
+      baseCanvas.height = h;
+      baseCanvasRef.current = baseCanvas;
     }
+
+    let fireCount = 0;
+    for (let i = 0; i < state.buildings.length; i++) {
+      if (state.buildings[i].onFire) fireCount++;
+    }
+    const baseSig = `${state.scenarioId}_${n}_${biome}_${state.buildings.length}_${fireCount}`;
+    const now = performance.now();
+    if (baseSig !== baseSigRef.current || now - lastBaseDrawMsRef.current >= 1000) {
+      baseSigRef.current = baseSig;
+      lastBaseDrawMsRef.current = now;
+      const bCtx = baseCanvas.getContext('2d');
+      if (bCtx) {
+        const img = bCtx.createImageData(w, h);
+        const data = img.data;
+        const byId = new Map(state.buildings.map((b) => [b.id, b]));
+        const rgbCache = new Map<string, [number, number, number]>();
+        const getRgb = (hex: string): [number, number, number] => {
+          let c = rgbCache.get(hex);
+          if (!c) {
+            c = hexToRgb(hex);
+            rgbCache.set(hex, c);
+          }
+          return c;
+        };
+        const tiles = state.tiles;
+        for (let py = 0; py < h; py++) {
+          const tz = Math.min(n - 1, Math.floor((py / h) * n));
+          const rowOff = tz * n;
+          let ptr = py * w * 4;
+          for (let px = 0; px < w; px++) {
+            const tx = Math.min(n - 1, Math.floor((px / w) * n));
+            const t = tiles[rowOff + tx];
+            const b = t.buildingId ? byId.get(t.buildingId) : null;
+            const hex = b ? getBuildingFill(b.type, b.houseTier, b.onFire) : getTerrainFill(t.terrain, biome);
+            const [r, g, bl] = getRgb(hex);
+            data[ptr++] = r;
+            data[ptr++] = g;
+            data[ptr++] = bl;
+            data[ptr++] = 255;
+          }
+        }
+        bCtx.putImageData(img, 0, 0);
+      }
+    }
+
+    ctx.drawImage(baseCanvas, 0, 0);
 
     // Highway entry / exit markers
     if (state.entryPoint) {

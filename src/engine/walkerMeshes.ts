@@ -56,6 +56,7 @@ sharedGeos.wreath.rotateX(Math.PI / 2);
 
 const tunicColors: Record<WalkerRole, number> = {
   immigrant: 0xd4c2a3,
+  emigrant: 0x6e5f52,
   labor_seeker: 0x8f7e68,
   market_trader: 0x2f7d55,
   market_buyer: 0x4b8a6b,
@@ -79,6 +80,10 @@ const tunicColors: Record<WalkerRole, number> = {
   siege_ram: 0x5e4028,
   imperial_legion: 0x731222,
 };
+
+export function getWalkerColorHex(role: WalkerRole): number {
+  return tunicColors[role] ?? 0xd4c2a3;
+}
 
 const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b28d, roughness: 0.74 });
 const hairDarkMat = new THREE.MeshStandardMaterial({ color: 0x38281d, roughness: 0.88 });
@@ -382,15 +387,25 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
     wheelR.position.set(0.19, 0.12, 0.04);
     cart.add(wheelL, wheelR);
     bodyGroup.add(cart);
-  } else if (role === 'immigrant' || role === 'labor_seeker') {
-    const hair = new THREE.Mesh(sharedGeos.hairCap, hairDarkMat);
+  } else if (role === 'immigrant' || role === 'emigrant' || role === 'labor_seeker') {
+    const hair = new THREE.Mesh(sharedGeos.hairCap, role === 'emigrant' ? hairGreyMat : hairDarkMat);
     hair.position.y = 0.74;
     bodyGroup.add(hair);
 
-    const pack = new THREE.Mesh(sharedGeos.pack, role === 'immigrant' ? mat.clothCream : mat.timber);
+    const pack = new THREE.Mesh(
+      sharedGeos.pack,
+      role === 'immigrant' ? mat.clothCream : role === 'emigrant' ? leatherMat : mat.timber,
+    );
     pack.position.set(0, 0.5, -0.15);
     pack.castShadow = true;
     bodyGroup.add(pack);
+
+    if (role === 'emigrant') {
+      const cloak = new THREE.Mesh(sharedGeos.cloak, getTunicMat('emigrant'));
+      cloak.position.set(0, 0.44, -0.05);
+      cloak.rotation.x = 0.14;
+      bodyGroup.add(cloak);
+    }
 
     const staff = new THREE.Mesh(sharedGeos.spear, mat.timber);
     staff.scale.set(1.0, 0.88, 1.0);

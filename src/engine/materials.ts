@@ -534,19 +534,9 @@ export function createMaterialPalette(renderer: THREE.WebGLRenderer): MaterialPa
     1,
     2.8,
     (u, v, out) => {
-      // Warm travertine curb border along top/bottom edges
-      if (v < 0.085 || v > 0.915) {
-        const g = periodicFbm(u, v, 16, 211);
-        const joint = Math.abs(((u * 8) % 1) - 0.5) > 0.45 ? 0.76 : 1.0;
-        out.r = (196 + g * 20) * joint;
-        out.g = (184 + g * 18) * joint;
-        out.b = (162 + g * 16) * joint;
-        out.h = 0.76 * joint + g * 0.1;
-        out.rough = 0.84;
-        return;
-      }
-      // Voronoi-inspired staggered rounded polygonal Roman basalt stones (selci)
-      const grid = 6;
+      // Pure periodic Voronoi-inspired rounded polygonal Roman basalt stones (selci)
+      // Curbs are rendered strictly as 3D travertine geometry so N–S & E–W roads tile seamlessly.
+      const grid = 8;
       const gx = u * grid;
       const gy = v * grid;
       const ix = Math.floor(gx);

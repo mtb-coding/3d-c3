@@ -23,9 +23,12 @@ import {
   getGovernorRankIndex,
   getHouseDowngradeRisks,
   getHouseMaxResidents,
+  getMaxLaborWalkSteps,
   getNextCareerScenarioId,
   getNextHouseRequirements,
   holdFestival,
+  HOUSE_DOWNGRADE_CASCADE_SEC,
+  HOUSE_DOWNGRADE_GRACE_SEC,
   importSaveFileJson,
   listSaveSlots,
   loadCareerProfile,
@@ -592,7 +595,7 @@ test('Unique Governor Villa, Triumphal Arch unlocking, and 2x2 Patrician Estate 
   assert.equal(placeBuilding(state, 'triumphal_arch', 28, roadZ - 4).ok, true);
   assert.equal(canPlaceBuilding(state, 'triumphal_arch', 28, roadZ - 2).ok, false);
 
-  // Build 2x2 block of Tier 9 Grand Insulae within 2 tiles of the road -> merges into 2x2 Tier 10 Patrician Estate
+  // Build 2x2 block of Tier 9 Grand Insulae within 2 tiles of the road -> must NOT merge until Tier 10!
   const houses = [
     placeBuilding(state, 'house', 24, roadZ - 2).building!,
     placeBuilding(state, 'house', 25, roadZ - 2).building!,
@@ -607,7 +610,11 @@ test('Unique Governor Villa, Triumphal Arch unlocking, and 2x2 Patrician Estate 
     h.potteryStock = 40;
     h.furnitureStock = 40;
   }
-  assert.equal(tryMergePatricianEstates(state), true);
+  assert.equal(tryMergePatricianEstates(state), false, 'Tier 9 Grand Insulae must not auto-merge into Patrician Villas');
+  for (const h of houses) {
+    h.houseTier = PATRICIAN_MIN_TIER;
+  }
+  assert.equal(tryMergePatricianEstates(state), true, 'Four Tier 10 Small Villas must merge into a 2x2 Patrician Estate');
   const estate = state.buildings.find((b) => b.type === 'house' && b.x === 24 && b.z === roadZ - 2)!;
   assert.equal(estate.size, 2);
   assert.equal(estate.houseTier, PATRICIAN_MIN_TIER);
@@ -2859,5 +2866,251 @@ test('Core mechanics: alert priority, defeat conditions, testudo damage reductio
   stepSimulation(bankState, 0.05);
   assert.equal(bankState.screen, 'defeat', 'Deep bankruptcy must trigger defeat');
 });
+
+test('Part C: criteria-driven gradual downgrade cascade, goods/service risks, scaled labor walk steps, and Patrician deficit alert', () => {
+  // 1. Map-scaled labor walk steps
+  assert.equal(getMaxLaborWalkSteps(48), 44);
+  assert.equal(getMaxLaborWalkSteps(64), 44);
+  assert.equal(getMaxLaborWalkSteps(80), 55);
+  assert.equal(getMaxLaborWalkSteps(96), 66);
+  assert.equal(HOUSE_DOWNGRADE_GRACE_SEC, 12);
+  assert.equal(HOUSE_DOWNGRADE_CASCADE_SEC, 6);
+
+  // 2. Goods & service downgrade risks mirror current-tier criteria
+  const st = createInitialGameState('tarraco');
+  st.screen = 'playing';
+  st.denarii = 20000;
+  const rz = st.entryPoint.z;
+  clearGrassPatch(st, 18, rz - 4, 8, 4);
+  const h = placeBuilding(st, 'house', 20, rz - 1).building!;
+  h.houseTier = 11; // Grand Villa
+  h.residents = 12;
+  h.happiness = 75;
+  h.crimeRisk = 0;
+  const risks = getHouseDowngradeRisks(st, h);
+  assert.ok(risks.some((r) => r.includes('Fountain water')));
+  assert.ok(risks.some((r) => r.includes('Pottery')));
+  assert.ok(risks.some((r) => r.includes('Furniture')));
+  assert.ok(risks.some((r) => r.includes('Olive Oil')));
+  assert.ok(risks.some((r) => r.includes('Wine')));
+  assert.ok(risks.some((r) => r.includes('School') || r.includes('Academy')));
+  assert.ok(risks.some((r) => r.includes('Entertainment') || r.includes('Grand Venue')));
+
+  // 3. Gradual cascade: first drop at 12s, next drop at 18s (6s later), stopping at highest tier whose criteria remain met
+  const well = placeBuilding(st, 'well', 21, rz - 1).building!;
+  assert.ok(well);
+  h.houseTier = 5; // Medium Insula or higher requiring water + food + pottery (adjust below to match exact catalog)
+  h.houseTier = 3; // Needs water + food + ... give water + food + appeal so Tier 2 holds
+  h.foodStock = 80;
+  h.foodTypes = ['bread'];
+  h.potteryStock = 0;
+  h.happiness = 80;
+  const tile = st.tiles[tileIndex(20, rz - 1, st.gridSize)];
+  tile.desirability = 40;
+  recomputeCityFields(st);
+  // Force sustained unmet criteria via wine/oil/pottery removal from Tier 9 -> 8 -> ...
+  h.houseTier = 8;
+  h.potteryStock = 50;
+  h.furnitureStock = 0;
+  h.oilStock = 0;
+  h.wineStock = 0;
+  // Step 11.9s (stepSimulation clamps rawDt to 0.05s) -> still Tier 8
+  for (let i = 0; i < 238; i++) {
+    h.foodStock = 80;
+    h.potteryStock = 50;
+    h.happiness = 80;
+    st.tiles[tileIndex(20, rz - 1, st.gridSize)].desirability = 40;
+    stepSimulation(st, 0.05);
+  }
+  assert.equal(h.houseTier, 8, 'Must hold tier during initial 12s grace');
+  // Step +0.3s -> drops to Tier 7 at 12s
+  for (let i = 0; i < 6; i++) {
+    h.foodStock = 80;
+    h.potteryStock = 50;
+    h.happiness = 80;
+    stepSimulation(st, 0.05);
+  }
+  assert.equal(h.houseTier, 7, 'Must downgrade 1 tier after 12s initial grace');
+  // Step +5.5s -> still Tier 7 (cascade is 6s)
+  for (let i = 0; i < 110; i++) {
+    h.foodStock = 80;
+    h.potteryStock = 50;
+    h.happiness = 80;
+    stepSimulation(st, 0.05);
+  }
+  assert.equal(h.houseTier, 7, 'Must wait 6s cascade before second tier drop');
+  // Step +0.6s -> drops to Tier 6 at +6.1s
+  for (let i = 0; i < 12; i++) {
+    h.foodStock = 80;
+    h.potteryStock = 50;
+    h.happiness = 80;
+    stepSimulation(st, 0.05);
+  }
+  assert.equal(h.houseTier, 6, 'Must downgrade second tier after 6s cascade');
+
+  // 4. Patrician labor deficit alert when villas exist and required jobs exceed workforce
+  const ps = createInitialGameState('tarraco');
+  ps.screen = 'playing';
+  ps.denarii = 10000;
+  clearGrassPatch(ps, 18, ps.entryPoint.z - 4, 8, 4);
+  const villa = placeBuilding(ps, 'house', 20, ps.entryPoint.z - 1).building!;
+  villa.houseTier = PATRICIAN_MIN_TIER;
+  villa.residents = 10;
+  placeBuilding(ps, 'prefecture', 21, ps.entryPoint.z - 1);
+  allocateWorkforce(ps);
+  const alerts = getCityAlerts(ps);
+  assert.ok(alerts.some((a) => a.id === 'patrician_labor_deficit'), 'Should emit Patrician labor deficit warning');
+});
+
+test('Part D: reservoirs set reservoirPiped only, zero passive collapse with earthquake damage, and bidirectional perpendicular aqueduct-road crossings', () => {
+  const st = createInitialGameState('tarraco');
+  st.screen = 'playing';
+  st.denarii = 25000;
+  clearGrassPatch(st, 10, 6, 30, 16);
+  st.tiles[tileIndex(12, 11, st.gridSize)].terrain = 'water';
+
+  // 1. Watered reservoir sets reservoirPiped=true within radius 10 and leaves waterCoverage=0
+  assert.equal(BUILDINGS.reservoir.serviceRadius, 10);
+  const res = placeBuilding(st, 'reservoir', 13, 10).building!; // center (14, 11)
+  recomputeCityFields(st);
+  assert.equal(res.watered, true);
+  const pipeTile = st.tiles[tileIndex(20, 11, st.gridSize)];
+  assert.equal(pipeTile.reservoirPiped, true, 'Tiles within 10 of watered reservoir must set reservoirPiped');
+  assert.equal(pipeTile.waterCoverage, 0, 'Reservoir must NOT grant house drinking waterCoverage directly');
+
+  // 2. Zero passive collapse risk on reservoir/aqueduct/fountain over 120s, yet earthquakes still damage & raise collapseRisk
+  const aq1 = placeBuilding(st, 'aqueduct', 16, 11).building!;
+  const aq2 = placeBuilding(st, 'aqueduct', 17, 11).building!;
+  const aq3 = placeBuilding(st, 'aqueduct', 18, 11).building!;
+  const ftn = placeBuilding(st, 'fountain', 20, 12).building!;
+  assert.equal(BUILDINGS.reservoir.collapseRiskRate, 0);
+  assert.equal(BUILDINGS.aqueduct.collapseRiskRate, 0);
+  assert.equal(BUILDINGS.fountain.collapseRiskRate, 0);
+
+  for (let i = 0; i < 600; i++) stepSimulation(st, 0.05); // 30s
+  assert.equal(res.collapseRisk, 0);
+  assert.equal(aq1.collapseRisk, 0);
+  assert.equal(ftn.collapseRisk, 0);
+
+  const resHpBefore = res.hp;
+  triggerEarthquake(st);
+  assert.ok(res.hp < resHpBefore, 'Earthquake must still damage reservoir HP');
+  assert.equal(res.collapseRisk, 24, 'Earthquake must still raise reservoir collapseRisk');
+  assert.equal(aq1.collapseRisk, 24, 'Earthquake must still damage aqueduct');
+  assert.equal(ftn.collapseRisk, 24, 'Earthquake must still damage fountain');
+
+  // 3. Bidirectional perpendicular crossings: build road across straight E-W aqueduct (17, 11)
+  assert.equal(placeBuilding(st, 'road', 17, 10).ok, true);
+  assert.equal(placeBuilding(st, 'road', 17, 12).ok, true);
+  const crossOk = placeBuilding(st, 'road', 17, 11);
+  assert.equal(crossOk.ok, true, 'Straight N-S road must be allowed to cross straight E-W aqueduct');
+  const crossTile = st.tiles[tileIndex(17, 11, st.gridSize)];
+  assert.equal(crossTile.hasAqueduct, true, 'Crossing tile must preserve hasAqueduct=true');
+  assert.equal(crossOk.building?.type, 'road');
+  recomputeCityFields(st);
+  assert.equal(crossTile.aqueductPowered, true, 'Water must keep flowing across road-under-aqueduct crossing');
+
+  // Reject parallel road running along aqueduct axis (18, 11 is E-W aqueduct)
+  assert.equal(placeBuilding(st, 'road', 18, 11).ok, false, 'Road parallel to aqueduct must be rejected');
+
+  // Reject bending road at existing crossing (17, 11) or bending aqueduct at crossing
+  assert.equal(placeBuilding(st, 'road', 16, 11).ok, false, 'Cannot bend road onto aqueduct at crossing');
+  assert.equal(placeBuilding(st, 'aqueduct', 17, 10).ok, false, 'Cannot turn aqueduct parallel along road at crossing');
+
+  // Reject building aqueduct lengthwise along a straight E-W road (x=24..26, z=15)
+  assert.equal(placeBuilding(st, 'road', 24, 15).ok, true);
+  assert.equal(placeBuilding(st, 'road', 25, 15).ok, true);
+  assert.equal(placeBuilding(st, 'road', 26, 15).ok, true);
+  assert.equal(placeBuilding(st, 'aqueduct', 24, 15).ok, true, 'First perpendicular crossing tile allowed');
+  assert.equal(placeBuilding(st, 'aqueduct', 25, 15).ok, false, 'Parallel aqueduct running down E-W road must be rejected');
+
+  // Reject placing aqueduct on a road corner (x=26, z=15..16)
+  assert.equal(placeBuilding(st, 'road', 26, 16).ok, true);
+  assert.equal(placeBuilding(st, 'aqueduct', 26, 15).ok, false, 'Aqueduct on road corner must be rejected');
+  assert.ok(aq2 && aq3);
+});
+
+test('Part F: authentic road-BFS immigration (no ghost settling or upgrade population) and fleeing emigrant walkers', () => {
+  // 1. Disconnected Vacant Lot next to an isolated road does NOT auto-settle over 30s
+  const iso = createInitialGameState('tarraco');
+  iso.screen = 'playing';
+  iso.denarii = 15000;
+  clearGrassPatch(iso, 14, 6, 8, 6);
+  placeBuilding(iso, 'road', 16, 8);
+  placeBuilding(iso, 'road', 17, 8);
+  const isoLot = placeBuilding(iso, 'house', 16, 7).building!;
+  assert.equal(isoLot.houseTier, 0);
+  for (let i = 0; i < 600; i++) stepSimulation(iso, 0.05); // 30s
+  assert.equal(isoLot.houseTier, 0, 'Disconnected vacant lot must never auto-settle without highway access');
+  assert.equal(isoLot.residents, 0);
+
+  // 2. House upgrade (Tier 1 -> Tier 2) does NOT auto-add residents; immigrants fill the new room
+  const up = createInitialGameState('tarraco');
+  up.screen = 'playing';
+  up.denarii = 15000;
+  const rz = up.entryPoint.z;
+  clearGrassPatch(up, 18, rz - 5, 10, 5);
+  const h = placeBuilding(up, 'house', 20, rz - 1).building!;
+  placeBuilding(up, 'well', 21, rz - 1);
+  h.houseTier = 1;
+  h.residents = 4;
+  h.foodStock = 40;
+  h.foodTypes = ['bread'];
+  h.happiness = 75;
+  recomputeCityFields(up);
+  stepSimulation(up, 0.05);
+  assert.equal(h.houseTier, 2, 'Well + food must upgrade house from Tier 1 to Tier 2');
+  assert.equal(h.residents, 4, 'Upgrading must NOT auto-add residents immediately');
+
+  // Step simulation so real immigrant walkers walk from entryPoint along the road to fill the house
+  for (let i = 0; i < 400; i++) {
+    h.foodStock = 40;
+    h.happiness = 75;
+    stepSimulation(up, 0.05);
+  }
+  assert.ok(h.residents > 4, `Immigrant walkers must arrive along the highway to fill upgraded house (got ${h.residents})`);
+
+  // 3. Downgrade emigration spawns emigrant walker routing toward exitPoint and despawning on arrival
+  const em = createInitialGameState('tarraco');
+  em.screen = 'playing';
+  em.denarii = 15000;
+  const ez = em.entryPoint.z;
+  clearGrassPatch(em, 18, ez - 5, 10, 5);
+  const eh = placeBuilding(em, 'house', 20, ez - 1).building!;
+  eh.houseTier = 4;
+  const cap4 = getHouseMaxResidents(eh);
+  const cap3 = getHouseMaxResidents({ ...eh, houseTier: 3 });
+  eh.residents = cap4;
+  eh.foodStock = 0;
+  eh.happiness = 60;
+  recomputeCityFields(em);
+  for (let i = 0; i < 250; i++) {
+    stepSimulation(em, 0.05); // 12.5s -> downgrades Tier 4 -> Tier 3
+    if (eh.houseTier === 3) break;
+  }
+  assert.equal(eh.houseTier, 3);
+  assert.equal(eh.residents, cap3, 'Downgrade must clamp residents to lower tier cap');
+  const emigrant = em.walkers.find((w) => w.role === 'emigrant');
+  assert.ok(emigrant, 'Downgrading with excess residents must spawn an emigrant walker');
+  assert.equal(emigrant.partySize, cap4 - cap3);
+  const nextStep = chooseNextRoadTile(em, emigrant);
+  assert.ok(nextStep && nextStep.x >= emigrant.x, 'Emigrant must route along road toward exitPoint (+X)');
+  for (let i = 0; i < 600; i++) stepSimulation(em, 0.05);
+  assert.ok(!em.walkers.includes(emigrant), 'Emigrant must despawn cleanly upon reaching exitPoint');
+
+  // 4. Demolishing a populated house spawns fleeing emigrants
+  const dem = createInitialGameState('tarraco');
+  dem.screen = 'playing';
+  dem.denarii = 10000;
+  clearGrassPatch(dem, 18, dem.entryPoint.z - 4, 8, 4);
+  const dh = placeBuilding(dem, 'house', 20, dem.entryPoint.z - 1).building!;
+  dh.houseTier = 1;
+  dh.residents = 5;
+  demolishTile(dem, 20, dem.entryPoint.z - 1);
+  assert.ok(dem.walkers.some((w) => w.role === 'emigrant' && w.partySize === 5), 'Demolishing populated house must spawn emigrants');
+});
+
+
+
 
 

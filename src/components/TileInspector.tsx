@@ -8,6 +8,7 @@ import {
   getHouseMaxResidents,
   getNextHouseRequirements,
   getWarehouseTotalUnits,
+  HOUSE_DOWNGRADE_GRACE_SEC,
   ROAD_OPTIONAL_WORKPLACES,
 } from '../game/simulation';
 import type { GameState, GodId, ResourceId, StorageOrder, WalkerRole } from '../game/types';
@@ -27,6 +28,7 @@ const STORAGE_ORDER_CYCLE: StorageOrder[] = ['accept', 'get', 'refuse', 'empty']
 
 const WALKER_ROLE_LABELS: Record<WalkerRole, { title: string; latin: string }> = {
   immigrant: { title: 'Immigrant', latin: 'Advena' },
+  emigrant: { title: 'Emigrant', latin: 'Profugus' },
   labor_seeker: { title: 'Labor Seeker', latin: 'Operarius' },
   prefect: { title: 'Prefect', latin: 'Vigiles' },
   engineer: { title: 'Engineer', latin: 'Architectus' },
@@ -178,7 +180,9 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
         <div className="grid grid-cols-2 gap-2 font-mono-num">
           <div className="bg-[#16120e] px-2.5 py-1 rounded-sm border border-[#c89d4a]/18">
             <div className="text-[10px] text-[#a89a82] uppercase">Water</div>
-            <div className="text-xs text-[#6bc2e8] font-semibold">{tile.waterCoverage}%</div>
+            <div className="text-xs text-[#6bc2e8] font-semibold">
+              {tile.waterCoverage === 0 && tile.reservoirPiped ? '0% (Piped)' : `${tile.waterCoverage}%`}
+            </div>
           </div>
           <div className="bg-[#16120e] px-2.5 py-1 rounded-sm border border-[#c89d4a]/18">
             <div className="text-[10px] text-[#a89a82] uppercase">Desirability</div>
@@ -492,7 +496,9 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
 
             {houseRisks.length > 0 && (
               <div className="bg-[#3d1a18] border border-[#e0665e]/55 rounded-sm px-2.5 py-1.5 text-[11px] text-[#f5d8d6]">
-                <div className="font-semibold text-[#f5b4ae] mb-0.5">Devolving</div>
+                <div className="font-semibold text-[#f5b4ae] mb-0.5">
+                  Devolving (in {Math.max(1, Math.ceil(HOUSE_DOWNGRADE_GRACE_SEC - (building.downgradeTimer ?? 0)))}s)
+                </div>
                 {houseRisks.map((r) => (
                   <div key={r}>· {r}</div>
                 ))}

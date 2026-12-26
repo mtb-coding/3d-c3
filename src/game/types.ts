@@ -166,6 +166,7 @@ export interface TileData {
   buildingId: string | null;
   waterCoverage: number; // 0..100
   aqueductPowered: boolean;
+  reservoirPiped?: boolean; // within 10 tiles of a watered reservoir (powers fountains/baths, not house water directly)
   hasAqueduct?: boolean; // elevated aqueduct arch spanning over a road/plaza
   desirability: number; // -30..+60
   religionCoverage: boolean;
@@ -248,6 +249,7 @@ export interface BuildingEntity {
 
 export type WalkerRole =
   | 'immigrant'
+  | 'emigrant'
   | 'labor_seeker'
   | 'market_trader'
   | 'market_buyer'
@@ -284,6 +286,7 @@ export interface WalkerEntity {
   speed: number;
   stepsRemaining: number;
   maxSteps?: number;
+  partySize?: number;
   carryingResource?: ResourceId;
   carryingAmount?: number;
   cartTask?: 'deliver_output' | 'fetch_input' | 'transfer_visual';
@@ -599,6 +602,7 @@ export interface GameState {
   emperorRequests: EmperorRequest[];
   gods: Record<GodId, GodStatus>;
   godInterventionTimer?: number;
+  immigrantSpawnTimer?: number;
   sectorPriority: SectorPriority;
   ledger: EconomyLedger;
   ratings: Ratings;
