@@ -750,6 +750,23 @@ export function getHouseCoverage(
   };
 }
 
+export function getBuildingStaffRatio(b: BuildingEntity): number {
+  const req = BUILDINGS[b.type].workersRequired;
+  if (req <= 0) return 1;
+  return Math.max(0, Math.min(1, b.workers / req));
+}
+
+export function getCivicDoorstepRadius(staffRatio: number): number {
+  if (staffRatio < 0.3) return 0;
+  if (staffRatio < 0.6) return 1;
+  if (staffRatio < 0.85) return 2;
+  return 3;
+}
+
+export function getHouseDemandScale(residents: number): number {
+  return Math.max(0.75, Math.min(3.5, 0.55 + residents / 45));
+}
+
 export function recomputeCityFields(state: GameState): void {
   const n = state.gridSize;
   for (let i = 0; i < state.tiles.length; i++) {
@@ -869,7 +886,7 @@ export function recomputeCityFields(state: GameState): void {
   // Step 2: Propagate desirability, pressurized water, and doorstep service fields
   for (const b of state.buildings) {
     const def = BUILDINGS[b.type];
-    const staffFactor = def.workersRequired > 0 ? Math.min(1, b.workers / def.workersRequired) : 1;
+    const staffFactor = getBuildingStaffRatio(b);
     const sz = b.size ?? def.footprint ?? 1;
     const cx = b.x + (sz - 1) * 0.5;
     const cz = b.z + (sz - 1) * 0.5;
@@ -932,7 +949,7 @@ export function recomputeCityFields(state: GameState): void {
     if (b.type === 'fountain' && !b.onFire) {
       const piped = isInReservoirPipeRange(cx, cz);
       b.watered = piped;
-      // Authentic Caesar III: Fountains require no road, but need pipe pressure AND workers from the city labor pool
+      // Authentic Caesar III: Fountains require no road, but need pipe pressure AND workers from the city labor pool (on/off full radius at 1+ worker)
       const staffed = def.workersRequired <= 0 || b.workers >= 1;
       if (piped && staffed) {
         const r = def.serviceRadius;
@@ -971,10 +988,11 @@ export function recomputeCityFields(state: GameState): void {
       b.watered = !b.onFire && isInReservoirPipeRange(cx, cz);
     }
 
-    // Immediate doorstep coverage (2 tiles) for staffed, road-connected civic buildings;
+    // Immediate doorstep coverage (scales 1..3 tiles with staffing) for staffed, road-connected civic buildings;
     // wider district coverage is delivered by patrolling road walkers!
     const roadOk = getAdjacentRoadsForBuilding(state, b, false, byId).length > 0;
-    if (def.serviceRadius > 0 && staffFactor >= 0.3 && !b.onFire && roadOk) {
+    const doorstepR = getCivicDoorstepRadius(staffFactor);
+    if (def.serviceRadius > 0 && doorstepR > 0 && !b.onFire && roadOk) {
       const canServeBath = b.type !== 'bathhouse' || b.watered;
       const isVenue =
         b.type === 'theater' ||
@@ -984,7 +1002,6 @@ export function recomputeCityFields(state: GameState): void {
       const canServeVenue = !isVenue || Boolean(b.feederReady);
 
       if (canServeBath && canServeVenue) {
-        const doorstepR = 3;
         for (let dz = -doorstepR; dz <= doorstepR + (sz - 1); dz++) {
           for (let dx = -doorstepR; dx <= doorstepR + (sz - 1); dx++) {
             const nx = b.x + dx;
@@ -2055,14 +2072,17 @@ export function allocateWorkforce(state: GameState): void {
   let pop = 0;
   let patricianCount = 0;
 
+  const plebeianHouses: BuildingEntity[] = [];
   for (const b of state.buildings) {
     byId.set(b.id, b);
     if (b.type === 'house' && b.houseTier >= 1 && b.residents > 0) {
       pop += b.residents;
       // Classic Caesar 3 Patrician Labor Tension: Tier 10-12 Patrician Estates do not add manual labor
-      // to the global workforce pool.
+      // to the workforce pool.
       if (b.houseTier >= PATRICIAN_MIN_TIER) {
         patricianCount += b.residents;
+      } else {
+        plebeianHouses.push(b);
       }
     }
   }
@@ -2091,14 +2111,132 @@ export function allocateWorkforce(state: GameState): void {
   const workforce = Math.floor(plebeianWorkers * levyMult);
   state.totalWorkforce = workforce;
 
+  // Distribute exact workforce across occupied plebeian houses proportional to residents (largest-remainder)
+  // so every workplace can only draw workers from plebeian homes actually reachable within commuting range.
+  const houseRem = new Array<number>(plebeianHouses.length).fill(0);
+  if (workforce > 0 && plebeianPop > 0) {
+    let assigned = 0;
+    const remFracs: { idx: number; frac: number }[] = [];
+    for (let i = 0; i < plebeianHouses.length; i++) {
+      const exact = (plebeianHouses[i].residents / plebeianPop) * workforce;
+      const base = Math.floor(exact);
+      houseRem[i] = base;
+      assigned += base;
+      remFracs.push({ idx: i, frac: exact - base });
+    }
+    let left = workforce - assigned;
+    if (left > 0) {
+      remFracs.sort((a, b) => b.frac - a.frac);
+      for (let i = 0; i < remFracs.length && left > 0; i++) {
+        houseRem[remFracs[i].idx] += 1;
+        left -= 1;
+      }
+    }
+  }
+
   // Authentic Caesar III labor gating: road-dependent workplaces gain labor access only when their
-  // physical labor_seeker walker reaches an occupied house along unblocked roads.
+  // physical labor_seeker walker reaches an occupied plebeian house along unblocked roads, AND staffing
+  // is bounded by the plebeian workers actually living within MAX_LABOR_WALK_STEPS along unblocked roads.
   const maxLaborSteps = getMaxLaborWalkSteps(state.gridSize);
+  const n = state.gridSize;
+
+  // Pre-index each unblocked road tile -> plebeian house indices within 2-tile housing road-access radius
+  const roadToHouses = new Map<number, number[]>();
+  for (let hIdx = 0; hIdx < plebeianHouses.length; hIdx++) {
+    const h = plebeianHouses[hIdx];
+    const hSz = h.size ?? 1;
+    for (let rz = h.z - 2; rz <= h.z + hSz - 1 + 2; rz++) {
+      for (let rx = h.x - 2; rx <= h.x + hSz - 1 + 2; rx++) {
+        if (!inBounds(rx, rz, n)) continue;
+        const rIdx = tileIndex(rx, rz, n);
+        const bid = state.tiles[rIdx].buildingId;
+        if (!bid) continue;
+        const rb = byId.get(bid);
+        if (!rb || !isWalkableRoadType(rb.type)) continue;
+        if (rb.type === 'roadblock' && !rb.roadblockOpen) continue;
+        let arr = roadToHouses.get(rIdx);
+        if (!arr) {
+          arr = [];
+          roadToHouses.set(rIdx, arr);
+        }
+        arr.push(hIdx);
+      }
+    }
+  }
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const findReachablePlebeianHouses = (wp: BuildingEntity): { hIdx: number; dist: number }[] => {
+    if (plebeianHouses.length === 0) return [];
+    const startRoads = getAdjacentRoadsForBuilding(state, wp, true, byId);
+    if (startRoads.length === 0) return [];
+    const visited = new Set<number>();
+    const queueX: number[] = [];
+    const queueZ: number[] = [];
+    const queueD: number[] = [];
+    const houseDist = new Map<number, number>();
+
+    for (const r of startRoads) {
+      const idx = tileIndex(r.x, r.z, n);
+      if (!visited.has(idx)) {
+        visited.add(idx);
+        queueX.push(r.x);
+        queueZ.push(r.z);
+        queueD.push(0);
+      }
+    }
+
+    let head = 0;
+    while (head < queueX.length) {
+      const cx = queueX[head];
+      const cz = queueZ[head];
+      const d = queueD[head];
+      head++;
+      const curIdx = tileIndex(cx, cz, n);
+      const nearHouses = roadToHouses.get(curIdx);
+      if (nearHouses) {
+        for (let i = 0; i < nearHouses.length; i++) {
+          const hIdx = nearHouses[i];
+          if (!houseDist.has(hIdx)) houseDist.set(hIdx, d);
+        }
+      }
+      if (d >= maxLaborSteps) continue;
+      for (let i = 0; i < 4; i++) {
+        const nx = cx + dirs[i][0];
+        const nz = cz + dirs[i][1];
+        if (!inBounds(nx, nz, n)) continue;
+        const nIdx = tileIndex(nx, nz, n);
+        if (visited.has(nIdx)) continue;
+        const bid = state.tiles[nIdx].buildingId;
+        if (!bid) continue;
+        const nb = byId.get(bid);
+        if (!nb || !isWalkableRoadType(nb.type)) continue;
+        if (nb.type === 'roadblock' && !nb.roadblockOpen) continue;
+        visited.add(nIdx);
+        queueX.push(nx);
+        queueZ.push(nz);
+        queueD.push(d + 1);
+      }
+    }
+
+    const res: { hIdx: number; dist: number }[] = [];
+    for (const [hIdx, dist] of houseDist.entries()) res.push({ hIdx, dist });
+    res.sort((a, b) => a.dist - b.dist || a.hIdx - b.hIdx);
+    return res;
+  };
 
   const workplaces = state.buildings.filter((b) => BUILDINGS[b.type].workersRequired > 0);
+  const reachableByWorkplace = new Map<string, { hIdx: number; dist: number }[]>();
+  const houseCompetition = new Array<number>(plebeianHouses.length).fill(0);
   let totalRequired = 0;
+
   for (const b of workplaces) {
     totalRequired += BUILDINGS[b.type].workersRequired;
+    b.localLaborLimited = false;
     if (ROAD_OPTIONAL_WORKPLACES.has(b.type)) {
       // Authentic Caesar III: Fountains (and reservoirs) do not require road access and draw from global labor pool
       b.roadConnected = true;
@@ -2114,7 +2252,12 @@ export function allocateWorkforce(state: GameState): void {
     }
     b.hasLaborAccess = b.roadConnected && (b.laborAccessTimer ?? 0) > 0;
     if (b.hasLaborAccess) {
-      const walkedDist = b.laborDistance ?? 0;
+      const reachable = findReachablePlebeianHouses(b);
+      reachableByWorkplace.set(b.id, reachable);
+      for (let i = 0; i < reachable.length; i++) {
+        houseCompetition[reachable[i].hIdx] += 1;
+      }
+      const walkedDist = b.laborDistance ?? (reachable.length > 0 ? reachable[0].dist : 0);
       b.laborDistance = walkedDist;
       b.laborEfficiency = computeLaborEfficiency(walkedDist, maxLaborSteps);
     } else {
@@ -2124,8 +2267,18 @@ export function allocateWorkforce(state: GameState): void {
   }
   state.totalJobsRequired = totalRequired;
 
-  // Group workplaces by priority tier (5 down to 1) and distribute labor proportionally within each tier
-  // so minor labor fluctuations scale sectors smoothly instead of abruptly dropping buildings to 0 workers.
+  // Sort each workplace's reachable houses by distance first, then lowest competition (prefer exclusive local homes)
+  for (const list of reachableByWorkplace.values()) {
+    list.sort(
+      (a, b) =>
+        a.dist - b.dist ||
+        houseCompetition[a.hIdx] - houseCompetition[b.hIdx] ||
+        a.hIdx - b.hIdx,
+    );
+  }
+
+  // Group workplaces by priority tier (5 down to 1) and distribute reachable local workers fairly
+  // via fractional water-filling so under-housed districts show smooth partial employment instead of 0/100 extremes.
   const byPriority = new Map<number, BuildingEntity[]>();
   for (const b of workplaces) {
     const p = state.sectorPriority[BUILDINGS[b.type].category as BuildingCategory] ?? 3;
@@ -2159,58 +2312,95 @@ export function allocateWorkforce(state: GameState): void {
       return a.id.localeCompare(b.id);
     });
 
-    const tierRequired = eligible.reduce((s, b) => s + BUILDINGS[b.type].workersRequired, 0);
     const prevMap = new Map<string, number>();
-    for (const b of eligible) prevMap.set(b.id, b.workers);
+    for (const b of eligible) {
+      prevMap.set(b.id, b.workers);
+      b.workers = 0;
+    }
 
-    if (remaining >= tierRequired) {
-      for (const b of eligible) {
-        const req = BUILDINGS[b.type].workersRequired;
-        b.workers = req;
-        remaining -= req;
-      }
-    } else if (remaining <= 0) {
-      for (const b of eligible) b.workers = 0;
-    } else {
-      // Proportional allocation within the tier, guaranteeing >=1 worker per building while workers remain
-      const ratio = remaining / tierRequired;
-      let allocated = 0;
-      const targets: { b: BuildingEntity; req: number; frac: number }[] = [];
-      for (const b of eligible) {
-        const req = BUILDINGS[b.type].workersRequired;
-        const exact = req * ratio;
-        const base = Math.min(req, Math.floor(exact));
-        b.workers = base;
-        allocated += base;
-        targets.push({ b, req, frac: exact - base });
-      }
-      let leftover = remaining - allocated;
-      // First pass: ensure buildings with 0 workers get 1 worker if any leftover exists
-      for (const t of targets) {
-        if (leftover <= 0) break;
-        if (t.b.workers === 0 && t.req > 0) {
-          t.b.workers = 1;
-          leftover--;
+    if (remaining > 0 && plebeianHouses.length > 0) {
+      const entries = eligible.map((b) => {
+        const isGlobal = ROAD_OPTIONAL_WORKPLACES.has(b.type);
+        const reachable = isGlobal ? null : (reachableByWorkplace.get(b.id) ?? []);
+        return {
+          b,
+          req: BUILDINGS[b.type].workersRequired,
+          isGlobal,
+          reachable,
+          ptr: 0,
+        };
+      });
+
+      const pickNextHouseFor = (entry: (typeof entries)[number]): number => {
+        if (entry.isGlobal) {
+          // Road-optional buildings (Fountains/Reservoirs) pull from the most abundant house first
+          // so they don't starve small remote worker tents.
+          let bestIdx = -1;
+          let bestRem = 0;
+          for (let i = 0; i < houseRem.length; i++) {
+            if (houseRem[i] > bestRem) {
+              bestRem = houseRem[i];
+              bestIdx = i;
+            }
+          }
+          return bestIdx;
         }
-      }
-      // Second pass: distribute remaining workers by highest fractional remainder
-      if (leftover > 0) {
-        targets.sort((a, b) => b.frac - a.frac);
-        for (const t of targets) {
-          if (leftover <= 0) break;
-          if (t.b.workers < t.req) {
-            t.b.workers += 1;
-            leftover--;
+        const list = entry.reachable!;
+        while (entry.ptr < list.length && houseRem[list[entry.ptr].hIdx] <= 0) {
+          entry.ptr += 1;
+        }
+        return entry.ptr < list.length ? list[entry.ptr].hIdx : -1;
+      };
+
+      while (remaining > 0) {
+        let bestEntry: (typeof entries)[number] | null = null;
+        let bestHouseIdx = -1;
+        let bestRatio = Infinity;
+        let bestIsZero = false;
+
+        for (let i = 0; i < entries.length; i++) {
+          const e = entries[i];
+          if (e.b.workers >= e.req) continue;
+          const hIdx = pickNextHouseFor(e);
+          if (hIdx === -1) continue;
+          const isZero = e.b.workers === 0;
+          const ratio = e.b.workers / e.req;
+          if (
+            !bestEntry ||
+            (isZero && !bestIsZero) ||
+            (isZero === bestIsZero && ratio < bestRatio - 1e-9)
+          ) {
+            bestEntry = e;
+            bestHouseIdx = hIdx;
+            bestRatio = ratio;
+            bestIsZero = isZero;
           }
         }
+        if (!bestEntry || bestHouseIdx === -1) break;
+        bestEntry.b.workers += 1;
+        houseRem[bestHouseIdx] -= 1;
+        remaining -= 1;
       }
-      remaining = leftover;
     }
 
     for (const b of eligible) {
       const prevWorkers = prevMap.get(b.id) ?? 0;
       if ((prevWorkers > 0) !== (b.workers > 0) || Math.abs(prevWorkers - b.workers) >= 1) {
         staffChanged = true;
+      }
+    }
+  }
+
+  // Flag workplaces that are partially staffed due to insufficient local plebeian housing within 44 road tiles
+  // even though idle plebeian workers exist elsewhere in the city.
+  if (remaining > 0) {
+    for (const b of workplaces) {
+      if (
+        !ROAD_OPTIONAL_WORKPLACES.has(b.type) &&
+        b.hasLaborAccess &&
+        b.workers < BUILDINGS[b.type].workersRequired
+      ) {
+        b.localLaborLimited = true;
       }
     }
   }
@@ -2605,7 +2795,7 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
           const bid = state.tiles[tileIndex(hx, hz, n)].buildingId;
           if (!bid) continue;
           const hb = byId.get(bid);
-          if (hb && hb.type === 'house' && hb.houseTier >= 1 && hb.residents > 0) {
+          if (hb && hb.type === 'house' && hb.houseTier >= 1 && hb.houseTier < PATRICIAN_MIN_TIER && hb.residents > 0) {
             return true;
           }
         }
@@ -3094,26 +3284,49 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           return;
         }
         // Outbound arrival at target Granary/Warehouse: pull ONLY from destB.localInventory and return to homeMarket
+        // Total basket is capped proportionally to staffing (16 units at 100%) and split fairly round-robin across
+        // available needed types so distant Granaries/Warehouses create meaningful restock pressure on busy blocks.
         if (homeMarket && destB && (destB.type === 'granary' || destB.type === 'warehouse')) {
+          const marketStaff = getBuildingStaffRatio(homeMarket);
+          const totalBasketCap = Math.max(4, Math.round(12 * marketStaff));
+          const stallFoodCap = Math.max(4, Math.round(12 * marketStaff));
+          const stallGoodCap = Math.max(2, Math.round(6 * marketStaff));
           const bundle: Partial<Record<ResourceId, number>> = {};
           let totalPicked = 0;
-          for (const fRes of FOOD_RESOURCES) {
-            const cur = homeMarket.localInventory?.[fRes] ?? 0;
-            if (cur < 10) {
-              const pulled = withdrawFromSpecificStorage(state, destB, fRes, Math.min(10, 16 - cur));
-              if (pulled > 0) {
-                bundle[fRes] = pulled;
-                totalPicked += pulled;
+
+          const wantList: { res: ResourceId; capLeft: number }[] = [];
+          if (destB.type === 'granary') {
+            for (const fRes of FOOD_RESOURCES) {
+              const cur = homeMarket.localInventory?.[fRes] ?? 0;
+              const need = Math.max(0, stallFoodCap - cur);
+              if (need > 0 && (destB.localInventory?.[fRes] ?? 0) >= 1) {
+                wantList.push({ res: fRes, capLeft: need });
+              }
+            }
+          } else {
+            for (const gRes of MARKET_GOOD_RESOURCES) {
+              const cur = homeMarket.localInventory?.[gRes] ?? 0;
+              const need = Math.max(0, stallGoodCap - cur);
+              if (need > 0 && (destB.localInventory?.[gRes] ?? 0) >= 1) {
+                wantList.push({ res: gRes, capLeft: need });
               }
             }
           }
-          for (const gRes of MARKET_GOOD_RESOURCES) {
-            const cur = homeMarket.localInventory?.[gRes] ?? 0;
-            if (cur < 6) {
-              const pulled = withdrawFromSpecificStorage(state, destB, gRes, Math.min(6, 12 - cur));
+
+          let progressed = true;
+          while (totalPicked < totalBasketCap && progressed && wantList.length > 0) {
+            progressed = false;
+            for (const item of wantList) {
+              if (totalPicked >= totalBasketCap) break;
+              if (item.capLeft <= 0) continue;
+              const pulled = withdrawFromSpecificStorage(state, destB, item.res, 1);
               if (pulled > 0) {
-                bundle[gRes] = pulled;
+                bundle[item.res] = (bundle[item.res] ?? 0) + pulled;
+                item.capLeft -= pulled;
                 totalPicked += pulled;
+                progressed = true;
+              } else {
+                item.capLeft = 0;
               }
             }
           }
@@ -3176,25 +3389,30 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
     (homeBuilding
       ? GRAND_ENTERTAINMENT_VENUE_TYPES.has(homeBuilding.type)
       : w.role === 'gladiator' || w.role === 'lion_tamer');
+  const homeStaffRatio = homeBuilding ? getBuildingStaffRatio(homeBuilding) : 1;
+  const coverageScale = 0.35 + 0.65 * homeStaffRatio;
+  const potencyScale = 0.4 + 0.6 * homeStaffRatio;
+  const scaledDur = (baseSec: number) => Math.max(30, Math.round(baseSec * coverageScale));
+
   if (w.role === 'market_trader') {
     if (homeBuilding && hasMarketStock(homeBuilding)) {
-      refreshTileServiceTimer(state, gx, gz, 'market', 220);
+      refreshTileServiceTimer(state, gx, gz, 'market', scaledDur(220));
     }
-  } else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', 190);
-  else if (w.role === 'bath_attendant') refreshTileServiceTimer(state, gx, gz, 'bath', 190);
+  } else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', scaledDur(190));
+  else if (w.role === 'bath_attendant') refreshTileServiceTimer(state, gx, gz, 'bath', scaledDur(190));
   else if (w.role === 'doctor') {
-    if (homeBuilding?.type === 'barber') refreshTileServiceTimer(state, gx, gz, 'barber', 190);
-    else if (homeBuilding?.type === 'hospital') refreshTileServiceTimer(state, gx, gz, 'hospital', 210);
-    else refreshTileServiceTimer(state, gx, gz, 'health', 190);
+    if (homeBuilding?.type === 'barber') refreshTileServiceTimer(state, gx, gz, 'barber', scaledDur(190));
+    else if (homeBuilding?.type === 'hospital') refreshTileServiceTimer(state, gx, gz, 'hospital', scaledDur(210));
+    else refreshTileServiceTimer(state, gx, gz, 'health', scaledDur(190));
   } else if (w.role === 'scholar') {
-    if (homeBuilding?.type === 'school') refreshTileServiceTimer(state, gx, gz, 'school', 190);
-    else refreshTileServiceTimer(state, gx, gz, 'education', 200);
+    if (homeBuilding?.type === 'school') refreshTileServiceTimer(state, gx, gz, 'school', scaledDur(190));
+    else refreshTileServiceTimer(state, gx, gz, 'education', scaledDur(200));
   } else if (w.role === 'schoolchild') {
-    refreshTileServiceTimer(state, gx, gz, 'school', 190);
+    refreshTileServiceTimer(state, gx, gz, 'school', scaledDur(190));
   } else if (isVenueEntertainmentWalker) {
-    refreshTileServiceTimer(state, gx, gz, 'entertainment', 200);
+    refreshTileServiceTimer(state, gx, gz, 'entertainment', scaledDur(200));
     if (isGrandVenueWalker) {
-      refreshTileServiceTimer(state, gx, gz, 'grandEntertainment', 200);
+      refreshTileServiceTimer(state, gx, gz, 'grandEntertainment', scaledDur(200));
     }
   }
 
@@ -3228,19 +3446,20 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   for (const { b } of nearbyList) {
 
       if (w.role === 'prefect') {
-        b.fireRisk = Math.max(0, b.fireRisk - 28);
-        b.crimeRisk = Math.max(0, b.crimeRisk - 42);
+        b.fireRisk = Math.max(0, b.fireRisk - Math.round(28 * potencyScale));
+        b.crimeRisk = Math.max(0, b.crimeRisk - Math.round(42 * potencyScale));
         if (b.onFire) {
           b.onFire = false;
           pushChronicle(state, 'civic', `Prefects extinguished a fire at ${BUILDINGS[b.type].name}.`);
         }
       } else if (w.role === 'engineer') {
-        b.collapseRisk = Math.max(0, b.collapseRisk - 32);
-        b.hp = Math.min(b.maxHp, b.hp + 18);
+        b.collapseRisk = Math.max(0, b.collapseRisk - Math.round(32 * potencyScale));
+        b.hp = Math.min(b.maxHp, b.hp + Math.round(18 * potencyScale));
       } else if (
         w.role === 'labor_seeker' &&
         b.type === 'house' &&
         b.houseTier >= 1 &&
+        b.houseTier < PATRICIAN_MIN_TIER &&
         b.residents > 0
       ) {
         if (homeBuilding && !homeBuilding.onFire) {
@@ -3258,9 +3477,9 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         b.happiness = Math.min(100, b.happiness + 4);
       } else if (w.role === 'doctor' && b.type === 'house' && b.houseTier >= 1) {
         b.happiness = Math.min(100, b.happiness + 3);
-        state.diseaseRisk = Math.max(0, state.diseaseRisk - 0.8);
+        state.diseaseRisk = Math.max(0, state.diseaseRisk - 0.8 * potencyScale);
         if ((b.plagueSeverity ?? 0) > 0) {
-          b.plagueSeverity = Math.max(0, (b.plagueSeverity ?? 0) - 45);
+          b.plagueSeverity = Math.max(0, (b.plagueSeverity ?? 0) - Math.round(45 * potencyScale));
         }
       } else if (
         (w.role === 'scholar' || w.role === 'schoolchild' || isVenueEntertainmentWalker) &&
@@ -3319,7 +3538,8 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         if (state.taxRate > 0) {
           const tierDef = HOUSING_TIERS[b.houseTier - 1];
           const sizeMult = b.size === 2 ? 4 : 1;
-          const collected = Math.max(1, Math.round(((tierDef.taxPerMonth * sizeMult * state.taxRate) / 40) * freePortMult));
+          const rawTax = ((tierDef.taxPerMonth * sizeMult * state.taxRate) / 40) * freePortMult;
+          const collected = Math.max(1, Math.round(rawTax * coverageScale));
           state.denarii += collected;
           b.taxPaidLastCycle += collected;
           state.ledger.taxIncome += collected;
@@ -3334,28 +3554,46 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           return false;
         };
         const wasStocked = homeBuilding ? hasMarketStock(homeBuilding) : false;
+        const popScale = getHouseDemandScale(b.residents);
+        const goodGain = Math.max(15, Math.round(60 / popScale));
+        const goodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(goodGain * 0.75)));
         for (const fRes of FOOD_RESOURCES) {
-          if (b.foodStock < 78 || (!b.foodTypes.includes(fRes) && b.foodStock < 94)) {
+          const baseFoodGain = fRes === 'bread' || fRes === 'meat' ? 75 : 60;
+          const foodGain = Math.max(15, Math.round(baseFoodGain / popScale));
+          const foodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(foodGain * 0.75)));
+          if (b.foodStock <= foodRefillAt || (!b.foodTypes.includes(fRes) && b.foodStock < 90)) {
             if (takeFromHomeMarket(fRes)) {
-              b.foodStock = Math.min(100, b.foodStock + (fRes === 'bread' || fRes === 'meat' ? 42 : 34));
+              b.foodStock = Math.min(100, b.foodStock + foodGain);
               if (!b.foodTypes.includes(fRes)) {
                 b.foodTypes.push(fRes);
+              }
+              // Large houses/villas can draw a second unit in one visit if still well below full
+              if (b.foodStock <= Math.min(55, foodRefillAt - 10) && takeFromHomeMarket(fRes)) {
+                b.foodStock = Math.min(100, b.foodStock + foodGain);
               }
               if (b.foodTypes.length >= 4 && b.foodStock >= 84) break;
             }
           }
         }
-        if (b.potteryStock < 78 && takeFromHomeMarket('pottery')) {
-          b.potteryStock = Math.min(100, b.potteryStock + 60);
+        const topUpGood = (current: number, res: ResourceId): number => {
+          let val = current;
+          if (val <= goodRefillAt && takeFromHomeMarket(res)) {
+            val = Math.min(100, val + goodGain);
+            if (val <= Math.min(55, goodRefillAt - 10) && takeFromHomeMarket(res)) {
+              val = Math.min(100, val + goodGain);
+            }
+          }
+          return val;
+        };
+        b.potteryStock = topUpGood(b.potteryStock, 'pottery');
+        if (b.houseTier >= 6) {
+          b.furnitureStock = topUpGood(b.furnitureStock ?? 0, 'furniture');
         }
-        if (b.houseTier >= 6 && (b.furnitureStock ?? 0) < 78 && takeFromHomeMarket('furniture')) {
-          b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 60);
+        if (b.houseTier >= 7) {
+          b.oilStock = topUpGood(b.oilStock, 'olive_oil');
         }
-        if (b.houseTier >= 7 && b.oilStock < 78 && takeFromHomeMarket('olive_oil')) {
-          b.oilStock = Math.min(100, b.oilStock + 60);
-        }
-        if (b.houseTier >= 8 && b.wineStock < 78 && takeFromHomeMarket('wine')) {
-          b.wineStock = Math.min(100, b.wineStock + 60);
+        if (b.houseTier >= 8) {
+          b.wineStock = topUpGood(b.wineStock, 'wine');
         }
         if (wasStocked && homeBuilding && !hasMarketStock(homeBuilding)) {
           recomputeCityFields(state);
@@ -3488,7 +3726,7 @@ function stepWalkers(state: GameState, dt: number): void {
         if (b.workers > 0) {
           const inv = b.localInventory ?? {};
           const neededGoods = MARKET_GOOD_RESOURCES.filter(
-            (g) => (inv[g] ?? 0) < 3 && state.stockpile[g] >= 1,
+            (g) => (inv[g] ?? 0) < 2 && state.stockpile[g] >= 1,
           );
           const neededFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 4 && state.stockpile[f] >= 1);
           const needsPickup = neededFoods.length > 0 || neededGoods.length > 0;
@@ -3576,11 +3814,13 @@ function stepWalkers(state: GameState, dt: number): void {
       }
       const isSchool = ENTERTAINMENT_SCHOOL_TYPES.has(b.type);
       const isVenue = ENTERTAINMENT_VENUE_TYPES.has(b.type);
+      const bStaffRatio = getBuildingStaffRatio(b);
+      const maxSchoolchildren = bStaffRatio >= 0.65 ? 2 : 1;
       const alreadyOut =
         b.type === 'school'
           ? state.walkers.filter(
               (w) => w.homeBuildingId === b.id && w.role === 'schoolchild' && !w.koTimer,
-            ).length >= 2
+            ).length >= maxSchoolchildren
           : state.walkers.some((w) => {
               if (w.homeBuildingId !== b.id || w.koTimer) return false;
               if (isSchool) return Boolean(w.feederType) || w.role === role;
@@ -3704,6 +3944,15 @@ function stepWalkers(state: GameState, dt: number): void {
         }
         const spawnStart = startRoadOverride ?? start;
         b.patrolSeq = ((b.patrolSeq ?? 0) + 1) % 1000;
+        const baseRoamSteps =
+          role === 'prefect' || role === 'engineer'
+            ? 28
+            : role === 'market_trader'
+              ? 48
+              : role === 'schoolchild'
+                ? 36
+                : 40;
+        const scaledRoamSteps = Math.max(8, Math.round(baseRoamSteps * (0.45 + 0.55 * bStaffRatio)));
         const spawned = spawnWalker(state, role, spawnStart.x, spawnStart.z, b.id, {
           carryingResource: carryingRes,
           carryingAmount: cargoAmt,
@@ -3714,15 +3963,7 @@ function stepWalkers(state: GameState, dt: number): void {
           feederType,
           patrolSeed: b.patrolSeq,
           ...(customThought ? { thought: customThought } : {}),
-          stepsRemaining:
-            walkStepsOverride ??
-            (role === 'prefect' || role === 'engineer'
-              ? 28
-              : role === 'market_trader'
-                ? 48
-                : role === 'schoolchild'
-                  ? 36
-                  : 40),
+          stepsRemaining: walkStepsOverride ?? scaledRoamSteps,
           ...(role === 'prefect' ? { hp: 45, maxHp: 45, attack: 8 } : {}),
         });
         if (role === 'market_trader') {
@@ -3731,11 +3972,12 @@ function stepWalkers(state: GameState, dt: number): void {
         if (role === 'cart_pusher' && cartTask === 'deliver_output' && cargoAmt) {
           b.outputBuffer = Math.max(0, b.outputBuffer - cargoAmt);
         }
-        const effDiv = Math.max(0.35, b.laborEfficiency ?? 1);
+        const staffCooldownMult = def.workersRequired > 0 ? Math.max(0.2, bStaffRatio) : 1;
+        const effDiv = Math.max(0.18, (b.laborEfficiency ?? 1) * staffCooldownMult);
         if (
           b.type === 'school' &&
           role === 'schoolchild' &&
-          state.walkers.filter((w) => w.homeBuildingId === b.id && w.role === 'schoolchild' && !w.koTimer).length < 2
+          state.walkers.filter((w) => w.homeBuildingId === b.id && w.role === 'schoolchild' && !w.koTimer).length < maxSchoolchildren
         ) {
           b.walkerCooldown = 1.6 / effDiv;
         } else {
@@ -3844,10 +4086,11 @@ function stepWalkers(state: GameState, dt: number): void {
       if (b.type !== 'watchtower' || b.workers < 2 || b.onFire) continue;
       b.walkerCooldown -= dt;
       if (b.walkerCooldown > 0) continue;
+      const towerStaff = Math.max(0.35, getBuildingStaffRatio(b));
       const target = activeHostiles.find((r) => !r.koTimer && r.hp > 0 && Math.hypot(r.x - b.x, r.z - b.z) <= 6.8);
       if (target) {
         target.hp -= 26;
-        b.walkerCooldown = 1.45;
+        b.walkerCooldown = 1.45 / towerStaff;
         state.combatProjectiles.push({
           id: `proj_${state.nextEntitySeq++}`,
           fromX: b.x,
@@ -3861,7 +4104,7 @@ function stepWalkers(state: GameState, dt: number): void {
         const pirate = activePirates.find((p) => (p.hp ?? 100) > 0 && Math.hypot(p.x - b.x, p.z - b.z) <= 7.8);
         if (pirate) {
           pirate.hp = (pirate.hp ?? 100) - 28;
-          b.walkerCooldown = 1.5;
+          b.walkerCooldown = 1.5 / towerStaff;
           state.combatProjectiles.push({
             id: `proj_${state.nextEntitySeq++}`,
             fromX: b.x,
@@ -4406,6 +4649,16 @@ export function splitDevolvedPatricianEstates(state: GameState, fromLiveDevoluti
       }
     }
 
+    for (const wb of state.buildings) {
+      if (
+        BUILDINGS[wb.type].workersRequired > 0 &&
+        !ROAD_OPTIONAL_WORKPLACES.has(wb.type) &&
+        !wb.hasLaborAccess
+      ) {
+        wb.laborSeekerCooldown = 0;
+      }
+    }
+
     splitAny = true;
   }
 
@@ -4453,9 +4706,10 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
           Boolean(b.feederReady));
       if (!matches) continue;
       const sz = b.size ?? def.footprint ?? 1;
-      const staffFactor = def.workersRequired > 0 ? Math.min(1, b.workers / def.workersRequired) : 1;
-      if (staffFactor < 0.3) continue;
-      if (tx >= b.x - 3 && tx <= b.x + sz - 1 + 3 && tz >= b.z - 3 && tz <= b.z + sz - 1 + 3) {
+      const staffFactor = getBuildingStaffRatio(b);
+      const doorstepR = getCivicDoorstepRadius(staffFactor);
+      if (doorstepR <= 0) continue;
+      if (tx >= b.x - doorstepR && tx <= b.x + sz - 1 + doorstepR && tz >= b.z - doorstepR && tz <= b.z + sz - 1 + doorstepR) {
         if (b.roadConnected) return true;
       }
     }
@@ -4603,25 +4857,25 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       };
 
       if (def.consumes) {
-        // Workshops consume raw inputs hauled into inputBuffer by road-connected cart pushers (no global teleport!)
+        // Workshops convert 1 raw input into 1 finished good (no 1->2 duplication; requires matching raw supply)
         if (b.inputBuffer >= 1) {
           b.productionProgress += deltaProgress;
           if (b.productionProgress >= 1) {
             b.productionProgress -= 1;
             b.inputBuffer -= 1;
-            emitProduct(2);
+            emitProduct(1);
           }
         }
       } else {
         b.productionProgress += deltaProgress;
         if (b.productionProgress >= 1) {
           b.productionProgress -= 1;
-          emitProduct(2);
+          emitProduct(1);
         }
       }
     }
 
-    // Housing consumption & 6-tier evolution (aggregates coverage across all 2×2 estate footprint tiles!)
+    // Housing consumption & 12-tier evolution (aggregates coverage across all 2×2 estate footprint tiles!)
     if (b.type === 'house') {
       if (b.houseTier === 0) {
         // Authentic Caesar 3: vacant lots remain empty until real immigrant walkers arrive along connected roads!
@@ -4632,17 +4886,18 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const cov = getHouseCoverage(state, b);
       b.foodTypes ??= [];
 
-      // Balanced gradual consumption so markets smoothly sustain Tier 1–12 neighborhoods
-      b.foodStock = Math.max(0, b.foodStock - dt * (0.18 + b.houseTier * 0.032));
+      // Pantry drain tuned to ~60–90s (food) and ~200s (goods): rock-solid when Granary/Warehouse is within ~25 tiles,
+      // while long ~50+ tile Market Buyer trips empty the Market and let houses temporarily run dry.
+      b.foodStock = Math.max(0, b.foodStock - dt * (0.90 + b.houseTier * 0.065));
       if (b.foodStock <= 0) {
         b.foodTypes = [];
       } else if (b.foodStock <= 2 && b.foodTypes.length > 1) {
         b.foodTypes = b.foodTypes.slice(0, b.foodTypes.length - 1);
       }
-      if (b.houseTier >= 5) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.08);
-      if (b.houseTier >= 8) b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.07);
-      if (b.houseTier >= 9) b.oilStock = Math.max(0, b.oilStock - dt * 0.075);
-      if (b.houseTier >= 10) b.wineStock = Math.max(0, b.wineStock - dt * 0.07);
+      if (b.houseTier >= 5) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.50);
+      if (b.houseTier >= 8) b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.46);
+      if (b.houseTier >= 9) b.oilStock = Math.max(0, b.oilStock - dt * 0.48);
+      if (b.houseTier >= 10) b.wineStock = Math.max(0, b.wineStock - dt * 0.48);
 
       // Plague recovery or spread
       if ((b.plagueSeverity ?? 0) > 0) {
@@ -4683,12 +4938,14 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
               mk.localInventory &&
               (mk.localInventory[res] ?? 0) >= 1
             ) {
+              const dRad = getCivicDoorstepRadius(getBuildingStaffRatio(mk));
+              if (dRad <= 0) continue;
               const mSz = mk.size ?? BUILDINGS.market.footprint ?? 2;
               const inDoorstep =
-                b.x + hSz - 1 >= mk.x - 3 &&
-                b.x <= mk.x + mSz - 1 + 3 &&
-                b.z + hSz - 1 >= mk.z - 3 &&
-                b.z <= mk.z + mSz - 1 + 3;
+                b.x + hSz - 1 >= mk.x - dRad &&
+                b.x <= mk.x + mSz - 1 + dRad &&
+                b.z + hSz - 1 >= mk.z - dRad &&
+                b.z <= mk.z + mSz - 1 + dRad;
               if (!inDoorstep) continue;
               mk.localInventory[res] = (mk.localInventory[res] ?? 0) - 1;
               if (!hasMarketStock(mk)) marketStockDepleted = true;
@@ -4697,28 +4954,33 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
           }
           return false;
         };
+        const dPopScale = getHouseDemandScale(b.residents);
+        const dGoodGain = Math.max(15, Math.round(60 / dPopScale));
         if (b.foodStock < 42 || wantsVariety) {
           const missingFoods = FOOD_RESOURCES.filter((f) => !b.foodTypes.includes(f));
-          const order = [...missingFoods, ...FOOD_RESOURCES];
+          // Only fall back to already-held food types when the house actually needs food (< 42),
+          // never burning infinite wheat every tick while waiting for a 2nd food variety!
+          const order = b.foodStock < 42 ? [...missingFoods, ...FOOD_RESOURCES] : missingFoods;
           for (const f of order) {
             if (takeNearbyMarketSupply(f)) {
-              b.foodStock = Math.min(100, b.foodStock + (f === 'bread' || f === 'meat' ? 30 : 24));
+              const baseGain = f === 'bread' || f === 'meat' ? 75 : 60;
+              b.foodStock = Math.min(100, b.foodStock + Math.max(15, Math.round(baseGain / dPopScale)));
               if (!b.foodTypes.includes(f)) b.foodTypes.push(f);
               break;
             }
           }
         }
         if (b.houseTier >= 4 && b.potteryStock < 28 && takeNearbyMarketSupply('pottery')) {
-          b.potteryStock = Math.min(100, b.potteryStock + 48);
+          b.potteryStock = Math.min(100, b.potteryStock + dGoodGain);
         }
         if (b.houseTier >= 7 && (b.furnitureStock ?? 0) < 28 && takeNearbyMarketSupply('furniture')) {
-          b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 48);
+          b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + dGoodGain);
         }
         if (b.houseTier >= 8 && b.oilStock < 28 && takeNearbyMarketSupply('olive_oil')) {
-          b.oilStock = Math.min(100, b.oilStock + 48);
+          b.oilStock = Math.min(100, b.oilStock + dGoodGain);
         }
         if (b.houseTier >= 9 && b.wineStock < 28 && takeNearbyMarketSupply('wine')) {
-          b.wineStock = Math.min(100, b.wineStock + 48);
+          b.wineStock = Math.min(100, b.wineStock + dGoodGain);
         }
       }
 
@@ -5494,7 +5756,8 @@ export function stepMaritime(state: GameState, dt: number): void {
       return;
     }
     if (wharf.workers > 0 && !wharf.onFire) {
-      wharf.outputBuffer = Math.min(10, wharf.outputBuffer + 1);
+      const catchAmt = Math.round(getBuildingStaffRatio(wharf) * 100) / 100;
+      wharf.outputBuffer = Math.min(10, wharf.outputBuffer + catchAmt);
     }
     ship.phase = 'outbound';
     const nextRoute = findFishingWaterRoute(state, wharf, state.nextEntitySeq++);

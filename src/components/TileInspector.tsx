@@ -256,7 +256,9 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                             ? 'Seeking Workers…'
                             : missingLabor
                               ? 'No Labor Access'
-                              : `${building.workers} / ${def.workersRequired}`}
+                              : building.workers > 0 && building.workers < def.workersRequired
+                                ? `${building.workers} / ${def.workersRequired} (${Math.round((building.workers / def.workersRequired) * 100)}%)`
+                                : `${building.workers} / ${def.workersRequired}`}
                       </span>
                     </div>
                     {!roadOptional && !missingRoad && !missingLabor && (
@@ -273,6 +275,14 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                         >
                           {dist <= 14 ? `${dist} rd · 100%` : `${dist} rd · ${effPct}% eff.`}
                         </span>
+                      </div>
+                    )}
+                    {building.localLaborLimited && (
+                      <div
+                        data-testid="local-labor-hint"
+                        className="text-[11px] text-[#e4bc69]/90 leading-snug"
+                      >
+                        Limited by nearby plebeian housing (within 44 road tiles).
                       </div>
                     )}
                   </>

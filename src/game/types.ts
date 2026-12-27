@@ -223,6 +223,7 @@ export interface BuildingEntity {
   laborSeekerCooldown?: number;
   laborDistance?: number; // shortest road-network steps to populated housing
   laborEfficiency?: number; // 0.35..1.00 efficiency scaled by road distance to workers
+  localLaborLimited?: boolean; // true when partial staffing is bounded by nearby plebeian housing despite citywide surplus
   watered?: boolean; // true for river-fed reservoirs, piped fountains, watered bathhouses
   feederReady?: boolean; // true when entertainment venue has active road-delivered performer supply
   venueSupplyTimers?: Partial<Record<VenuePerformerType, number>>; // seconds remaining per delivered performer troupe

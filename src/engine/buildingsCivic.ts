@@ -1093,19 +1093,52 @@ export function buildCivicBuildingMesh(
     // WATER INFRASTRUCTURE (Well 1×1, Reservoir 3×3, Aqueduct 1×1, Fountain 1×1)
     // ═══════════════════════════════════════════════════════════════════════
     case 'well': {
-      // Stone puteus wellhead, timber windlass wheel, crank, rope, hanging bucket & gabled tile canopy
+      // Hollow stone puteus wellhead with open mouth, dark recessed shaft, deep water, windlass, rope & terracotta canopy
       g.add(cyl(0.86, 0.94, 0.14, 10, mat.travertine, 0, 0.07, 0));
-      g.add(cyl(0.56, 0.62, 0.62, 10, mat.stoneDark, 0, 0.44, 0));
-      g.add(cyl(0.62, 0.58, 0.1, 10, mat.marble, 0, 0.78, 0));
-      g.add(cyl(0.42, 0.42, 0.06, 10, mat.waterPool, 0, 0.74, 0, false));
-      // Timber A-frame supports & windlass roller
+      // Open-ended outer masonry curb (no top lid covering the well mouth)
+      g.add(cyl(0.56, 0.62, 0.6, 10, mat.stoneDark, 0, 0.44, 0, true, true));
+
+      // Hollow annular marble coping rim (outer lip r=0.60..0.62, open center hole r=0.40)
+      const rimLathe = new THREE.LatheGeometry(
+        [
+          new THREE.Vector2(0.56, 0.73),
+          new THREE.Vector2(0.6, 0.74),
+          new THREE.Vector2(0.62, 0.83),
+          new THREE.Vector2(0.4, 0.83),
+          new THREE.Vector2(0.4, 0.73),
+        ],
+        10,
+      );
+      const rimGeo = rimLathe.toNonIndexed();
+      rimLathe.dispose();
+      rimGeo.computeVertexNormals();
+      const rimMesh = new THREE.Mesh(rimGeo, mat.marble);
+      rimMesh.castShadow = true;
+      rimMesh.receiveShadow = true;
+      g.add(rimMesh);
+
+      // Dark recessed inner shaft lining (descending profile -> inward-facing normals)
+      const innerShaftGeo = new THREE.LatheGeometry(
+        [new THREE.Vector2(0.4, 0.74), new THREE.Vector2(0.4, 0.4)],
+        10,
+      );
+      innerShaftGeo.computeVertexNormals();
+      const innerShaft = new THREE.Mesh(innerShaftGeo, mat.coalDark);
+      innerShaft.castShadow = false;
+      innerShaft.receiveShadow = true;
+      g.add(innerShaft);
+
+      // Deep water gleaming down inside the open well shaft (top at y=0.46, 0.37 below rim)
+      g.add(cyl(0.4, 0.4, 0.04, 10, mat.waterPool, 0, 0.44, 0, false));
+
+      // Timber A-frame supports seated on the solid marble coping ring (r=0.50) & windlass roller
       g.add(box(0.1, 1.04, 0.1, mat.timberDark, -0.5, 1.14, 0));
       g.add(box(0.1, 1.04, 0.1, mat.timberDark, 0.5, 1.14, 0));
       const drum = cyl(0.08, 0.08, 1.02, 8, mat.timberPlank, 0, 1.16, 0);
       drum.rotation.z = Math.PI / 2;
       g.add(drum);
-      // Rope & wooden bucket
-      g.add(cyl(0.02, 0.02, 0.36, 5, mat.clothCream, 0, 0.96, 0, false));
+      // Rope descending from windlass roller down into the open well shaft, plus wooden bucket beside base
+      g.add(cyl(0.02, 0.02, 0.68, 5, mat.clothCream, 0, 0.82, 0, false));
       g.add(cyl(0.12, 0.09, 0.18, 8, mat.timber, 0.56, 0.22, 0.44));
       // Terracotta shelter canopy
       g.add(pitchedRoof(1.42, 0.44, 1.16, mat.terracotta, 1.6, 0, 0, 0, mat.terracottaDark));

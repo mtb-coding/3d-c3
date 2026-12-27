@@ -729,7 +729,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Grows Wheat (3×3 fertile).',
     requiresTerrain: ['fertile'],
     produces: 'wheat',
-    productionRate: 2.4,
+    productionRate: 2.0,
   },
   fruit_orchard: {
     type: 'fruit_orchard',
@@ -748,7 +748,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Grows Fruit (3×3 fertile).',
     requiresTerrain: ['fertile'],
     produces: 'fruit',
-    productionRate: 2.2,
+    productionRate: 1.8,
   },
   pig_farm: {
     type: 'pig_farm',
@@ -767,7 +767,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Raises Meat (3×3 fertile).',
     requiresTerrain: ['fertile'],
     produces: 'meat',
-    productionRate: 2.0,
+    productionRate: 1.6,
   },
   fishing_wharf: {
     type: 'fishing_wharf',
@@ -786,7 +786,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Catches Fish (2×2 coast).',
     requiresTerrain: ['coast'],
     produces: 'fish',
-    productionRate: 2.2,
+    productionRate: 1.4,
   },
   olive_grove: {
     type: 'olive_grove',
@@ -805,7 +805,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Grows Olives (3×3 fertile).',
     requiresTerrain: ['fertile'],
     produces: 'olives',
-    productionRate: 2.0,
+    productionRate: 1.3,
   },
   vineyard: {
     type: 'vineyard',
@@ -824,7 +824,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Grows Grapes (3×3 farmland).',
     requiresTerrain: ['fertile'],
     produces: 'grapes',
-    productionRate: 1.8,
+    productionRate: 1.2,
   },
   clay_pit: {
     type: 'clay_pit',
@@ -842,7 +842,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     footprint: 2,
     shortDesc: 'Digs Clay (2×2 river/water).',
     produces: 'clay',
-    productionRate: 2.2,
+    productionRate: 1.4,
   },
   iron_mine: {
     type: 'iron_mine',
@@ -861,7 +861,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Mines Iron (2×2 next to rock).',
     requiresTerrain: ['rock'],
     produces: 'iron',
-    productionRate: 1.9,
+    productionRate: 1.2,
   },
   marble_quarry: {
     type: 'marble_quarry',
@@ -880,7 +880,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Cuts Marble (2×2 next to rock).',
     requiresTerrain: ['rock'],
     produces: 'marble',
-    productionRate: 1.7,
+    productionRate: 1.1,
   },
   timber_yard: {
     type: 'timber_yard',
@@ -898,7 +898,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     footprint: 2,
     requiresTerrain: ['forest'],
     produces: 'timber',
-    productionRate: 2.1,
+    productionRate: 1.4,
     shortDesc: 'Cuts Timber (2×2 forest).',
   },
   bakery: {
@@ -918,7 +918,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Wheat → Bread (2×2).',
     consumes: 'wheat',
     produces: 'bread',
-    productionRate: 2.2,
+    productionRate: 2.0,
   },
   pottery_workshop: {
     type: 'pottery_workshop',
@@ -937,7 +937,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Clay → Pottery (2×2, needs Clay).',
     consumes: 'clay',
     produces: 'pottery',
-    productionRate: 2.0,
+    productionRate: 1.4,
   },
   furniture_workshop: {
     type: 'furniture_workshop',
@@ -956,7 +956,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Timber → Furniture (2×2).',
     consumes: 'timber',
     produces: 'furniture',
-    productionRate: 1.9,
+    productionRate: 1.4,
   },
   oil_press: {
     type: 'oil_press',
@@ -975,7 +975,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Olives → Oil (2×2).',
     consumes: 'olives',
     produces: 'olive_oil',
-    productionRate: 1.9,
+    productionRate: 1.3,
   },
   winery: {
     type: 'winery',
@@ -994,7 +994,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Grapes → Wine (2×2).',
     consumes: 'grapes',
     produces: 'wine',
-    productionRate: 1.7,
+    productionRate: 1.2,
   },
   weaponsmith: {
     type: 'weaponsmith',
@@ -1013,7 +1013,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     shortDesc: 'Iron → Weapons (2×2).',
     consumes: 'iron',
     produces: 'weapons',
-    productionRate: 1.6,
+    productionRate: 1.1,
   },
   granary: {
     type: 'granary',

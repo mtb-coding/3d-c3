@@ -73,8 +73,9 @@ export function cyl(
   y = 0,
   z = 0,
   castShadow = true,
+  openEnded = false,
 ): THREE.Mesh {
-  const geo = new THREE.CylinderGeometry(rt, rb, h, seg);
+  const geo = new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded);
   const uv = geo.attributes.uv as THREE.BufferAttribute;
   const rAvg = Math.max(0.15, (rt + rb) * 0.5);
   const uMul = Math.max(1, Math.round(rAvg * Math.PI * 2 * WORLD_UV_SCALE));

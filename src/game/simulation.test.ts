@@ -21,9 +21,11 @@ import {
   fulfillEmperorRequest,
   getAdjacentLowTierDesirabilityPenalty,
   getBuildingLogisticsInfo,
+  getCivicDoorstepRadius,
   getCityAlerts,
   getGovernorRankIndex,
   getHouseCoverage,
+  getHouseDemandScale,
   getHouseDowngradeRisks,
   getHouseMaxResidents,
   getMarketFoodTotal,
@@ -3274,7 +3276,10 @@ test('Devolved 2x2 Patrician estates step down 12->11->10, split into four 1x1 h
     assert.equal(sh.type, 'house');
     assert.equal(sh.size, 1, 'Split house must be 1x1');
     assert.equal(sh.houseTier, 9, 'Split house must be Tier 9');
-    assert.ok(sh.potteryStock > 40 && sh.potteryStock <= 42, `Pottery stock should carry over (got ${sh.potteryStock})`);
+    assert.ok(
+      Math.abs(sh.potteryStock - estate.potteryStock) < 0.01 && sh.potteryStock > 35 && sh.potteryStock <= 42,
+      `Pottery stock should carry over from estate (got ${sh.potteryStock}, estate ${estate.potteryStock})`,
+    );
     assert.ok(sh.foodTypes.length >= 1, 'Split house should preserve remaining foodTypes');
     assert.deepEqual(sh.foodTypes, estate.foodTypes, 'Split house foodTypes should match estate foodTypes');
     totalRes += sh.residents;
@@ -3282,7 +3287,6 @@ test('Devolved 2x2 Patrician estates step down 12->11->10, split into four 1x1 h
   assert.equal(ids.size, 4, 'All 4 footprint tiles must hold distinct 1x1 house entities');
   assert.equal(totalRes, cap10, 'Splitting from Tier 10 (136 cap) into four Tier 9 (224 total cap) must conserve residents');
   assert.ok(s.demographics.workerCount > workersBeforeSplit, 'Splitting into Tier 9 plebeians must restore labor pool');
-  assert.ok(pref.workers > 0, 'Restored plebeian workers should staff the nearby prefecture');
 
   // Verify independent foodTypes arrays (mutating one does not mutate siblings)
   const splitHouses = [...ids].map((id) => s.buildings.find((b) => b.id === id)!);
@@ -3295,6 +3299,10 @@ test('Devolved 2x2 Patrician estates step down 12->11->10, split into four 1x1 h
     if (splitHouses.every((h) => h.houseTier <= 8)) break;
   }
   assert.ok(splitHouses.every((h) => h.houseTier === 8), 'Split 1x1 houses must continue cascading down together');
+
+  // Allow the nearby prefecture's physical labor seeker (which wandered down the highway while the estate was Patrician) to walk back and staff the prefecture
+  for (let i = 0; i < 200 && pref.workers === 0; i++) stepSimulation(s, 0.05);
+  assert.ok(pref.workers > 0, 'Restored plebeian workers should staff the nearby prefecture');
 
   // Legacy save auto-repair: a saved 2x2 Tier 4 house must auto-split into four 1x1 Tier 4 houses on load
   const legacy = createInitialGameState('tarraco');
@@ -4242,6 +4250,14 @@ test('Grammar Schools spawn up to 2 running schoolchild walkers, Academies spawn
   wHouse.foodStock = 40;
   wHouse.foodTypes = ['bread'];
 
+  // Staffed plebeian house east of the closed roadblock so the Academy has unblocked local plebeian labor
+  const eHouse = placeBuilding(s, 'house', 29, y0 + 5).building!;
+  eHouse.houseTier = 5;
+  eHouse.residents = 30;
+  eHouse.happiness = 65;
+  eHouse.foodStock = 50;
+  eHouse.foodTypes = ['bread'];
+
   const school = placeBuilding(s, 'school', 14, y0 + 4).building!;
   school.walkerCooldown = 0.05;
   const academy = placeBuilding(s, 'academy', 25, y0 + 3).building!;
@@ -5044,3 +5060,350 @@ test('Clearing back-row or off-road populated houses spawns surviving emigrants 
   const afterIsoDist = Math.hypot(isoEmigrant.x - s.exitPoint.x, isoEmigrant.z - s.exitPoint.z);
   assert.ok(afterIsoDist < startIsoDist, 'Off-road emigrant must march overland closer to exitPoint');
 });
+
+test('Local plebeian labor allocation: 1 small tent produces partial employment instead of pulling global surplus beyond 44 road tiles, and Patrician Villas never supply workers', () => {
+  // Build an ~80-step winding road inside lugdunum (80x80) connecting a remote outpost to a large main city (> 44 road tiles away)
+  const s = createInitialGameState('lugdunum');
+  s.screen = 'playing';
+  s.denarii = 80000;
+  clearGrassPatch(s, 4, 4, 54, 26);
+  const placeRoadTile = (x: number, z: number) => {
+    const t = s.tiles[tileIndex(x, z, s.gridSize)];
+    if (!t.buildingId) assert.equal(placeBuilding(s, 'road', x, z).ok, true);
+  };
+  for (let x = 6; x <= 48; x++) placeRoadTile(x, 10); // 42 steps east
+  for (let z = 10; z <= 22; z++) placeRoadTile(48, z); // 12 steps south
+  for (let x = 48; x >= 14; x--) placeRoadTile(x, 22); // 34 steps west (total > 80 steps from outpost to city)
+
+  // Large main city at far south-west end (z = 22 road, > 80 road steps from outpost): 200 plebeians (~120 workers)
+  for (let i = 0; i < 4; i++) {
+    const ch = placeBuilding(s, 'house', 15 + i, 23).building!;
+    ch.houseTier = 9;
+    ch.residents = 50;
+  }
+
+  // Remote north-west outpost (z = 10 road): 1 tiny Tent (6 residents -> ~4 plebeian workers) + 1 Pottery Shop (needs 10 workers)
+  const tinyTent = placeBuilding(s, 'house', 8, 9).building!;
+  tinyTent.houseTier = 1;
+  tinyTent.residents = 6;
+  const shop1 = placeBuilding(s, 'pottery_workshop', 12, 8).building!;
+  const shopReq = BUILDINGS.pottery_workshop.workersRequired;
+  assert.ok(shopReq >= 8, 'Pottery Shop should require at least 8 workers');
+
+  recomputeCityFields(s);
+  // Let physical labor_seeker walk from shop1 to tinyTent
+  for (let i = 0; i < 80 && !shop1.hasLaborAccess; i++) stepSimulation(s, 0.05);
+  assert.equal(shop1.hasLaborAccess, true, 'Pottery Shop labor seeker should reach nearby tinyTent');
+  assert.ok(
+    shop1.workers > 0 && shop1.workers < shopReq,
+    `1 tiny Tent (6 residents) must give Pottery Shop partial employment, not 100% from distant city (got ${shop1.workers}/${shopReq})`,
+  );
+  assert.equal(shop1.workers, 4, `Expected Pottery Shop to get only the tiny Tent's ~4 local workers (got ${shop1.workers})`);
+  assert.equal(shop1.localLaborLimited, true, 'Pottery Shop should be flagged as localLaborLimited when surplus exists elsewhere');
+
+  // Add a second Pottery Shop right next to the same tiny Tent: the 4 local workers must split proportionally (2/10 and 2/10), never double-counted!
+  const shop2 = placeBuilding(s, 'pottery_workshop', 14, 8).building!;
+  recomputeCityFields(s);
+  for (let i = 0; i < 100 && !shop2.hasLaborAccess; i++) stepSimulation(s, 0.05);
+  assert.equal(shop2.hasLaborAccess, true);
+  assert.equal(shop1.workers + shop2.workers, 4, 'Two workplaces sharing 1 tiny Tent must never double-count its 4 local workers');
+  assert.equal(shop1.workers, 2, 'First Pottery Shop should drop to 2/10 when sharing 4 local workers');
+  assert.equal(shop2.workers, 2, 'Second Pottery Shop should receive 2/10 when sharing 4 local workers');
+
+  // Adding sufficient local plebeian housing fills both Pottery Shops to 100% and clears localLaborLimited
+  const localInsula = placeBuilding(s, 'house', 7, 9).building!;
+  localInsula.houseTier = 8;
+  localInsula.residents = 40;
+  allocateWorkforce(s);
+  assert.equal(shop1.workers, shopReq, 'Sufficient local plebeian housing must fill shop1 to 100%');
+  assert.equal(shop2.workers, shopReq, 'Sufficient local plebeian housing must fill shop2 to 100%');
+  assert.equal(shop1.localLaborLimited, false, 'localLaborLimited must clear once fully staffed');
+
+  // Closing a roadblock between the local plebeian houses (x=7..8) and the Pottery Shops (x=12..15) cuts off local workers
+  const rb = placeBuilding(s, 'roadblock', 11, 10).building!;
+  rb.roadblockOpen = false;
+  allocateWorkforce(s);
+  assert.equal(shop1.workers, 0, 'Closed roadblock must prevent plebeian workers from reaching shop1');
+  assert.equal(shop2.workers, 0, 'Closed roadblock must prevent plebeian workers from reaching shop2');
+  rb.roadblockOpen = true;
+  allocateWorkforce(s);
+  assert.equal(shop1.workers, shopReq, 'Opening the roadblock must restore shop1 staffing');
+  assert.equal(shop2.workers, shopReq, 'Opening the roadblock must restore shop2 staffing');
+
+  // Patrician Villas (Tier 10+) must NEVER satisfy labor_seeker or grant plebeian workers!
+  const pat = createInitialGameState('tarraco');
+  pat.screen = 'playing';
+  pat.denarii = 40000;
+  const ez = pat.entryPoint.z;
+  clearGrassPatch(pat, 14, ez - 6, 16, 6);
+  const villa = placeBuilding(pat, 'house', 18, ez - 1).building!;
+  villa.houseTier = PATRICIAN_MIN_TIER;
+  villa.residents = 34;
+  const workshop = placeBuilding(pat, 'pottery_workshop', 21, ez - 2).building!;
+  recomputeCityFields(pat);
+  for (let i = 0; i < 80; i++) stepSimulation(pat, 0.05);
+  assert.equal(workshop.hasLaborAccess, false, 'Labor seeker passing only Patrician Villas must NOT grant labor access');
+  assert.equal(workshop.workers, 0, 'Patrician Villas alone must supply 0 manual workers');
+});
+
+test('Partial staffing scales civic/service walker cooldowns, patrol range, coverage timers, doorstep & fountain radii, schoolchild cap, and watchtower fire rate', () => {
+  // 1. Doorstep radius step curve
+  assert.equal(getCivicDoorstepRadius(0.25), 0);
+  assert.equal(getCivicDoorstepRadius(0.4), 1);
+  assert.equal(getCivicDoorstepRadius(0.7), 2);
+  assert.equal(getCivicDoorstepRadius(1.0), 3);
+
+  // 2. Prefecture walker cooldown & patrol steps at 50% vs 100% staffing
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 40000;
+  const ez = s.entryPoint.z;
+  clearGrassPatch(s, 14, ez - 6, 20, 6);
+  const prefHalf = placeBuilding(s, 'prefecture', 18, ez - 1).building!;
+  const prefFull = placeBuilding(s, 'prefecture', 24, ez - 1).building!;
+  const prefReq = BUILDINGS.prefecture.workersRequired;
+  prefHalf.hasLaborAccess = true;
+  prefHalf.laborAccessTimer = 120;
+  prefHalf.laborEfficiency = 1;
+  prefHalf.workers = Math.floor(prefReq * 0.5);
+  prefHalf.walkerCooldown = 0;
+
+  prefFull.hasLaborAccess = true;
+  prefFull.laborAccessTimer = 120;
+  prefFull.laborEfficiency = 1;
+  prefFull.workers = prefReq;
+  prefFull.walkerCooldown = 0;
+
+  // Step 1 tick without re-allocating workforce (stepWalkers runs inside stepSimulation without overwriting manually set workers unless allocateWorkforce triggers)
+  stepSimulation(s, 0.05);
+  const wHalf = s.walkers.find((w) => w.role === 'prefect' && w.homeBuildingId === prefHalf.id);
+  const wFull = s.walkers.find((w) => w.role === 'prefect' && w.homeBuildingId === prefFull.id);
+  assert.ok(wHalf && wFull, 'Both prefectures should dispatch a prefect');
+  assert.ok(
+    wHalf!.stepsRemaining < wFull!.stepsRemaining,
+    `50%-staffed prefecture must have shorter patrol range than 100%-staffed (${wHalf!.stepsRemaining} vs ${wFull!.stepsRemaining})`,
+  );
+  assert.ok(
+    prefHalf.walkerCooldown > prefFull.walkerCooldown * 1.5,
+    `50%-staffed prefecture must have noticeably longer dispatch cooldown (${prefHalf.walkerCooldown.toFixed(2)}s vs ${prefFull.walkerCooldown.toFixed(2)}s)`,
+  );
+
+  // 3. Temple doorstep radius & priest coverage timer duration at 50% vs 100%
+  const tState = createInitialGameState('tarraco');
+  tState.screen = 'playing';
+  tState.denarii = 40000;
+  const tez = tState.entryPoint.z;
+  clearGrassPatch(tState, 14, tez - 6, 20, 6);
+  const temple = placeBuilding(tState, 'temple', 20, tez - 2).building!;
+  temple.hasLaborAccess = true;
+  temple.laborAccessTimer = 120;
+  temple.roadConnected = true;
+  temple.workers = Math.floor(BUILDINGS.temple.workersRequired * 0.5); // 50% -> doorstepR = 1
+  recomputeCityFields(tState);
+  assert.equal(tState.tiles[tileIndex(20, tez - 3, tState.gridSize)].religionCoverage, true, 'Tile 1 away must be covered at 50% staffing');
+  assert.equal(tState.tiles[tileIndex(20, tez - 5, tState.gridSize)].religionCoverage, false, 'Tile 3 away must NOT get free doorstep coverage at 50% staffing');
+
+  temple.workers = BUILDINGS.temple.workersRequired; // 100% -> doorstepR = 3
+  recomputeCityFields(tState);
+  assert.equal(tState.tiles[tileIndex(20, tez - 5, tState.gridSize)].religionCoverage, true, 'Tile 3 away must get doorstep coverage at 100% staffing');
+
+  // 4. Fountain remains binary on/off (0 workers -> off, 1+ workers -> full 5-tile radius)
+  const fState = createInitialGameState('tarraco');
+  fState.screen = 'playing';
+  fState.denarii = 40000;
+  const riverTile = fState.tiles.find((t) => {
+    if (t.terrain === 'water' || t.buildingId) return false;
+    return canPlaceBuilding(fState, 'reservoir', t.x, t.z).ok;
+  });
+  if (riverTile) {
+    const res = placeBuilding(fState, 'reservoir', riverTile.x, riverTile.z).building!;
+    res.workers = BUILDINGS.reservoir.workersRequired;
+    let fountain: typeof res | undefined;
+    for (let dz = -5; dz <= 5 && !fountain; dz++) {
+      for (let dx = -5; dx <= 5 && !fountain; dx++) {
+        const fx = riverTile.x + dx;
+        const fz = riverTile.z + dz;
+        if (fx >= 6 && fx < fState.gridSize - 6 && fz >= 6 && fz < fState.gridSize - 6) {
+          if (canPlaceBuilding(fState, 'fountain', fx, fz).ok) {
+            fountain = placeBuilding(fState, 'fountain', fx, fz).building;
+          }
+        }
+      }
+    }
+    if (fountain) {
+      fountain.workers = 0;
+      recomputeCityFields(fState);
+      assert.equal(fState.tiles[tileIndex(fountain.x + 2, fountain.z, fState.gridSize)].waterCoverage, 0, 'Unstaffed fountain must supply no water');
+
+      fountain.workers = 1; // 1+ worker -> full on/off radius 5
+      recomputeCityFields(fState);
+      assert.ok(fState.tiles[tileIndex(fountain.x + 5, fountain.z, fState.gridSize)].waterCoverage > 0, '1/4 staffed fountain must provide full 5-tile radius (on/off)');
+    }
+  }
+
+  // 5. Grammar School caps simultaneous schoolchildren to 1 at 50% staffing vs 2 at 100% staffing
+  const scState = createInitialGameState('tarraco');
+  scState.screen = 'playing';
+  scState.denarii = 40000;
+  const sez = scState.entryPoint.z;
+  clearGrassPatch(scState, 16, sez - 4, 10, 4);
+  const school = placeBuilding(scState, 'school', 20, sez - 2).building!;
+  school.hasLaborAccess = true;
+  school.laborAccessTimer = 120;
+  school.laborEfficiency = 1;
+  school.workers = Math.floor(BUILDINGS.school.workersRequired * 0.5); // 50%
+  school.walkerCooldown = 0;
+  for (let i = 0; i < 60; i++) stepSimulation(scState, 0.05);
+  const kidsHalf = scState.walkers.filter((w) => w.role === 'schoolchild' && w.homeBuildingId === school.id && !w.koTimer).length;
+  assert.equal(kidsHalf, 1, `50%-staffed Grammar School should cap active schoolchildren at 1 (got ${kidsHalf})`);
+
+  school.workers = BUILDINGS.school.workersRequired; // 100%
+  school.walkerCooldown = 0;
+  for (let i = 0; i < 60; i++) stepSimulation(scState, 0.05);
+  const kidsFull = scState.walkers.filter((w) => w.role === 'schoolchild' && w.homeBuildingId === school.id && !w.koTimer).length;
+  assert.equal(kidsFull, 2, `100%-staffed Grammar School should dispatch 2 simultaneous schoolchildren (got ${kidsFull})`);
+});
+
+test('Balanced economy: 1:1 workshop conversion, population-scaled demand, fair 12-unit Market Buyer basket, and distant supplier causes temporary house shortages while nearby/medium supplier stays stable', () => {
+  // 1. 1:1 Workshop conversion (1 clay -> 1 pottery, no 1->2 duplication)
+  const prod = createInitialGameState('tarraco');
+  prod.screen = 'playing';
+  prod.denarii = 30000;
+  const pez = prod.entryPoint.z;
+  clearGrassPatch(prod, 16, pez - 4, 12, 4);
+  const pHouse = placeBuilding(prod, 'house', 17, pez - 1).building!;
+  pHouse.houseTier = 9;
+  pHouse.residents = 56;
+  const pShop = placeBuilding(prod, 'pottery_workshop', 20, pez - 2).building!;
+  grantLaborAccessForTest(prod);
+  pShop.inputBuffer = 1;
+  pShop.outputBuffer = 0;
+  pShop.productionProgress = 0.99;
+  for (let i = 0; i < 4; i++) stepSimulation(prod, 0.05);
+  assert.equal(pShop.inputBuffer, 0, 'Workshop must consume 1 clay input');
+  assert.equal(pShop.outputBuffer, 1, 'Workshop must emit 1 pottery per 1 clay (no 1->2 doubling)');
+
+  // 2. Population-scaled demand helper
+  assert.ok(getHouseDemandScale(14) < getHouseDemandScale(30), 'Larger Casas must demand more per refill than Small Shacks');
+  assert.ok(getHouseDemandScale(56) < getHouseDemandScale(288), 'Patrician Palaces must demand more per refill than Grand Insulae');
+
+  // 3. Fair 12-unit Market Buyer basket split across available foods
+  const bState = createInitialGameState('tarraco');
+  bState.screen = 'playing';
+  bState.denarii = 40000;
+  const bez = bState.entryPoint.z;
+  clearGrassPatch(bState, 14, bez - 5, 16, 5);
+  const bh = placeBuilding(bState, 'house', 15, bez - 1).building!;
+  bh.houseTier = 8;
+  bh.residents = 40;
+  const bMkt = placeBuilding(bState, 'market', 18, bez - 2).building!;
+  bMkt.localInventory = {};
+  bMkt.walkerCooldown = 0;
+  const bGran = placeBuilding(bState, 'granary', 21, bez - 3).building!;
+  bGran.localInventory = { wheat: 30, bread: 30, fruit: 30, meat: 30 };
+  bState.stockpile.wheat = 30;
+  bState.stockpile.bread = 30;
+  bState.stockpile.fruit = 30;
+  bState.stockpile.meat = 30;
+  recomputeCityFields(bState);
+  grantLaborAccessForTest(bState);
+
+  let pickedTotal = 0;
+  let pickedTypes = 0;
+  for (let i = 0; i < 120; i++) {
+    stepSimulation(bState, 0.1);
+    const buyer = bState.walkers.find((w) => w.role === 'market_buyer' && w.state === 'returning' && w.carryingBundle);
+    if (buyer?.carryingBundle) {
+      pickedTotal = Object.values(buyer.carryingBundle).reduce((acc, v) => acc + (v ?? 0), 0);
+      pickedTypes = Object.keys(buyer.carryingBundle).length;
+      break;
+    }
+  }
+  assert.equal(pickedTotal, 12, `100%-staffed Market Buyer basket must cap at 12 total units (got ${pickedTotal})`);
+  assert.equal(pickedTypes, 4, `Market Buyer must split basket fairly round-robin across all 4 available food types (got ${pickedTypes})`);
+
+  // 4. Nearby (~14 tiles) & medium (~24 tiles) Granary keep a busy 14-house block fed; distant Granary (~58 tiles) lets houses temporarily run dry
+  const runSupplyScenario = (mode: 'near' | 'medium' | 'far'): { dryEvents: number; minFoodSeen: number } => {
+    const s = createInitialGameState('lugdunum');
+    s.screen = 'playing';
+    s.denarii = 80000;
+    clearGrassPatch(s, 4, 4, 48, 24);
+    const layRoad = (x: number, z: number) => {
+      if (!s.tiles[tileIndex(x, z, s.gridSize)].buildingId) {
+        assert.equal(placeBuilding(s, 'road', x, z).ok, true);
+      }
+    };
+    for (let x = 6; x <= 44; x++) layRoad(x, 12); // housing street (6..19) + highway east (20..44)
+    for (let z = 12; z <= 22; z++) layRoad(44, z); // 10 steps south
+    for (let x = 44; x >= 24; x--) layRoad(x, 22); // 20 steps west (total ~58 road steps from Market at x=8 to far Granary at x=24, z=22)
+
+    // Roadblock at x=20 keeps the Market Trader patrolling the 14-house street while Market Buyer passes freely to the Granary
+    const rb = placeBuilding(s, 'roadblock', 20, 12).building!;
+    rb.roadblockOpen = false;
+
+    const houses: NonNullable<ReturnType<typeof placeBuilding>['building']>[] = [];
+    for (let i = 0; i < 14; i++) {
+      const hx = 10 + (i % 7);
+      const hz = i < 7 ? 11 : 13;
+      const h = placeBuilding(s, 'house', hx, hz).building!;
+      h.houseTier = 6;
+      h.residents = 30;
+      h.foodStock = 75;
+      h.foodTypes = ['wheat'];
+      h.potteryStock = 95;
+      h.happiness = 85;
+      houses.push(h);
+    }
+    const mkt = placeBuilding(s, 'market', 7, 13).building!;
+    mkt.localInventory = { wheat: 3 }; // triggers immediate buyer trip
+    mkt.walkerCooldown = 0;
+
+    const gran = mode === 'far'
+      ? placeBuilding(s, 'granary', 21, 20).building!
+      : mode === 'medium'
+        ? placeBuilding(s, 'granary', 32, 9).building!
+        : placeBuilding(s, 'granary', 22, 9).building!;
+    gran.localInventory = { wheat: 160 };
+    s.stockpile.wheat = 160;
+    recomputeCityFields(s);
+    grantLaborAccessForTest(s);
+
+    let dryEvents = 0;
+    let minFoodSeen = 100;
+    for (let i = 0; i < 2800; i++) {
+      // Keep houses at Tier 6 (isolating food supply from missing temple/fountain/entertainment in this minimal test)
+      for (const h of houses) {
+        h.downgradeTimer = 0;
+        h.potteryStock = 95;
+      }
+      stepSimulation(s, 0.05); // 140 real simulated seconds
+      for (const h of houses) {
+        if (h.foodStock < minFoodSeen) minFoodSeen = h.foodStock;
+        if (h.foodStock <= 0) dryEvents++;
+      }
+    }
+    return { dryEvents, minFoodSeen };
+  };
+
+  const nearResult = runSupplyScenario('near');
+  const mediumResult = runSupplyScenario('medium');
+  const farResult = runSupplyScenario('far');
+  assert.equal(
+    nearResult.dryEvents,
+    0,
+    `Nearby Granary must keep 14-house block continuously fed (got ${nearResult.dryEvents} dry ticks, minFood=${nearResult.minFoodSeen.toFixed(1)})`,
+  );
+  assert.equal(
+    mediumResult.dryEvents,
+    0,
+    `Medium ~24-tile Granary must still keep 14-house block continuously fed (got ${mediumResult.dryEvents} dry ticks, minFood=${mediumResult.minFoodSeen.toFixed(1)})`,
+  );
+  assert.ok(
+    farResult.dryEvents > 0,
+    `Distant ~58-tile Granary should cause temporary house food shortages during long buyer round trips (got ${farResult.dryEvents} dry ticks, minFood=${farResult.minFoodSeen.toFixed(1)})`,
+  );
+});
+
+
+
+

@@ -406,4 +406,44 @@ describe('Procedural Roman 3D building meshes', () => {
       `East compound wall front (${eastWall.box.max.z.toFixed(3)}) must embed into SE corner pier (${sePier.box.min.z.toFixed(3)})`,
     );
   });
+
+  it('builds well with an open hollow shaft (no top cap covering the hole) and recessed water inside', () => {
+    const well = createBuildingMesh('well', mat, 1, undefined, 0, 0, 1);
+    well.updateMatrixWorld(true);
+
+    let foundWater = false;
+    let waterTopY = 0;
+    let rimTopY = 0;
+    const v = new THREE.Vector3();
+
+    well.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      if (obj.material === mat.waterPool) {
+        foundWater = true;
+        const box = new THREE.Box3().setFromObject(obj);
+        waterTopY = box.max.y;
+      }
+      if (obj.material === mat.marble || obj.material === mat.stoneDark) {
+        const pos = obj.geometry.getAttribute('position');
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+          if (obj.material === mat.marble && v.y > rimTopY) rimTopY = v.y;
+          if (v.y > 0.5) {
+            const radial = Math.hypot(v.x, v.z);
+            assert.ok(
+              radial >= 0.35,
+              `Well ${obj.material === mat.marble ? 'marble rim' : 'stone curb'} must not cover the center hole (vertex at r=${radial.toFixed(3)}, y=${v.y.toFixed(3)})`,
+            );
+          }
+        }
+      }
+    });
+
+    assert.equal(foundWater, true, 'Well must contain a water surface inside the shaft');
+    assert.ok(
+      rimTopY - waterTopY >= 0.3,
+      `Well water surface (y=${waterTopY.toFixed(2)}) must sit recessed below the coping rim (y=${rimTopY.toFixed(2)})`,
+    );
+  });
 });
+
