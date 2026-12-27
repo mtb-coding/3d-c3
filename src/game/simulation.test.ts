@@ -5824,6 +5824,65 @@ test('Market Traders route via road-BFS across 2-tile-wide plazas straight to st
   assert.ok(westTent.foodStock >= 20, `Far west starving tent must receive food (got ${westTent.foodStock})`);
 });
 
+test('Scarce market stock rationing saves the last pottery for a 0-stock Large Shack instead of a partially stocked Grand Insula', () => {
+  const s = createInitialGameState('lugdunum');
+  s.screen = 'playing';
+  s.denarii = 30000;
+  s.immigrantSpawnTimer = 999;
+
+  clearGrassPatch(s, 4, 6, 30, 20);
+  for (let x = 6; x <= 24; x++) {
+    assert.equal(placeBuilding(s, 'road', x, 12).ok, true);
+  }
+  const mkt = placeBuilding(s, 'market', 8, 13).building!;
+  // Only 1 pottery left (strict scarce rationing: threshold <= 15) and 2 wheat left (strict food rationing: threshold <= 25)
+  mkt.localInventory = { pottery: 1, wheat: 2 };
+  mkt.walkerCooldown = 0;
+
+  // Closer Grand Insula (pottery=24, food=60, missing second food variety): must NOT take the last pottery or wheat
+  const grandInsula = placeBuilding(s, 'house', 11, 11).building!;
+  grandInsula.houseTier = 9;
+  grandInsula.residents = 56;
+  grandInsula.foodStock = 60;
+  grandInsula.foodTypes = ['fruit'];
+  grandInsula.potteryStock = 24;
+  grandInsula.furnitureStock = 90;
+  grandInsula.oilStock = 90;
+  grandInsula.wineStock = 90;
+
+  // Further Large Shack (pottery=0, food=0): MUST receive the scarce pottery and wheat
+  const largeShack = placeBuilding(s, 'house', 16, 11).building!;
+  largeShack.houseTier = 4;
+  largeShack.residents = 22;
+  largeShack.foodStock = 0;
+  largeShack.foodTypes = [];
+  largeShack.potteryStock = 0;
+
+  recomputeCityFields(s);
+  grantLaborAccessForTest(s);
+  mkt.workers = BUILDINGS.market.workersRequired;
+  mkt.walkerCooldown = 0;
+
+  for (let i = 0; i < 240; i++) {
+    stepSimulation(s, 0.05);
+    if (largeShack.potteryStock > 0 && largeShack.foodStock > 0) break;
+  }
+
+  assert.equal(
+    grandInsula.potteryStock <= 24,
+    true,
+    `Closer Grand Insula (pottery=24) must NOT steal the last pottery from a 0-stock shack (got ${grandInsula.potteryStock})`,
+  );
+  assert.ok(
+    largeShack.potteryStock >= 15,
+    `Further 0-stock Large Shack must receive the scarce pottery (got ${largeShack.potteryStock})`,
+  );
+  assert.ok(
+    largeShack.foodStock >= 15,
+    `Further 0-stock Large Shack must receive the scarce wheat instead of Grand Insula variety grab (got ${largeShack.foodStock})`,
+  );
+});
+
 
 
 

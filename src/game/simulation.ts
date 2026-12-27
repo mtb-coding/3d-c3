@@ -3404,7 +3404,7 @@ function findBestMarketTraderStep(
   const visited = new Set<number>(w.visitedTiles ?? []);
   const startIdx = tileIndex(gx, gz, n);
   const seenRoads = new Set<number>([startIdx]);
-  const seenBuildings = new Set<string>();
+  const bestNeedByBuilding = new Map<string, number>();
   const queue: { x: number; z: number; d: number; firstStep: { x: number; z: number } | null }[] = [
     { x: gx, z: gz, d: 0, firstStep: null },
   ];
@@ -3423,17 +3423,18 @@ function findBestMarketTraderStep(
   while (head < queue.length && head < MAX_NODES) {
     const node = queue[head++];
     if (node.d >= 1 && node.firstStep) {
-      let tileNeed = 0;
+      const isVisited = visited.has(tileIndex(node.x, node.z, n));
+      const visitMult = isVisited ? 0.45 : 1.0;
+      let tileBestWeight = 0;
       for (let dz = -2; dz <= 2; dz++) {
         for (let dx = -2; dx <= 2; dx++) {
           const hx = node.x + dx;
           const hz = node.z + dz;
           if (!inBounds(hx, hz, n)) continue;
           const bid = state.tiles[tileIndex(hx, hz, n)].buildingId;
-          if (!bid || seenBuildings.has(bid)) continue;
+          if (!bid) continue;
           const hb = byId.get(bid);
           if (!hb || hb.type !== 'house' || hb.houseTier < 1) continue;
-          seenBuildings.add(bid);
           let need = getHouseMarketNeedScore(state, hb, mInv);
           if (need <= 0) continue;
           // Spread sibling traders across opposite sides of wide plazas/blocks
@@ -3446,17 +3447,17 @@ function findBestMarketTraderStep(
               break;
             }
           }
-          if (need > tileNeed) tileNeed = need;
+          const wScore = (need * visitMult) / (1 + node.d * 0.10);
+          const prevBest = bestNeedByBuilding.get(bid) ?? 0;
+          if (wScore > prevBest) {
+            bestNeedByBuilding.set(bid, wScore);
+            if (wScore > tileBestWeight) tileBestWeight = wScore;
+          }
         }
       }
-      if (tileNeed > 0) {
-        const isVisited = visited.has(tileIndex(node.x, node.z, n));
-        const visitMult = isVisited ? 0.45 : 1.0;
-        const wScore = (tileNeed * visitMult) / (1 + node.d * 0.10);
-        if (wScore > bestWeight) {
-          bestWeight = wScore;
-          bestStep = node.firstStep;
-        }
+      if (tileBestWeight > bestWeight) {
+        bestWeight = tileBestWeight;
+        bestStep = node.firstStep;
       }
     }
 
@@ -3743,13 +3744,13 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           const bundle: Partial<Record<ResourceId, number>> = {};
           let totalPicked = 0;
 
-          const wantList: { res: ResourceId; capLeft: number }[] = [];
+          const wantList: { res: ResourceId; capLeft: number; projected: number }[] = [];
           if (destB.type === 'granary') {
             for (const fRes of FOOD_RESOURCES) {
               const cur = homeMarket.localInventory?.[fRes] ?? 0;
               const need = Math.max(0, stallFoodCap - cur);
               if (need > 0 && (destB.localInventory?.[fRes] ?? 0) >= 1) {
-                wantList.push({ res: fRes, capLeft: need });
+                wantList.push({ res: fRes, capLeft: need, projected: cur });
               }
             }
           } else {
@@ -3758,26 +3759,30 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
               const cur = homeMarket.localInventory?.[gRes] ?? 0;
               const need = Math.max(0, stallGoodCap - cur);
               if (need > 0 && (destB.localInventory?.[gRes] ?? 0) >= 1) {
-                wantList.push({ res: gRes, capLeft: need });
+                wantList.push({ res: gRes, capLeft: need, projected: cur });
               }
             }
           }
 
-          let progressed = true;
-          while (totalPicked < totalBasketCap && progressed && wantList.length > 0) {
-            progressed = false;
+          // Equalize by lowest projected stall stock first so a missing resource (e.g. pottery=0)
+          // always receives priority over an already-stocked one (e.g. olive_oil=8) instead of splitting slots.
+          while (totalPicked < totalBasketCap && wantList.length > 0) {
+            let bestItem: (typeof wantList)[number] | null = null;
             for (const item of wantList) {
-              if (totalPicked >= totalBasketCap) break;
               if (item.capLeft <= 0) continue;
-              const pulled = withdrawFromSpecificStorage(state, destB, item.res, 1);
-              if (pulled > 0) {
-                bundle[item.res] = (bundle[item.res] ?? 0) + pulled;
-                item.capLeft -= pulled;
-                totalPicked += pulled;
-                progressed = true;
-              } else {
-                item.capLeft = 0;
+              if (!bestItem || item.projected < bestItem.projected) {
+                bestItem = item;
               }
+            }
+            if (!bestItem) break;
+            const pulled = withdrawFromSpecificStorage(state, destB, bestItem.res, 1);
+            if (pulled > 0) {
+              bundle[bestItem.res] = (bundle[bestItem.res] ?? 0) + pulled;
+              bestItem.capLeft -= pulled;
+              bestItem.projected += pulled;
+              totalPicked += pulled;
+            } else {
+              bestItem.capLeft = 0;
             }
           }
           if (totalPicked > 0) {
@@ -4043,9 +4048,18 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           const baseFoodGain = fRes === 'bread' || fRes === 'meat' ? 75 : 60;
           const foodGain = Math.max(15, Math.round(baseFoodGain / popScale));
           const foodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(foodGain * 0.75)));
-          const needsVarietyNow = !b.foodTypes.includes(fRes) && b.foodTypes.length < wantedFoodTypes && b.foodStock < 90;
+          const needsVarietyNow =
+            totalMarketFood >= 6 &&
+            avail > 3 &&
+            !b.foodTypes.includes(fRes) &&
+            b.foodTypes.length < wantedFoodTypes &&
+            b.foodStock < 90;
           const effectiveFoodRefillAt =
-            totalMarketFood < 10 || avail <= 5 ? Math.min(45, foodRefillAt) : foodRefillAt;
+            totalMarketFood < 6 || avail <= 3
+              ? Math.min(25, foodRefillAt)
+              : totalMarketFood < 10 || avail <= 5
+                ? Math.min(45, foodRefillAt)
+                : foodRefillAt;
           if (b.foodStock <= effectiveFoodRefillAt || needsVarietyNow || (!b.foodTypes.includes(fRes) && avail > 5 && b.foodStock < 85)) {
             if (takeFromHomeMarket(fRes)) {
               b.foodStock = Math.min(100, b.foodStock + foodGain);
@@ -4063,13 +4077,13 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           }
         }
         // Fair goods distribution: 1 unit per visit (2x2 Patrician estates may draw a 2nd unit only when still < 20 with >= 8 stock),
-        // rationing strictly when stock is <= 8 so every eligible house across the neighborhood evolves evenly together!
+        // rationing strictly when stock is low (<= 4: only houses <= 15; <= 8: only houses <= 38) so 0-stock shacks never get starved by Grand Insulae!
         const topUpGood = (current: number, res: ResourceId): number => {
           const avail = marketQty(res);
           if (avail < 1) return current;
           const threshold =
             avail <= 4
-              ? Math.min(25, goodRefillAt)
+              ? Math.min(15, goodRefillAt)
               : avail <= 8
                 ? Math.min(38, goodRefillAt)
                 : goodRefillAt;
@@ -5478,18 +5492,18 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const cov = getHouseCoverage(state, b);
       b.foodTypes ??= [];
 
-      // Pantry drain tuned to ~60–90s (food) and ~200s (goods): rock-solid when Granary/Warehouse is within ~25 tiles,
-      // while long ~50+ tile Market Buyer trips empty the Market and let houses temporarily run dry.
-      b.foodStock = Math.max(0, b.foodStock - dt * (0.90 + b.houseTier * 0.065));
+      // Pantry drain balanced for high-tier Villa blocks (~90–130s food, ~350–385s goods):
+      // rock-solid when Granary/Warehouse is within ~25 tiles, while distant ~58+ tile trips still create shortages.
+      b.foodStock = Math.max(0, b.foodStock - dt * (0.72 + b.houseTier * 0.042));
       if (b.foodStock <= 0) {
         b.foodTypes = [];
       } else if (b.foodStock <= 2 && b.foodTypes.length > 1) {
         b.foodTypes = b.foodTypes.slice(0, b.foodTypes.length - 1);
       }
-      if (b.houseTier >= 5) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.50);
-      if (b.houseTier >= 8) b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.46);
-      if (b.houseTier >= 9) b.oilStock = Math.max(0, b.oilStock - dt * 0.48);
-      if (b.houseTier >= 10) b.wineStock = Math.max(0, b.wineStock - dt * 0.48);
+      if (b.houseTier >= 5) b.potteryStock = Math.max(0, b.potteryStock - dt * 0.26);
+      if (b.houseTier >= 8) b.furnitureStock = Math.max(0, (b.furnitureStock ?? 0) - dt * 0.26);
+      if (b.houseTier >= 9) b.oilStock = Math.max(0, b.oilStock - dt * 0.28);
+      if (b.houseTier >= 10) b.wineStock = Math.max(0, b.wineStock - dt * 0.28);
 
       // Plague recovery or spread
       if ((b.plagueSeverity ?? 0) > 0) {
