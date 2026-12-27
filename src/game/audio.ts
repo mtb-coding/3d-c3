@@ -4,7 +4,16 @@
 // with limiter, and reliable autoplay unlock.
 
 import { BUILDINGS } from './catalog';
+import {
+  getNextMusicTrackIndex,
+  MUSIC_TRACKS,
+  type DrumHit,
+  type MusicInstrument,
+  type MusicTrack,
+} from './musicTracks';
 import type { BuildingEntity } from './types';
+
+export { MUSIC_TRACKS, type MusicTrack };
 
 export type BuildingAmbienceVoice =
   | 'theater'
@@ -43,30 +52,6 @@ const AMBIENT_GAIN = 0.13;
 const AMBIENT_GUST_DEPTH = 0.075;
 const AMBIENT_TARGET_RMS = 0.30;
 const MUSIC_GAIN = 0.85;
-const MUSIC_STEP_MS = 900;
-
-// D Dorian / Aeolian Roman pastoral scale
-const LYRE_MELODY: (number | null)[] = [
-  293.66, 349.23, 440.0, null, 392.0, 349.23, 329.63, null,
-  329.63, 392.0, 440.0, 392.0, 349.23, 329.63, 261.63, null,
-  349.23, 440.0, 523.25, null, 587.33, 523.25, 440.0, 392.0,
-  329.63, 392.0, 440.0, 349.23, 329.63, 293.66, null, null,
-];
-
-const LYRE_HARMONY: (number | null)[] = [
-  null, 220.0, null, 293.66, null, 220.0, null, 261.63,
-  null, 196.0, null, 261.63, null, 196.0, null, 220.0,
-  null, 261.63, null, 349.23, null, 261.63, null, 220.0,
-  null, 220.0, null, 196.0, null, 220.0, 146.83, null,
-];
-
-// 4-bar modal fifth drones: Dm -> C -> F -> Am
-const LYRE_DRONES: [number, number][] = [
-  [146.83, 220.0],
-  [130.81, 196.0],
-  [174.61, 261.63],
-  [110.0, 164.81],
-];
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -304,8 +289,10 @@ class RomanAudioEngine {
   private ambientGustLfoGain: GainNode | null = null;
   private ambientWanted = false;
   private musicGain: GainNode | null = null;
-  private musicTimerId: ReturnType<typeof setInterval> | null = null;
+  private musicTimerId: ReturnType<typeof setTimeout> | null = null;
+  private musicTrackIndex = 0;
   private musicStep = 0;
+  private musicTrackListeners = new Set<(track: MusicTrack, index: number) => void>();
   private cachedNoiseBuffer: AudioBuffer | null = null;
   private cachedNoiseCtx: AudioContext | null = null;
   private cachedAmbienceNoiseBuffer: AudioBuffer | null = null;
@@ -339,6 +326,57 @@ class RomanAudioEngine {
 
   getMusicVolume(): number {
     return this.musicVolume;
+  }
+
+  getMusicTracks(): readonly MusicTrack[] {
+    return MUSIC_TRACKS;
+  }
+
+  getCurrentMusicTrackIndex(): number {
+    return this.musicTrackIndex;
+  }
+
+  getCurrentMusicTrack(): MusicTrack {
+    return MUSIC_TRACKS[this.musicTrackIndex] ?? MUSIC_TRACKS[0];
+  }
+
+  subscribeMusicTrack(listener: (track: MusicTrack, index: number) => void): () => void {
+    this.musicTrackListeners.add(listener);
+    return () => {
+      this.musicTrackListeners.delete(listener);
+    };
+  }
+
+  private notifyMusicTrackListeners(): void {
+    const track = this.getCurrentMusicTrack();
+    for (const listener of this.musicTrackListeners) {
+      try {
+        listener(track, this.musicTrackIndex);
+      } catch {
+        // Ignore listener errors
+      }
+    }
+  }
+
+  selectMusicTrack(index: number): MusicTrack {
+    const total = MUSIC_TRACKS.length;
+    const normalized = total > 0 ? ((Math.floor(index) % total) + total) % total : 0;
+    this.musicTrackIndex = normalized;
+    this.musicStep = 0;
+    this.notifyMusicTrackListeners();
+    if (this.ambientSource && this.musicGain && !this.muted && this.ctx && this.ctx.state === 'running') {
+      if (this.musicTimerId !== null) {
+        globalThis.clearTimeout(this.musicTimerId);
+        this.musicTimerId = null;
+      }
+      this.tickMusic();
+      this.scheduleNextMusicStep();
+    }
+    return this.getCurrentMusicTrack();
+  }
+
+  nextMusicTrack(): MusicTrack {
+    return this.selectMusicTrack(getNextMusicTrackIndex(this.musicTrackIndex, MUSIC_TRACKS.length));
   }
 
   isUnlocked(): boolean {
@@ -665,28 +703,305 @@ class RomanAudioEngine {
     osc2.stop(now + dur + 0.03);
   }
 
+  private playTibiaNote(
+    ctx: AudioContext,
+    dest: AudioNode,
+    freq: number,
+    dur: number,
+    level: number,
+  ): void {
+    // Soft breathy Roman wooden flute (tibia) — smooth attack, gentle 3rd partial warmth
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const partial = ctx.createOscillator();
+    const partialGain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    const noteGain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    partial.type = 'triangle';
+    partial.frequency.setValueAtTime(freq * 3, now);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(2600, freq * 4.2), now);
+    if (typeof filter.frequency.exponentialRampToValueAtTime === 'function') {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(520, freq * 2.2), now + dur * 0.9);
+    }
+
+    partialGain.gain.setValueAtTime(0.08, now);
+    const attack = Math.min(0.11, dur * 0.14);
+    noteGain.gain.setValueAtTime(0.0001, now);
+    noteGain.gain.linearRampToValueAtTime(level, now + attack);
+    noteGain.gain.exponentialRampToValueAtTime(Math.max(0.0002, level * 0.62), now + dur * 0.68);
+    noteGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc.connect(filter);
+    partial.connect(partialGain);
+    partialGain.connect(filter);
+    filter.connect(noteGain);
+    noteGain.connect(dest);
+
+    osc.onended = () => {
+      safeDisconnect(osc);
+      safeDisconnect(partial);
+      safeDisconnect(partialGain);
+      safeDisconnect(filter);
+      safeDisconnect(noteGain);
+    };
+
+    osc.start(now);
+    partial.start(now);
+    osc.stop(now + dur + 0.03);
+    partial.stop(now + dur + 0.03);
+  }
+
+  private playHarpNote(
+    ctx: AudioContext,
+    dest: AudioNode,
+    freq: number,
+    dur: number,
+    level: number,
+  ): void {
+    // Crisp shimmering Mediterranean harp arpeggio pluck
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const harmonic = ctx.createOscillator();
+    const harmonicGain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    const noteGain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    harmonic.type = 'triangle';
+    harmonic.frequency.setValueAtTime(freq * 2, now);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(4200, freq * 7.5), now);
+    if (typeof filter.frequency.exponentialRampToValueAtTime === 'function') {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(700, freq * 2.4), now + dur * 0.78);
+    }
+
+    harmonicGain.gain.setValueAtTime(0.22, now);
+    noteGain.gain.setValueAtTime(0.0001, now);
+    noteGain.gain.linearRampToValueAtTime(level, now + 0.009);
+    noteGain.gain.exponentialRampToValueAtTime(Math.max(0.0002, level * 0.28), now + dur * 0.42);
+    noteGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc.connect(filter);
+    harmonic.connect(harmonicGain);
+    harmonicGain.connect(filter);
+    filter.connect(noteGain);
+    noteGain.connect(dest);
+
+    osc.onended = () => {
+      safeDisconnect(osc);
+      safeDisconnect(harmonic);
+      safeDisconnect(harmonicGain);
+      safeDisconnect(filter);
+      safeDisconnect(noteGain);
+    };
+
+    osc.start(now);
+    harmonic.start(now);
+    osc.stop(now + dur + 0.03);
+    harmonic.stop(now + dur + 0.03);
+  }
+
+  private playPadNote(
+    ctx: AudioContext,
+    dest: AudioNode,
+    freq: number,
+    dur: number,
+    level: number,
+  ): void {
+    // Lush slow-blooming warm string / Roman horn drone bed
+    const now = ctx.currentTime;
+    const oscA = ctx.createOscillator();
+    const oscB = ctx.createOscillator();
+    const mixB = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    const noteGain = ctx.createGain();
+
+    oscA.type = 'triangle';
+    oscA.frequency.setValueAtTime(freq, now);
+    oscB.type = 'sawtooth';
+    oscB.frequency.setValueAtTime(freq * 1.003, now);
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(1100, freq * 3.2), now);
+
+    mixB.gain.setValueAtTime(0.24, now);
+    const attack = Math.min(0.45, dur * 0.16);
+    noteGain.gain.setValueAtTime(0.0001, now);
+    noteGain.gain.linearRampToValueAtTime(level, now + attack);
+    noteGain.gain.exponentialRampToValueAtTime(Math.max(0.0002, level * 0.72), now + dur * 0.75);
+    noteGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    oscA.connect(filter);
+    oscB.connect(mixB);
+    mixB.connect(filter);
+    filter.connect(noteGain);
+    noteGain.connect(dest);
+
+    oscA.onended = () => {
+      safeDisconnect(oscA);
+      safeDisconnect(oscB);
+      safeDisconnect(mixB);
+      safeDisconnect(filter);
+      safeDisconnect(noteGain);
+    };
+
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + dur + 0.04);
+    oscB.stop(now + dur + 0.04);
+  }
+
+  private playFrameDrum(ctx: AudioContext, dest: AudioNode, hit: Exclude<DrumHit, null>): void {
+    // Subtle Roman tympanum hand drum pulse
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    if (hit === 'dum') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(112, now);
+      if (typeof osc.frequency.exponentialRampToValueAtTime === 'function') {
+        osc.frequency.exponentialRampToValueAtTime(56, now + 0.2);
+      }
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(340, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.2, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(dest);
+      osc.onended = () => {
+        safeDisconnect(osc);
+        safeDisconnect(filter);
+        safeDisconnect(gain);
+      };
+      osc.start(now);
+      osc.stop(now + 0.26);
+    } else {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(248, now);
+      if (typeof osc.frequency.exponentialRampToValueAtTime === 'function') {
+        osc.frequency.exponentialRampToValueAtTime(142, now + 0.085);
+      }
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(920, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(dest);
+      osc.onended = () => {
+        safeDisconnect(osc);
+        safeDisconnect(filter);
+        safeDisconnect(gain);
+      };
+      osc.start(now);
+      osc.stop(now + 0.12);
+    }
+  }
+
+  private playMusicInstrument(
+    ctx: AudioContext,
+    dest: AudioNode,
+    instrument: MusicInstrument,
+    freq: number,
+    dur: number,
+    level: number,
+  ): void {
+    switch (instrument) {
+      case 'tibia':
+        this.playTibiaNote(ctx, dest, freq, dur, level);
+        break;
+      case 'harp':
+        this.playHarpNote(ctx, dest, freq, dur, level);
+        break;
+      case 'pad':
+        this.playPadNote(ctx, dest, freq, dur, level);
+        break;
+      case 'lyre':
+      default:
+        this.playLyreNote(ctx, dest, freq, dur, level);
+        break;
+    }
+  }
+
+  private scheduleNextMusicStep(): void {
+    if (this.musicTimerId !== null) {
+      globalThis.clearTimeout(this.musicTimerId);
+      this.musicTimerId = null;
+    }
+    if (!this.ambientSource || this.muted) return;
+    const track = this.getCurrentMusicTrack();
+    this.musicTimerId = globalThis.setTimeout(() => {
+      this.musicTimerId = null;
+      this.tickMusic();
+      if (this.ambientSource && !this.muted) {
+        this.scheduleNextMusicStep();
+      }
+    }, track.stepMs);
+  }
+
   private tickMusic(): void {
     if (this.muted || this.musicVolume <= 0 || !this.ctx || this.ctx.state !== 'running' || !this.musicGain) return;
     if (typeof document !== 'undefined' && document.hidden) return;
     const ctx = this.ctx;
     const dest = this.musicGain;
-    const step = this.musicStep % LYRE_MELODY.length;
-    this.musicStep = (this.musicStep + 1) % LYRE_MELODY.length;
+    const track = this.getCurrentMusicTrack();
+    const phraseLen = track.melody.length;
+    const totalSteps = phraseLen + track.restStepsAfter;
+    const step = this.musicStep % totalSteps;
+    this.musicStep = step + 1;
+
+    if (this.musicStep >= totalSteps) {
+      this.musicTrackIndex = getNextMusicTrackIndex(this.musicTrackIndex, MUSIC_TRACKS.length);
+      this.musicStep = 0;
+      this.notifyMusicTrackListeners();
+    }
+
+    // Brief breathing rest between tracks so the breeze and city ambience shine through
+    if (step >= phraseLen) return;
 
     try {
-      // 4-bar modal fifth drone alternating every 8 steps (Dm -> C -> F -> Am)
+      // Bar-level modal fifth drone every 8 steps
       if (step % 8 === 0) {
-        const [rootFreq, fifthFreq] = LYRE_DRONES[Math.floor(step / 8) % LYRE_DRONES.length];
-        this.playLyreNote(ctx, dest, rootFreq, 6.8, 0.22, 0.09);
-        this.playLyreNote(ctx, dest, fifthFreq, 6.2, 0.15, 0.09);
+        const barIdx = Math.floor(step / 8) % track.drones.length;
+        const [rootFreq, fifthFreq] = track.drones[barIdx];
+        const barDurSec = (track.stepMs * 8) / 1000;
+        this.playMusicInstrument(ctx, dest, track.droneInstrument, rootFreq, barDurSec * 0.96, track.droneGain);
+        this.playMusicInstrument(ctx, dest, track.droneInstrument, fifthFreq, barDurSec * 0.9, track.droneGain * 0.68);
       }
-      const freq = LYRE_MELODY[step];
-      if (freq !== null) {
-        this.playLyreNote(ctx, dest, freq, 2.4, 0.38);
+      const freq = track.melody[step];
+      if (freq !== null && freq !== undefined) {
+        this.playMusicInstrument(ctx, dest, track.leadInstrument, freq, track.leadDurSec, track.leadGain);
       }
-      const harmonyFreq = LYRE_HARMONY[step];
-      if (harmonyFreq !== null) {
-        this.playLyreNote(ctx, dest, harmonyFreq, 2.0, 0.21, 0.016);
+      const counterFreq = track.counterMelody?.[step];
+      if (counterFreq !== null && counterFreq !== undefined && track.counterInstrument) {
+        this.playMusicInstrument(
+          ctx,
+          dest,
+          track.counterInstrument,
+          counterFreq,
+          track.counterDurSec ?? 2.2,
+          track.counterGain ?? 0.22,
+        );
+      }
+      const harmonyFreq = track.harmony[step];
+      if (harmonyFreq !== null && harmonyFreq !== undefined) {
+        this.playMusicInstrument(ctx, dest, track.harmonyInstrument, harmonyFreq, track.harmonyDurSec, track.harmonyGain);
+      }
+      const drumHit = track.drums?.[step];
+      if (drumHit) {
+        this.playFrameDrum(ctx, dest, drumHit);
       }
     } catch {
       // Ignore transient scheduling errors
@@ -756,13 +1071,13 @@ class RomanAudioEngine {
       this.ambientGustLfo = gustLfo;
       this.ambientGustLfoGain = gustLfoGain;
 
-      // Soft procedural Roman cithara (lyre) & drone ambient music bed (independent of SFX/ambience volume)
+      // Multi-track procedural Roman soundtrack bed (independent of SFX/ambience volume)
       const musicBus = ctx.createGain();
       musicBus.gain.setValueAtTime(this.muted ? 0 : MUSIC_GAIN * this.musicVolume, now);
       musicBus.connect(this.getLimiterDestination(ctx));
       this.musicGain = musicBus;
       this.tickMusic();
-      this.musicTimerId = globalThis.setInterval(() => this.tickMusic(), MUSIC_STEP_MS);
+      this.scheduleNextMusicStep();
     } catch {
       // Ignore Web Audio autoplay restriction until next user interaction
     }
@@ -782,7 +1097,7 @@ class RomanAudioEngine {
 
   private stopAmbientNodes(): void {
     if (this.musicTimerId !== null) {
-      globalThis.clearInterval(this.musicTimerId);
+      globalThis.clearTimeout(this.musicTimerId);
       this.musicTimerId = null;
     }
     if (this.ambientPitchLfo) {

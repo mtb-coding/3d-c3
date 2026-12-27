@@ -125,6 +125,8 @@ export default function App() {
   const [muted, setMuted] = useState(() => audioEngine.muted);
   const [volume, setVolume] = useState(() => audioEngine.getVolume());
   const [musicVolume, setMusicVolume] = useState(() => audioEngine.getMusicVolume());
+  const [musicTrackIndex, setMusicTrackIndex] = useState(() => audioEngine.getCurrentMusicTrackIndex());
+  const [musicTrack, setMusicTrack] = useState(() => audioEngine.getCurrentMusicTrack());
   const lastMusicVolumeRef = useRef(audioEngine.getMusicVolume() > 0 ? audioEngine.getMusicVolume() : 0.75);
   const lastClashMsRef = useRef(0);
   const viewportRef = useRef<CameraViewportInfo | null>(null);
@@ -153,9 +155,14 @@ export default function App() {
     const onGestureUnlock = () => {
       audioEngine.unlock();
     };
+    const unsubscribeTrack = audioEngine.subscribeMusicTrack((track, index) => {
+      setMusicTrack(track);
+      setMusicTrackIndex(index);
+    });
     window.addEventListener('pointerdown', onGestureUnlock, { passive: true });
     window.addEventListener('keydown', onGestureUnlock, { passive: true });
     return () => {
+      unsubscribeTrack();
       window.removeEventListener('pointerdown', onGestureUnlock);
       window.removeEventListener('keydown', onGestureUnlock);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -860,6 +867,7 @@ export default function App() {
             muted={muted}
             volume={volume}
             musicVolume={musicVolume}
+            musicTrackTitle={musicTrack.title}
             onSetSpeed={(sp) => {
               audioEngine.playClick();
               st.speed = sp;
@@ -908,6 +916,11 @@ export default function App() {
               audioEngine.setMusicVolume(v);
               setMusicVolume(audioEngine.getMusicVolume());
               setMuted(audioEngine.muted);
+            }}
+            onNextMusicTrack={() => {
+              audioEngine.unlock();
+              const next = audioEngine.nextMusicTrack();
+              showToast(`Now playing: ${next.title}`);
             }}
             onOpenPause={() => {
               st.screen = 'paused';
@@ -1163,6 +1176,10 @@ export default function App() {
             muted={muted}
             volume={volume}
             musicVolume={musicVolume}
+            musicTrackTitle={musicTrack.title}
+            musicTrackSubtitle={musicTrack.subtitle}
+            musicTrackIndex={musicTrackIndex}
+            musicTrackCount={audioEngine.getMusicTracks().length}
             onToggleMute={() => {
               audioEngine.setMuted(!audioEngine.muted);
               setMuted(audioEngine.muted);
@@ -1190,6 +1207,10 @@ export default function App() {
               audioEngine.setMusicVolume(v);
               setMusicVolume(audioEngine.getMusicVolume());
               setMuted(audioEngine.muted);
+            }}
+            onNextMusicTrack={() => {
+              audioEngine.unlock();
+              audioEngine.nextMusicTrack();
             }}
             savedSlotMessage={savedSlotMessage}
             savedSlotIsError={savedSlotIsError}

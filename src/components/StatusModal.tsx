@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Download, Music, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
+import { Download, Music, SkipForward, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
 import type { SaveSlotId } from '../game/simulation';
 import type { CareerProfile, GameState, SaveSlotMeta } from '../game/types';
 
@@ -11,10 +11,15 @@ interface StatusModalProps {
   muted?: boolean;
   volume?: number;
   musicVolume?: number;
+  musicTrackTitle?: string;
+  musicTrackSubtitle?: string;
+  musicTrackIndex?: number;
+  musicTrackCount?: number;
   onToggleMute?: () => void;
   onChangeVolume?: (volume: number) => void;
   onToggleMusicMute?: () => void;
   onChangeMusicVolume?: (volume: number) => void;
+  onNextMusicTrack?: () => void;
   onResume: () => void;
   onSaveSlot: (slotId: SaveSlotId) => void;
   onLoadSlot: (slotId: SaveSlotId) => void;
@@ -43,10 +48,15 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   muted = false,
   volume = 0.75,
   musicVolume = 0.75,
+  musicTrackTitle,
+  musicTrackSubtitle,
+  musicTrackIndex = 0,
+  musicTrackCount = 4,
   onToggleMute,
   onChangeVolume,
   onToggleMusicMute,
   onChangeMusicVolume,
+  onNextMusicTrack,
   onResume,
   onSaveSlot,
   onLoadSlot,
@@ -182,6 +192,32 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 </span>
               </label>
             </div>
+            {musicTrackTitle && onNextMusicTrack && (
+              <div
+                className="flex items-center justify-between gap-2 bg-[#1e1812] border border-[#c89d4a]/20 rounded px-2.5 py-1.5 text-xs"
+                data-testid="pause-music-track-row"
+              >
+                <div className="min-w-0 truncate">
+                  <span className="text-[#9e8f77] mr-1.5">Track {musicTrackIndex + 1}/{musicTrackCount}:</span>
+                  <span className="text-[#f3ece1] font-medium" data-testid="pause-music-track-title">
+                    {musicTrackTitle}
+                  </span>
+                  {musicTrackSubtitle && (
+                    <span className="text-[#9e8f77] ml-1.5 hidden sm:inline">· {musicTrackSubtitle}</span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={onNextMusicTrack}
+                  aria-label="Next music track in pause menu"
+                  data-testid="pause-next-track-btn"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2c2218] hover:bg-[#3a2d1f] border border-[#c89d4a]/35 text-[#e4bc69] hover:text-[#f5ebd6] text-[11px] font-medium shrink-0 cursor-pointer"
+                >
+                  <SkipForward className="w-3 h-3" aria-hidden="true" />
+                  Next Track
+                </button>
+              </div>
+            )}
           </div>
         )}
 

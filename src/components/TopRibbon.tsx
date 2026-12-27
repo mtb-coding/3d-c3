@@ -6,6 +6,7 @@ import {
   Pause,
   Play,
   ShieldAlert,
+  SkipForward,
   Snowflake,
   Sun,
   Sunset,
@@ -22,6 +23,7 @@ interface TopRibbonProps {
   muted: boolean;
   volume: number;
   musicVolume: number;
+  musicTrackTitle?: string;
   onSetSpeed: (speed: 0 | 1 | 2 | 4) => void;
   onCycleLighting: () => void;
   onOpenAdvisors: () => void;
@@ -30,6 +32,7 @@ interface TopRibbonProps {
   onChangeVolume: (volume: number) => void;
   onToggleMusicMute: () => void;
   onChangeMusicVolume: (volume: number) => void;
+  onNextMusicTrack?: () => void;
   onOpenPause: () => void;
 }
 
@@ -39,6 +42,7 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
   muted,
   volume,
   musicVolume,
+  musicTrackTitle,
   onSetSpeed,
   onCycleLighting,
   onOpenAdvisors,
@@ -47,6 +51,7 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
   onChangeVolume,
   onToggleMusicMute,
   onChangeMusicVolume,
+  onNextMusicTrack,
   onOpenPause,
 }) => {
   const activeHostiles = state.walkers.filter((w) => isHostileRole(w.role) && !w.koTimer).length;
@@ -300,6 +305,26 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
             onMouseUp={(e) => e.currentTarget.blur()}
             className="w-12 h-1 accent-[#c89d4a] cursor-pointer hidden sm:block"
           />
+          {onNextMusicTrack && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Next music track"
+              data-testid="next-music-track-btn"
+              title={
+                musicTrackTitle
+                  ? `Next track — Now playing: ${musicTrackTitle}`
+                  : 'Next music track'
+              }
+              onClick={(e) => {
+                onNextMusicTrack();
+                e.currentTarget.blur();
+              }}
+              className="p-0.5 rounded-[2px] text-[#e4bc69] hover:text-[#f5ebd6] cursor-pointer"
+            >
+              <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
     </header>

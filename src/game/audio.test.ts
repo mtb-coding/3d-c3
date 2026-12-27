@@ -8,6 +8,7 @@ import {
   computeNextCityAmbienceDelayMs,
   FOREGROUND_SFX_QUIET_MS,
   getBuildingAmbienceVoice,
+  MUSIC_TRACKS,
   pickAmbientCityCue,
   type BuildingAmbienceVoice,
 } from './audio';
@@ -81,6 +82,7 @@ function resetEngine() {
     cachedAmbienceNoiseBuffer: unknown;
     cachedAmbienceNoiseCtx: unknown;
     lastForegroundSfxMs: number;
+    musicTrackIndex: number;
     musicStep: number;
   };
   internal.ctx = null;
@@ -92,6 +94,7 @@ function resetEngine() {
   internal.cachedAmbienceNoiseBuffer = null;
   internal.cachedAmbienceNoiseCtx = null;
   internal.lastForegroundSfxMs = -Infinity;
+  internal.musicTrackIndex = 0;
   internal.musicStep = 0;
 }
 
@@ -719,4 +722,90 @@ describe('RomanAudioEngine', () => {
 
     audioEngine.stopAmbient();
   });
+
+  it('rotates through multiple distinct Roman music tracks with breathing rests, distinct instruments, and manual track skipping', () => {
+    assert.ok(MUSIC_TRACKS.length >= 4, `Expected at least 4 music tracks, got ${MUSIC_TRACKS.length}`);
+    const ids = new Set(MUSIC_TRACKS.map((t) => t.id));
+    const titles = new Set(MUSIC_TRACKS.map((t) => t.title));
+    const tempos = new Set(MUSIC_TRACKS.map((t) => t.stepMs));
+    assert.equal(ids.size, MUSIC_TRACKS.length, 'Every track must have a unique id');
+    assert.equal(titles.size, MUSIC_TRACKS.length, 'Every track must have a unique title');
+    assert.ok(tempos.size >= 3, 'Tracks must vary in tempo');
+    for (const t of MUSIC_TRACKS) {
+      assert.equal(t.melody.length, 64, `${t.id} should be a 64-step (8-bar A/B) composition`);
+      assert.equal(t.harmony.length, 64, `${t.id} harmony should be 64 steps`);
+      assert.equal(t.drones.length, 8, `${t.id} should define 8 bar-level modal drones`);
+      assert.ok(t.restStepsAfter >= 3, `${t.id} should leave a brief breathing rest before the next track`);
+      if (t.drums) assert.equal(t.drums.length, 64, `${t.id} drums should be 64 steps`);
+      if (t.counterMelody) assert.equal(t.counterMelody.length, 64, `${t.id} counter-melody should be 64 steps`);
+    }
+
+    const { MockAudioContext, stats } = createMockAudioContext({ initialState: 'running' });
+    (globalThis as Record<string, unknown>).window = { AudioContext: MockAudioContext };
+
+    const seenTransitions: string[] = [];
+    const unsubscribe = audioEngine.subscribeMusicTrack((track) => {
+      seenTransitions.push(track.id);
+    });
+
+    audioEngine.startAmbient();
+    const internal = audioEngine as unknown as {
+      tickMusic: () => void;
+      musicStep: number;
+      musicTimerId: unknown;
+    };
+
+    // Start ambient already played step 0 of track 0
+    assert.equal(audioEngine.getCurrentMusicTrackIndex(), 0);
+    assert.equal(audioEngine.getCurrentMusicTrack().id, MUSIC_TRACKS[0].id);
+
+    // Play remaining melody steps of Track 0, then verify breathing rest schedules 0 oscillators, then auto-rotates to Track 1
+    const track0 = MUSIC_TRACKS[0];
+    for (let s = 1; s < track0.melody.length; s++) {
+      internal.tickMusic();
+    }
+    const oscBeforeRest = stats.oscillatorsStarted;
+    for (let r = 0; r < track0.restStepsAfter; r++) {
+      internal.tickMusic();
+    }
+    assert.equal(stats.oscillatorsStarted, oscBeforeRest, 'Breathing rest steps between tracks should stay silent');
+    assert.equal(audioEngine.getCurrentMusicTrackIndex(), 1, 'Completing track 0 + rest must auto-advance to track 1');
+    assert.equal(internal.musicStep, 0, 'Advancing to next track must reset step to 0');
+
+    // Step through every step of every remaining track to confirm all voices (tibia, harp, pad, drums) schedule cleanly and wrap around
+    for (let tIdx = 1; tIdx < MUSIC_TRACKS.length; tIdx++) {
+      const tr = MUSIC_TRACKS[tIdx];
+      const oscBeforeTrack = stats.oscillatorsStarted;
+      for (let s = 0; s < tr.melody.length + tr.restStepsAfter; s++) {
+        internal.tickMusic();
+      }
+      assert.ok(
+        stats.oscillatorsStarted - oscBeforeTrack >= 40,
+        `Track ${tr.id} must schedule full melodic/harmonic instrumentation`,
+      );
+    }
+    assert.equal(audioEngine.getCurrentMusicTrackIndex(), 0, 'Playlist must cycle cleanly back to track 0 after the last track');
+    assert.deepEqual(
+      seenTransitions,
+      [MUSIC_TRACKS[1].id, MUSIC_TRACKS[2].id, MUSIC_TRACKS[3].id, MUSIC_TRACKS[0].id],
+      'Track listeners should receive every automatic rotation in order',
+    );
+
+    // Manual nextMusicTrack() immediately advances and schedules the new track's opening notes
+    const oscBeforeSkip = stats.oscillatorsStarted;
+    const skipped = audioEngine.nextMusicTrack();
+    assert.equal(skipped.id, MUSIC_TRACKS[1].id);
+    assert.equal(audioEngine.getCurrentMusicTrackIndex(), 1);
+    assert.ok(stats.oscillatorsStarted > oscBeforeSkip, 'Skipping track while playing must immediately begin the new track');
+
+    // Manual selectMusicTrack wraps cleanly
+    const selected = audioEngine.selectMusicTrack(3);
+    assert.equal(selected.id, MUSIC_TRACKS[3].id);
+    assert.equal(audioEngine.getCurrentMusicTrackIndex(), 3);
+
+    unsubscribe();
+    audioEngine.stopAmbient();
+    assert.equal(internal.musicTimerId, null, 'Stopping ambient must clear dynamic music timeout');
+  });
 });
+

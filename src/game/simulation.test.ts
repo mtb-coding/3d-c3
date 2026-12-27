@@ -5404,6 +5404,186 @@ test('Balanced economy: 1:1 workshop conversion, population-scaled demand, fair 
   );
 });
 
+test('Emigrants seek out and settle in nearby vacant lots (road-connected and overland), while remainders or distant emigrants depart normally', () => {
+  // 1. Road-connected nearby vacant lots in -X direction (opposite exitPoint): 9 displaced citizens settle 6 + 3 across two nearby lots
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 20000;
+  s.immigrantSpawnTimer = 999; // Disable external immigrants so ONLY our emigrant can settle the vacant lots!
+  const ez = s.entryPoint.z;
+  clearGrassPatch(s, 10, ez - 5, 22, 5);
+
+  const lotA = placeBuilding(s, 'house', 17, ez - 1).building!; // ~6 road steps west of demolished house
+  const lotB = placeBuilding(s, 'house', 14, ez - 1).building!; // ~9 road steps west
+  assert.equal(lotA.houseTier, 0);
+  assert.equal(lotB.houseTier, 0);
+
+  const doomed = placeBuilding(s, 'house', 23, ez - 1).building!;
+  doomed.houseTier = 2;
+  doomed.residents = 9;
+  assert.equal(demolishTile(s, doomed.x, doomed.z).ok, true);
+
+  const em1 = s.walkers.find((w) => w.role === 'emigrant' && w.partySize === 9);
+  assert.ok(em1, 'Demolishing populated house must spawn an emigrant');
+  assert.equal(em1.destBuildingId, lotA.id, 'Emigrant should immediately target the closest nearby vacant lot');
+
+  for (let i = 0; i < 200; i++) stepSimulation(s, 0.05);
+  assert.equal(lotA.houseTier, 1, 'First nearby vacant lot must be settled by emigrant');
+  assert.equal(lotA.residents, getHouseMaxResidents(lotA), 'First lot should fill to Tier 1 cap');
+  assert.equal(lotB.houseTier, 1, 'Second nearby vacant lot must receive remaining displaced citizens');
+  assert.equal(lotA.residents + lotB.residents, 9, 'All 9 displaced citizens should resettle across the two nearby lots');
+  assert.ok(!s.walkers.includes(em1), 'Emigrant must despawn once every displaced citizen has resettled');
+
+  // 2. Single nearby vacant lot with overflow: 9 displaced citizens fill lot (cap 6), remaining 3 head toward exitPoint (+X)
+  const s2 = createInitialGameState('tarraco');
+  s2.screen = 'playing';
+  s2.denarii = 20000;
+  s2.immigrantSpawnTimer = 999;
+  const ez2 = s2.entryPoint.z;
+  clearGrassPatch(s2, 12, ez2 - 4, 18, 4);
+
+  const singleLot = placeBuilding(s2, 'house', 19, ez2 - 1).building!;
+  const doomed2 = placeBuilding(s2, 'house', 22, ez2 - 1).building!;
+  doomed2.houseTier = 2;
+  doomed2.residents = 9;
+  assert.equal(demolishTile(s2, doomed2.x, doomed2.z).ok, true);
+  const em2 = s2.walkers.find((w) => w.role === 'emigrant' && w.partySize === 9)!;
+  assert.ok(em2);
+
+  for (let i = 0; i < 60; i++) stepSimulation(s2, 0.05);
+  const tier1Cap = getHouseMaxResidents(singleLot);
+  assert.equal(singleLot.houseTier, 1, 'Nearby vacant lot must be settled');
+  assert.equal(singleLot.residents, tier1Cap);
+  assert.ok(s2.walkers.includes(em2), 'Remaining overflow emigrants should still exist and depart');
+  assert.equal(em2.partySize, 9 - tier1Cap, 'Emigrant partySize must shrink by settled residents');
+  const nextStep = chooseNextRoadTile(s2, em2);
+  assert.ok(nextStep && nextStep.x >= Math.round(em2.x), 'Overflow emigrants must head toward exitPoint (+X)');
+
+  // 3. Off-road isolated emigrant walks overland to a vacant lot 4 tiles away and settles it
+  const s3 = createInitialGameState('tarraco');
+  s3.screen = 'playing';
+  s3.denarii = 20000;
+  s3.immigrantSpawnTimer = 999;
+  const ez3 = s3.entryPoint.z;
+  clearGrassPatch(s3, 14, ez3 - 9, 12, 8);
+  assert.equal(placeBuilding(s3, 'road', 18, ez3 - 6).ok, true);
+  assert.equal(placeBuilding(s3, 'road', 22, ez3 - 6).ok, true);
+  const isoHouse = placeBuilding(s3, 'house', 18, ez3 - 7).building!;
+  isoHouse.houseTier = 1;
+  isoHouse.residents = 5;
+  const isoLot = placeBuilding(s3, 'house', 22, ez3 - 7).building!; // 4 tiles east
+  assert.equal(demolishTile(s3, 18, ez3 - 6).ok, true); // isolate both
+  assert.equal(demolishTile(s3, 22, ez3 - 6).ok, true);
+  assert.equal(demolishTile(s3, isoHouse.x, isoHouse.z).ok, true);
+
+  for (let i = 0; i < 120; i++) stepSimulation(s3, 0.05);
+  assert.equal(isoLot.houseTier, 1, 'Off-road emigrant must walk overland and settle nearby vacant lot');
+  assert.equal(isoLot.residents, 5, 'All 5 off-road emigrants should settle into the nearby lot');
+
+  // 4. Faraway vacant lot (> 18 road steps west) is ignored; emigrant heads straight toward exitPoint (+X)
+  const s4 = createInitialGameState('tarraco');
+  s4.screen = 'playing';
+  s4.denarii = 20000;
+  s4.immigrantSpawnTimer = 999;
+  const ez4 = s4.entryPoint.z;
+  clearGrassPatch(s4, 4, ez4 - 4, 40, 4);
+  const farLot = placeBuilding(s4, 'house', 6, ez4 - 1).building!; // ~30 road steps west of x=36
+  const farDoomed = placeBuilding(s4, 'house', 36, ez4 - 1).building!;
+  farDoomed.houseTier = 1;
+  farDoomed.residents = 5;
+  assert.equal(demolishTile(s4, farDoomed.x, farDoomed.z).ok, true);
+  const em4 = s4.walkers.find((w) => w.role === 'emigrant' && w.partySize === 5)!;
+  assert.ok(em4);
+  assert.equal(em4.destBuildingId, undefined, 'Faraway vacant lot beyond nearby range should not divert emigrant');
+  const step4 = chooseNextRoadTile(s4, em4);
+  assert.ok(step4 && step4.x >= Math.round(em4.x), 'Emigrant with no nearby vacant lot must head toward exitPoint (+X)');
+  assert.equal(farLot.houseTier, 0);
+});
+
+test('Market Buyer fetches pottery from a further Warehouse even with a closer Granary, ignores Tier 1-3 tents, and distributes pottery evenly across all Tier 4+ houses', () => {
+  const s = createInitialGameState('lugdunum');
+  s.screen = 'playing';
+  s.denarii = 80000;
+  clearGrassPatch(s, 6, 8, 38, 12);
+
+  for (let x = 8; x <= 40; x++) {
+    assert.equal(placeBuilding(s, 'road', x, 14).ok, true);
+  }
+  // Roadblock at x=22 keeps Market Trader inside the residential block while Market Buyer passes freely to Granary & Warehouse
+  const rb = placeBuilding(s, 'roadblock', 22, 14).building!;
+  rb.roadblockOpen = false;
+
+  // Market at x=10, z=15; two Tier 2 tents right beside it (must NOT hoard pottery!)
+  const mkt = placeBuilding(s, 'market', 10, 15).building!;
+  const tent1 = placeBuilding(s, 'house', 10, 13).building!;
+  const tent2 = placeBuilding(s, 'house', 11, 13).building!;
+  for (const t of [tent1, tent2]) {
+    t.houseTier = 2;
+    t.residents = 8;
+    t.foodStock = 80;
+    t.foodTypes = ['wheat'];
+    t.potteryStock = 0;
+  }
+
+  // 10 Tier 4 Large Shacks along both sides of the street (x=13..17) waiting for Pottery to evolve to Tier 5
+  const tier4Houses: NonNullable<ReturnType<typeof placeBuilding>['building']>[] = [];
+  for (let i = 0; i < 10; i++) {
+    const hx = 13 + (i % 5);
+    const hz = i < 5 ? 13 : 15;
+    const h = placeBuilding(s, 'house', hx, hz).building!;
+    h.houseTier = 4;
+    h.residents = 18;
+    h.foodStock = 80;
+    h.foodTypes = ['wheat'];
+    h.potteryStock = 0;
+    h.happiness = 85;
+    tier4Houses.push(h);
+  }
+
+  // Closer Granary (x=24, ~12 steps away) with 120 Wheat; further Warehouse (x=37, ~25 steps away) with 60 Pottery
+  const gran = placeBuilding(s, 'granary', 24, 11).building!;
+  gran.localInventory = { wheat: 120 };
+  s.stockpile.wheat = 120;
+
+  const wh = placeBuilding(s, 'warehouse', 37, 11).building!;
+  wh.localInventory = { pottery: 60 };
+  s.stockpile.pottery = 60;
+
+  // Market starts with wheat=3 (< 4, which previously trapped the buyer looping to the closer Granary forever!) and 0 pottery
+  mkt.localInventory = { wheat: 3 };
+  mkt.walkerCooldown = 0;
+  recomputeCityFields(s);
+  grantLaborAccessForTest(s);
+
+  let sawWarehouseBuyer = false;
+  for (let i = 0; i < 1600; i++) {
+    // Isolate pottery distribution from unrelated tier-downgrade timers in this minimal road setup
+    for (const h of tier4Houses) h.downgradeTimer = 0;
+    for (const t of [tent1, tent2]) t.downgradeTimer = 0;
+    stepSimulation(s, 0.05); // 80 real simulated seconds
+    if (s.walkers.some((w) => w.role === 'market_buyer' && w.destBuildingId === wh.id)) {
+      sawWarehouseBuyer = true;
+    }
+  }
+
+  assert.equal(
+    sawWarehouseBuyer,
+    true,
+    'Market Buyer must visit the further Pottery Warehouse instead of getting trapped on the closer Granary',
+  );
+  assert.equal(tent1.potteryStock, 0, 'Tier 2 tents must not hoard pottery before reaching Tier 4');
+  assert.equal(tent2.potteryStock, 0, 'Tier 2 tents must not hoard pottery before reaching Tier 4');
+
+  const housesWithPottery = tier4Houses.filter((h) => h.potteryStock >= 15).length;
+  assert.equal(
+    housesWithPottery,
+    tier4Houses.length,
+    `All 10 Tier 4 houses must evenly receive pottery (>= 15) instead of a few hoarding it (got ${housesWithPottery}/10: [${tier4Houses.map((h) => Math.round(h.potteryStock)).join(', ')}])`,
+  );
+});
+
+
+
 
 
 
