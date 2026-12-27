@@ -3126,6 +3126,20 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
     return best;
   }
 
+  // Smart road-BFS steering for Market Traders: route straight toward the hungriest/most under-supplied
+  // houses within patrol range using actual Market stall inventory, ignoring arbitrary preferredTurn bias
+  // and spreading out away from sibling traders on wide plazas!
+  if (w.role === 'market_trader') {
+    const byId = new Map<string, BuildingEntity>();
+    for (const b of state.buildings) byId.set(b.id, b);
+    const homeB = w.homeBuildingId ? byId.get(w.homeBuildingId) : undefined;
+    if (homeB && !homeB.onFire && homeB.localInventory) {
+      const mInv = homeB.localInventory;
+      const step = findBestMarketTraderStep(state, w, gx, gz, homeB, mInv, byId);
+      if (step) return step;
+    }
+  }
+
   // Smart roaming exploration for service walkers: anti-loop memory + bounded intersection lookahead
   if (pool.length === 1) return pool[0];
 
@@ -3314,6 +3328,159 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
     }
   }
   return bestCand;
+}
+
+function getHouseMarketNeedScore(
+  state: GameState,
+  hb: BuildingEntity,
+  mInv: Partial<Record<ResourceId, number>>,
+): number {
+  if (hb.type !== 'house' || hb.houseTier < 1 || hb.onFire) return 0;
+  const n = state.gridSize;
+  const hasFood = FOOD_RESOURCES.some((f) => (mInv[f] ?? 0) >= 1);
+  let score = 0;
+
+  if (hasFood) {
+    if (hb.foodStock < 20) score += 60 + (20 - hb.foodStock);
+    else if (hb.foodStock < 48) score += 24 + (48 - hb.foodStock) * 0.5;
+    else if (hb.foodStock < 62) score += 4;
+
+    const currDef = HOUSING_TIERS[hb.houseTier - 1];
+    const nextDef = HOUSING_TIERS[hb.houseTier];
+    const wantedFoodTypes = Math.max(currDef?.minFoodTypes ?? 1, nextDef?.minFoodTypes ?? 1);
+    if (hb.foodTypes.length < wantedFoodTypes) {
+      const hasMissingFood = FOOD_RESOURCES.some((f) => !hb.foodTypes.includes(f) && (mInv[f] ?? 0) >= 1);
+      if (hasMissingFood) score += 22;
+    }
+  }
+
+  const scoreGood = (tierReq: number, stock: number, res: ResourceId) => {
+    if (hb.houseTier < tierReq || (mInv[res] ?? 0) < 1) return;
+    if (stock < 15) score += 48 + (15 - stock);
+    else if (stock < 35) score += 22 + (35 - stock) * 0.4;
+    else if (stock < 50) score += 3;
+  };
+  scoreGood(4, hb.potteryStock, 'pottery');
+  scoreGood(7, hb.furnitureStock ?? 0, 'furniture');
+  scoreGood(8, hb.oilStock, 'olive_oil');
+  scoreGood(9, hb.wineStock, 'wine');
+
+  // Coverage timer boost (only if trader still carries stock to grant coverage)
+  if (MARKET_ALL_RESOURCES.some((r) => (mInv[r] ?? 0) >= 1)) {
+    const sz = hb.size ?? 1;
+    let maxTimer = 0;
+    for (let tz = 0; tz < sz; tz++) {
+      for (let tx = 0; tx < sz; tx++) {
+        if (!inBounds(hb.x + tx, hb.z + tz, n)) continue;
+        const val = state.tiles[tileIndex(hb.x + tx, hb.z + tz, n)].serviceTimers?.market ?? 0;
+        if (val > maxTimer) maxTimer = val;
+      }
+    }
+    if (maxTimer <= 0) score += 16;
+    else if (maxTimer < 45) score += 8;
+  }
+
+  return score;
+}
+
+function findBestMarketTraderStep(
+  state: GameState,
+  w: WalkerEntity,
+  gx: number,
+  gz: number,
+  homeB: BuildingEntity,
+  mInv: Partial<Record<ResourceId, number>>,
+  byId: Map<string, BuildingEntity>,
+): { x: number; z: number } | null {
+  const n = state.gridSize;
+  const maxSteps = Math.min(28, Math.max(8, w.stepsRemaining));
+  const siblingTraders = state.walkers.filter(
+    (ow) =>
+      ow.id !== w.id &&
+      ow.role === 'market_trader' &&
+      ow.homeBuildingId === homeB.id &&
+      !ow.koTimer,
+  );
+  const visited = new Set<number>(w.visitedTiles ?? []);
+  const startIdx = tileIndex(gx, gz, n);
+  const seenRoads = new Set<number>([startIdx]);
+  const seenBuildings = new Set<string>();
+  const queue: { x: number; z: number; d: number; firstStep: { x: number; z: number } | null }[] = [
+    { x: gx, z: gz, d: 0, firstStep: null },
+  ];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  let bestStep: { x: number; z: number } | null = null;
+  let bestWeight = 0;
+  let head = 0;
+  const MAX_NODES = 160;
+
+  while (head < queue.length && head < MAX_NODES) {
+    const node = queue[head++];
+    if (node.d >= 1 && node.firstStep) {
+      let tileNeed = 0;
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const hx = node.x + dx;
+          const hz = node.z + dz;
+          if (!inBounds(hx, hz, n)) continue;
+          const bid = state.tiles[tileIndex(hx, hz, n)].buildingId;
+          if (!bid || seenBuildings.has(bid)) continue;
+          const hb = byId.get(bid);
+          if (!hb || hb.type !== 'house' || hb.houseTier < 1) continue;
+          seenBuildings.add(bid);
+          let need = getHouseMarketNeedScore(state, hb, mInv);
+          if (need <= 0) continue;
+          // Spread sibling traders across opposite sides of wide plazas/blocks
+          const hSz = hb.size ?? 1;
+          const hcx = hb.x + (hSz - 1) * 0.5;
+          const hcz = hb.z + (hSz - 1) * 0.5;
+          for (const st of siblingTraders) {
+            if (Math.hypot(st.x - hcx, st.z - hcz) <= 4.5) {
+              need *= 0.25;
+              break;
+            }
+          }
+          if (need > tileNeed) tileNeed = need;
+        }
+      }
+      if (tileNeed > 0) {
+        const isVisited = visited.has(tileIndex(node.x, node.z, n));
+        const visitMult = isVisited ? 0.45 : 1.0;
+        const wScore = (tileNeed * visitMult) / (1 + node.d * 0.10);
+        if (wScore > bestWeight) {
+          bestWeight = wScore;
+          bestStep = node.firstStep;
+        }
+      }
+    }
+
+    if (node.d >= maxSteps) continue;
+    for (const [dx, dz] of dirs) {
+      const nx = node.x + dx;
+      const nz = node.z + dz;
+      if (!inBounds(nx, nz, n)) continue;
+      const nIdx = tileIndex(nx, nz, n);
+      if (seenRoads.has(nIdx)) continue;
+      const bid = state.tiles[nIdx].buildingId;
+      if (!bid) continue;
+      const nb = byId.get(bid);
+      if (!nb || !isWalkableRoadType(nb.type) || isBlockingRoadblock(nb)) continue;
+      seenRoads.add(nIdx);
+      queue.push({
+        x: nx,
+        z: nz,
+        d: node.d + 1,
+        firstStep: node.firstStep ?? { x: nx, z: nz },
+      });
+    }
+  }
+  return bestStep;
 }
 
 function refreshTileServiceTimer(
@@ -3863,6 +4030,7 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           return false;
         };
         const wasStocked = homeBuilding ? hasMarketStock(homeBuilding) : false;
+        const totalMarketFood = homeBuilding ? getMarketFoodTotal(homeBuilding) : 0;
         const popScale = getHouseDemandScale(b.residents);
         const goodGain = Math.max(15, Math.round(60 / popScale));
         const goodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(goodGain * 0.75)));
@@ -3876,33 +4044,39 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           const foodGain = Math.max(15, Math.round(baseFoodGain / popScale));
           const foodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(foodGain * 0.75)));
           const needsVarietyNow = !b.foodTypes.includes(fRes) && b.foodTypes.length < wantedFoodTypes && b.foodStock < 90;
-          const effectiveFoodRefillAt = avail <= 3 ? Math.min(42, foodRefillAt) : foodRefillAt;
-          if (b.foodStock <= effectiveFoodRefillAt || needsVarietyNow || (!b.foodTypes.includes(fRes) && avail > 3 && b.foodStock < 85)) {
+          const effectiveFoodRefillAt =
+            totalMarketFood < 10 || avail <= 5 ? Math.min(45, foodRefillAt) : foodRefillAt;
+          if (b.foodStock <= effectiveFoodRefillAt || needsVarietyNow || (!b.foodTypes.includes(fRes) && avail > 5 && b.foodStock < 85)) {
             if (takeFromHomeMarket(fRes)) {
               b.foodStock = Math.min(100, b.foodStock + foodGain);
               if (!b.foodTypes.includes(fRes)) {
                 b.foodTypes.push(fRes);
               }
-              // Large houses/villas can draw a second unit in one visit if still well below full and stall has surplus
-              if (marketQty(fRes) >= 4 && b.foodStock <= Math.min(55, foodRefillAt - 10) && takeFromHomeMarket(fRes)) {
+              // Large houses/villas can draw a second unit in one visit only when stall has ample surplus
+              if (marketQty(fRes) >= 6 && totalMarketFood >= 10 && b.foodStock <= Math.min(50, foodRefillAt - 12) && takeFromHomeMarket(fRes)) {
                 b.foodStock = Math.min(100, b.foodStock + foodGain);
               }
-              if ((b.foodTypes.length >= wantedFoodTypes && b.foodStock >= 72) || (b.foodTypes.length >= 4 && b.foodStock >= 84)) {
+              if ((b.foodTypes.length >= wantedFoodTypes && b.foodStock >= 68) || (b.foodTypes.length >= 4 && b.foodStock >= 84)) {
                 break;
               }
             }
           }
         }
-        // Fair goods distribution: 1 unit per visit (only 2x2 Patrician estates may draw a 2nd unit if still < 25 with surplus),
-        // and when the Market has <= 4 units left, ration strictly to houses < 28 so every house on the street gets supplied evenly!
+        // Fair goods distribution: 1 unit per visit (2x2 Patrician estates may draw a 2nd unit only when still < 20 with >= 8 stock),
+        // rationing strictly when stock is <= 8 so every eligible house across the neighborhood evolves evenly together!
         const topUpGood = (current: number, res: ResourceId): number => {
           const avail = marketQty(res);
           if (avail < 1) return current;
-          const threshold = avail <= 4 ? Math.min(28, goodRefillAt) : goodRefillAt;
+          const threshold =
+            avail <= 4
+              ? Math.min(25, goodRefillAt)
+              : avail <= 8
+                ? Math.min(38, goodRefillAt)
+                : goodRefillAt;
           let val = current;
           if (val <= threshold && takeFromHomeMarket(res)) {
             val = Math.min(100, val + goodGain);
-            if ((b.size ?? 1) >= 2 && val < 25 && marketQty(res) >= 4 && takeFromHomeMarket(res)) {
+            if ((b.size ?? 1) >= 2 && val < 20 && marketQty(res) >= 8 && takeFromHomeMarket(res)) {
               val = Math.min(100, val + goodGain);
             }
           }
@@ -4248,11 +4422,50 @@ function stepWalkers(state: GameState, dt: number): void {
         ? [startRoadOverride]
         : getAdjacentRoadsForBuilding(state, b, respectBlocks, byId);
       if (adjRoads.length > 0) {
-        // Rotate spawn road corner across multi-road perimeters so traders/patrols cover every abutting street evenly!
-        const spawnIdx =
+        // Rotate spawn road corner across multi-road perimeters; for Market Traders, start on the road edge
+        // closest to the hungriest/most under-supplied houses (spreading away from sibling traders!).
+        let spawnIdx =
           adjRoads.length > 1
             ? Math.abs(Math.floor(state.simTime) + b.x * 3 + b.z * 7 + state.nextEntitySeq) % adjRoads.length
             : 0;
+        if (role === 'market_trader' && adjRoads.length > 1 && b.localInventory) {
+          const mInv = b.localInventory;
+          const siblings = state.walkers.filter(
+            (ow) => ow.role === 'market_trader' && ow.homeBuildingId === b.id && !ow.koTimer,
+          );
+          let bestIdx = spawnIdx;
+          let bestSpawnScore = -1;
+          for (let ai = 0; ai < adjRoads.length; ai++) {
+            const ar = adjRoads[ai];
+            const probeStep = findBestMarketTraderStep(
+              state,
+              { id: '__spawn__', role: 'market_trader', homeBuildingId: b.id, stepsRemaining: 24, visitedTiles: [] } as unknown as WalkerEntity,
+              ar.x,
+              ar.z,
+              b,
+              mInv,
+              byId,
+            );
+            let sc = probeStep ? 10 : 0;
+            for (const sib of siblings) {
+              if (Math.hypot(sib.x - ar.x, sib.z - ar.z) <= 3.5) sc -= 8;
+            }
+            // Mild preference for immediate needy neighbor next to this corner
+            for (let dz = -2; dz <= 2; dz++) {
+              for (let dx = -2; dx <= 2; dx++) {
+                const hb = getBuildingAt(state, ar.x + dx, ar.z + dz);
+                if (hb && hb.type === 'house' && hb.houseTier >= 1) {
+                  sc += Math.min(20, getHouseMarketNeedScore(state, hb, mInv) * 0.25);
+                }
+              }
+            }
+            if (sc > bestSpawnScore) {
+              bestSpawnScore = sc;
+              bestIdx = ai;
+            }
+          }
+          spawnIdx = bestIdx;
+        }
         const start = adjRoads[spawnIdx];
         let cartTask: 'deliver_output' | 'fetch_input' | undefined;
         let carryingRes: ResourceId | undefined;

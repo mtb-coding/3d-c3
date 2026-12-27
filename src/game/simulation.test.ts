@@ -5741,6 +5741,89 @@ test('Market Buyer ignores unused luxury goods and fetches only goods needed by 
   assert.equal(pickedBundle.wine ?? 0, 0, 'Must not hoard unused wine for Tier 5 houses');
 });
 
+test('Market Traders route via road-BFS across 2-tile-wide plazas straight to starving houses and split up for opposite sides', () => {
+  const s = createInitialGameState('lugdunum');
+  s.screen = 'playing';
+  s.denarii = 30000;
+  s.immigrantSpawnTimer = 999;
+
+  clearGrassPatch(s, 4, 6, 38, 22);
+  // 2-tile-wide grand plaza (matching user screenshot!) from x=6 to x=34
+  for (let x = 6; x <= 34; x++) {
+    assert.equal(placeBuilding(s, 'plaza', x, 13).ok, true);
+    assert.equal(placeBuilding(s, 'plaza', x, 14).ok, true);
+  }
+  const mkt = placeBuilding(s, 'market', 19, 15).building!;
+  mkt.localInventory = { wheat: 12, pottery: 10 };
+  mkt.walkerCooldown = 0;
+
+  // Satisfied center houses directly across from the Market
+  const centerVilla = placeBuilding(s, 'house', 19, 12).building!;
+  centerVilla.houseTier = 9;
+  centerVilla.residents = 56;
+  centerVilla.foodStock = 90;
+  centerVilla.foodTypes = ['wheat', 'bread', 'fruit'];
+  centerVilla.potteryStock = 90;
+
+  // Far east starving Tent (food=0) and Small House (pottery=0) 10+ tiles away across the 2-tile-wide plaza
+  const eastTent = placeBuilding(s, 'house', 30, 12).building!;
+  eastTent.houseTier = 2;
+  eastTent.residents = 10;
+  eastTent.foodStock = 0;
+  eastTent.foodTypes = [];
+
+  const eastShack = placeBuilding(s, 'house', 29, 12).building!;
+  eastShack.houseTier = 4;
+  eastShack.residents = 18;
+  eastShack.foodStock = 75;
+  eastShack.foodTypes = ['wheat'];
+  eastShack.potteryStock = 0;
+
+  // Mark center tiles with fresh market coverage so only the needy east side urgently calls for service
+  for (let x = 6; x <= 25; x++) {
+    s.tiles[tileIndex(x, 12, s.gridSize)].serviceTimers = { market: 180 };
+    s.tiles[tileIndex(x, 12, s.gridSize)].marketCoverage = true;
+  }
+
+  recomputeCityFields(s);
+  grantLaborAccessForTest(s);
+  mkt.workers = BUILDINGS.market.workersRequired;
+  mkt.walkerCooldown = 0;
+
+  let sawEastHeading = false;
+  for (let i = 0; i < 200; i++) {
+    stepSimulation(s, 0.05);
+    const trader = s.walkers.find((w) => w.role === 'market_trader' && w.homeBuildingId === mkt.id);
+    if (trader && trader.targetX > trader.x) {
+      sawEastHeading = true;
+    }
+    if (eastTent.foodStock >= 20 && eastShack.potteryStock >= 20) break;
+  }
+  assert.equal(sawEastHeading, true, 'Market Trader must steer east down the 2-tile plaza toward starving houses');
+  assert.ok(eastTent.foodStock >= 20, `Far east starving tent must receive food (got ${eastTent.foodStock})`);
+  assert.ok(eastShack.potteryStock >= 20, `Far east small house must receive pottery (got ${eastShack.potteryStock})`);
+
+  // Verify a second trader splits west when a west house becomes starving while first trader is on the east side
+  const westTent = placeBuilding(s, 'house', 9, 12).building!;
+  westTent.houseTier = 2;
+  westTent.residents = 10;
+  westTent.foodStock = 0;
+  westTent.foodTypes = [];
+  mkt.localInventory = { wheat: 12, pottery: 10 };
+  mkt.walkerCooldown = 0;
+
+  let sawWestTrader = false;
+  for (let i = 0; i < 200; i++) {
+    stepSimulation(s, 0.05);
+    if (s.walkers.some((w) => w.role === 'market_trader' && w.homeBuildingId === mkt.id && w.targetX < 18)) {
+      sawWestTrader = true;
+    }
+    if (westTent.foodStock >= 20) break;
+  }
+  assert.equal(sawWestTrader, true, 'Sibling Market Trader must split west toward newly starving west tent');
+  assert.ok(westTent.foodStock >= 20, `Far west starving tent must receive food (got ${westTent.foodStock})`);
+});
+
 
 
 
