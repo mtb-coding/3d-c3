@@ -31,6 +31,7 @@ import type {
   GameState,
   GodId,
   GodStatus,
+  MaritimeEntity,
   ProvinceBiome,
   ResourceId,
   SaveSlotMeta,
@@ -39,6 +40,7 @@ import type {
   TileData,
   TradePolicy,
   TradePolicyMode,
+  VenuePerformerType,
   WalkerEntity,
   WalkerRole,
   WeatherType,
@@ -76,6 +78,150 @@ export const FIREPROOF_BUILDINGS: ReadonlySet<BuildingType> = new Set([
   'roadblock',
   'ruins',
 ]);
+const ENTERTAINMENT_VENUE_TYPES = new Set<BuildingType>([
+  'theater',
+  'amphitheater',
+  'colosseum',
+  'hippodrome',
+]);
+const GRAND_ENTERTAINMENT_VENUE_TYPES = new Set<BuildingType>([
+  'amphitheater',
+  'colosseum',
+  'hippodrome',
+]);
+const ENTERTAINMENT_SCHOOL_TYPES = new Set<BuildingType>([
+  'actor_colony',
+  'gladiator_school',
+  'lion_house',
+  'chariot_maker',
+]);
+const VENUE_SUPPLY_DURATION_SEC = 190;
+const VENUE_SUPPLY_RESUPPLY_THRESHOLD_SEC = 145;
+const SCHOOL_FEEDER_TYPE: Partial<Record<BuildingType, VenuePerformerType>> = {
+  actor_colony: 'actor',
+  gladiator_school: 'gladiator',
+  lion_house: 'lion',
+  chariot_maker: 'chariot',
+};
+const SCHOOL_TARGET_VENUES: Partial<Record<BuildingType, BuildingType[]>> = {
+  actor_colony: ['theater', 'amphitheater'],
+  gladiator_school: ['amphitheater', 'colosseum'],
+  lion_house: ['colosseum'],
+  chariot_maker: ['hippodrome'],
+};
+const SCHOOL_WALKER_ROLE: Partial<Record<BuildingType, WalkerRole>> = {
+  actor_colony: 'actor',
+  gladiator_school: 'gladiator',
+  lion_house: 'lion_tamer',
+  chariot_maker: 'actor',
+};
+
+function isVenueFeederReady(b: BuildingEntity): boolean {
+  if (b.onFire || !b.venueSupplyTimers) return false;
+  const t = b.venueSupplyTimers;
+  if (b.type === 'theater') return (t.actor ?? 0) > 0;
+  if (b.type === 'amphitheater') return (t.actor ?? 0) > 0 || (t.gladiator ?? 0) > 0;
+  if (b.type === 'colosseum') return (t.gladiator ?? 0) > 0 && (t.lion ?? 0) > 0;
+  if (b.type === 'hippodrome') return (t.chariot ?? 0) > 0;
+  return true;
+}
+
+function isRoadTileAdjacentToBuilding(gx: number, gz: number, b: BuildingEntity): boolean {
+  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+  const dx = Math.max(0, b.x - gx, gx - (b.x + sz - 1));
+  const dz = Math.max(0, b.z - gz, gz - (b.z + sz - 1));
+  return dx + dz === 1;
+}
+
+function findReachableEntertainmentVenue(
+  state: GameState,
+  school: BuildingEntity,
+  feederType: VenuePerformerType,
+  maxSteps: number,
+  byId: Map<string, BuildingEntity>,
+): { building: BuildingEntity; steps: number; startRoad: { x: number; z: number } } | null {
+  const targetTypes = SCHOOL_TARGET_VENUES[school.type];
+  if (!targetTypes || targetTypes.length === 0) return null;
+  const targetSet = new Set<BuildingType>(targetTypes);
+  const startRoads = getAdjacentRoadsForBuilding(state, school, false, byId);
+  if (startRoads.length === 0) return null;
+
+  const n = state.gridSize;
+  const dist = new Map<number, number>();
+  const startOf = new Map<number, { x: number; z: number }>();
+  const queue: number[] = [];
+  for (const r of startRoads) {
+    const idx = tileIndex(r.x, r.z, n);
+    if (!dist.has(idx)) {
+      dist.set(idx, 0);
+      startOf.set(idx, r);
+      queue.push(idx);
+    }
+  }
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const found = new Map<string, { building: BuildingEntity; steps: number; startRoad: { x: number; z: number } }>();
+  let head = 0;
+  while (head < queue.length) {
+    const curIdx = queue[head++];
+    const d = dist.get(curIdx) ?? 0;
+    const sr = startOf.get(curIdx)!;
+    const cx = curIdx % n;
+    const cz = (curIdx - cx) / n;
+
+    for (const [dx, dz] of dirs) {
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (!inBounds(nx, nz, n)) continue;
+      const nIdx = tileIndex(nx, nz, n);
+      const bid = state.tiles[nIdx].buildingId;
+      if (!bid) continue;
+      const nb = byId.get(bid);
+      if (!nb) continue;
+      if (nb.id !== school.id && !nb.onFire && targetSet.has(nb.type) && !found.has(nb.id)) {
+        found.set(nb.id, { building: nb, steps: d, startRoad: sr });
+      }
+      if (d < maxSteps && !dist.has(nIdx) && isWalkableRoadType(nb.type)) {
+        dist.set(nIdx, d + 1);
+        startOf.set(nIdx, sr);
+        queue.push(nIdx);
+      }
+    }
+  }
+
+  if (found.size === 0) return null;
+
+  const enRouteByVenue = new Map<string, number>();
+  for (const w of state.walkers) {
+    if (w.feederType === feederType && !w.koTimer && w.destBuildingId) {
+      enRouteByVenue.set(w.destBuildingId, (enRouteByVenue.get(w.destBuildingId) ?? 0) + 1);
+    }
+  }
+
+  const candidates: {
+    building: BuildingEntity;
+    steps: number;
+    startRoad: { x: number; z: number };
+    effectiveTimer: number;
+  }[] = [];
+  for (const item of found.values()) {
+    const curTimer = item.building.venueSupplyTimers?.[feederType] ?? 0;
+    const effectiveTimer = curTimer + (enRouteByVenue.get(item.building.id) ?? 0) * 150;
+    if (effectiveTimer < VENUE_SUPPLY_RESUPPLY_THRESHOLD_SEC) {
+      candidates.push({ ...item, effectiveTimer });
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => a.effectiveTimer - b.effectiveTimer || a.steps - b.steps);
+  const best = candidates[0];
+  return { building: best.building, steps: best.steps, startRoad: best.startRoad };
+}
 const ROAD_WALKABLE_TYPES: BuildingType[] = [
   'road',
   'plaza',
@@ -243,7 +389,11 @@ export function isNearRoad(
   return false;
 }
 
-export function generateWalkerThought(state: GameState, role: WalkerRole): string {
+export function generateWalkerThought(
+  state: GameState,
+  role: WalkerRole,
+  homeBuildingId?: string | null,
+): string {
   const activeFires = state.buildings.some((b) => b.onFire);
   const activeRaiders = state.walkers.some((w) => w.role === 'raider' && !w.koTimer);
 
@@ -288,11 +438,16 @@ export function generateWalkerThought(state: GameState, role: WalkerRole): strin
     case 'scholar':
       return 'Scrolls of history and rhetoric flourish in our Bibliotheca.';
     case 'actor':
-      return 'Tonight at the Odeon—a grand tragedy worthy of Rome itself!';
     case 'gladiator':
-      return 'Those who are about to fight in the Arena salute you, Governor!';
-    case 'lion_tamer':
+    case 'lion_tamer': {
+      const home = homeBuildingId ? state.buildings.find((b) => b.id === homeBuildingId) : null;
+      if (home && ENTERTAINMENT_SCHOOL_TYPES.has(home.type)) {
+        return 'Training performers to supply our theaters and arenas — build a venue to stage shows!';
+      }
+      if (role === 'actor') return 'Tonight at the Odeon—a grand tragedy worthy of Rome itself!';
+      if (role === 'gladiator') return 'Those who are about to fight in the Arena salute you, Governor!';
       return 'The Numidian lions roar for the Colosseum venationes!';
+    }
     case 'missionary':
       return 'Bringing Roman peace, salt, and friendship to the frontier tribes.';
     case 'festival_dancer':
@@ -506,17 +661,11 @@ export function recomputeCityFields(state: GameState): void {
     }
   }
 
-  // Entertainment feeder checks (authentic Caesar 3 venue-to-school linkage)
-  const hasActorColony = state.buildings.some((b) => b.type === 'actor_colony' && b.workers >= 2 && !b.onFire);
-  const hasGladiatorSchool = state.buildings.some((b) => b.type === 'gladiator_school' && b.workers >= 2 && !b.onFire);
-  const hasLionHouse = state.buildings.some((b) => b.type === 'lion_house' && b.workers >= 2 && !b.onFire);
-  const hasChariotMaker = state.buildings.some((b) => b.type === 'chariot_maker' && b.workers >= 2 && !b.onFire);
-
+  // Entertainment feeder checks: authentic Caesar 3 road-delivered performer supply timers
   for (const b of state.buildings) {
-    if (b.type === 'theater') b.feederReady = hasActorColony;
-    else if (b.type === 'amphitheater') b.feederReady = hasActorColony || hasGladiatorSchool;
-    else if (b.type === 'colosseum') b.feederReady = hasGladiatorSchool && hasLionHouse;
-    else if (b.type === 'hippodrome') b.feederReady = hasChariotMaker;
+    if (ENTERTAINMENT_VENUE_TYPES.has(b.type)) {
+      b.feederReady = isVenueFeederReady(b);
+    }
   }
 
   // Step 1: Authentic Caesar 3 Aqueduct & Reservoir BFS water pressure propagation
@@ -700,7 +849,7 @@ export function recomputeCityFields(state: GameState): void {
         b.type === 'amphitheater' ||
         b.type === 'colosseum' ||
         b.type === 'hippodrome';
-      const canServeVenue = !isVenue || b.feederReady !== false;
+      const canServeVenue = !isVenue || Boolean(b.feederReady);
 
       if (canServeBath && canServeVenue) {
         const doorstepR = 3;
@@ -1429,21 +1578,46 @@ export function placeBuilding(
     for (const g of Object.values(state.gods)) g.mood = Math.min(100, g.mood + 12);
     pushChronicle(state, 'religion', 'The Imperial Oracle opens! All five gods of Rome look favorably upon Aurelia.');
   } else if (type === 'fishing_wharf') {
-    state.maritime.push({
-      id: `ship_${state.nextEntitySeq++}`,
-      kind: 'fishing_boat',
-      x,
-      z: Math.min(state.gridSize - 1, z + 1),
-      targetX: Math.min(state.gridSize - 1, x + 2),
-      targetZ: Math.min(state.gridSize - 1, z + 2),
-      homeX: x,
-      homeZ: Math.min(state.gridSize - 1, z + 0.8),
-      homeBuildingId: building.id,
-      heading: Math.atan2(2, 1),
-      phase: 'outbound',
-      timer: 0,
-      label: 'Fishing Skiff',
-    });
+    const route = findFishingWaterRoute(state, building, state.nextEntitySeq);
+    if (route && route.length > 0) {
+      const start = route[0];
+      const end = route[route.length - 1];
+      const nextIdx = route.length > 1 ? 1 : 0;
+      const nextWp = route[nextIdx];
+      state.maritime.push({
+        id: `ship_${state.nextEntitySeq++}`,
+        kind: 'fishing_boat',
+        x: start.x,
+        z: start.z,
+        targetX: end.x,
+        targetZ: end.z,
+        homeX: start.x,
+        homeZ: start.z,
+        homeBuildingId: building.id,
+        route,
+        routeIndex: nextIdx,
+        heading: Math.atan2(nextWp.x - start.x, nextWp.z - start.z),
+        phase: 'outbound',
+        timer: 0,
+        label: 'Fishing Skiff',
+      });
+    } else {
+      state.maritime.push({
+        id: `ship_${state.nextEntitySeq++}`,
+        kind: 'fishing_boat',
+        x,
+        z: Math.min(state.gridSize - 1, z + 1),
+        targetX: Math.min(state.gridSize - 1, x + 2),
+        targetZ: Math.min(state.gridSize - 1, z + 2),
+        homeX: x,
+        homeZ: Math.min(state.gridSize - 1, z + 0.8),
+        homeBuildingId: building.id,
+        heading: Math.atan2(2, 1),
+        phase: 'outbound',
+        timer: 0,
+        label: 'Fishing Skiff',
+      });
+    }
   }
 
   if (type === 'garden' || type === 'plaza') {
@@ -2101,7 +2275,7 @@ function spawnWalker(
     attack: role === 'legionary' ? 24 : role === 'raider' ? 16 : 0,
     attackCooldown: 0,
     state: 'roaming',
-    thought: generateWalkerThought(state, role),
+    thought: generateWalkerThought(state, role, homeBuildingId),
     ...extra,
   };
   state.walkers.push(walker);
@@ -2256,11 +2430,32 @@ function spawnEmigrantsFromBuilding(state: GameState, b: BuildingEntity, count: 
 export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: number; z: number } | null {
   const gx = Math.round(w.x);
   const gz = Math.round(w.z);
-  const respectBlocks = ROADBLOCK_FILTERED_ROLES.includes(w.role);
+  const respectBlocks = !w.feederType && ROADBLOCK_FILTERED_ROLES.includes(w.role);
   const adj = getAdjacentRoads(state, gx, gz, respectBlocks);
   if (adj.length === 0) return null;
   const nonBacktrack = adj.filter((r) => !(r.x === w.prevX && r.z === w.prevZ));
   const pool = nonBacktrack.length > 0 ? nonBacktrack : adj;
+
+  // True road-graph BFS steering for entertainment school-to-venue feeder walkers (ignores roadblocks)
+  if (w.feederType) {
+    const byId = new Map<string, BuildingEntity>();
+    for (const b of state.buildings) byId.set(b.id, b);
+    const destVenue = w.destBuildingId ? byId.get(w.destBuildingId) : undefined;
+    if (!destVenue || destVenue.onFire || !ENTERTAINMENT_VENUE_TYPES.has(destVenue.type)) {
+      return null;
+    }
+    if (isRoadTileAdjacentToBuilding(gx, gz, destVenue)) {
+      return { x: gx, z: gz };
+    }
+    return findNextRoadStepBfs(
+      state,
+      gx,
+      gz,
+      (rx, rz) => isRoadTileAdjacentToBuilding(rx, rz, destVenue),
+      MAX_LOGISTICS_WALK_STEPS + 16,
+      byId,
+    );
+  }
 
   // True road-graph BFS steering for Immigrants & fleeing Emigrants (ignores roadblocks)
   if (w.role === 'immigrant' || w.role === 'emigrant') {
@@ -2510,9 +2705,45 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
     }
   }
 
+  // School-to-venue performer delivery: refill venue supply timer on arrival and never grant en-route coverage
+  if (w.feederType) {
+    const destVenue = w.destBuildingId
+      ? state.buildings.find(
+          (vb) => vb.id === w.destBuildingId && !vb.onFire && ENTERTAINMENT_VENUE_TYPES.has(vb.type),
+        )
+      : null;
+    if (destVenue && isRoadTileAdjacentToBuilding(gx, gz, destVenue)) {
+      destVenue.venueSupplyTimers ??= {};
+      destVenue.venueSupplyTimers[w.feederType] = Math.max(
+        destVenue.venueSupplyTimers[w.feederType] ?? 0,
+        VENUE_SUPPLY_DURATION_SEC,
+      );
+      const wasReady = destVenue.feederReady === true;
+      destVenue.feederReady = isVenueFeederReady(destVenue);
+      if (destVenue.feederReady && !wasReady) {
+        recomputeCityFields(state);
+      }
+      w.stepsRemaining = 0;
+    }
+    return;
+  }
+
   // Authentic Caesar 3 walker-driven service coverage: patrolling service walkers refresh tiles within 2 tiles!
   // Longer durations keep neighborhoods stable across larger 64×64–96×96 maps.
   const homeBuilding = w.homeBuildingId ? state.buildings.find((hb) => hb.id === w.homeBuildingId) : null;
+  const isSchoolFeederWalker =
+    Boolean(w.feederType) || (homeBuilding ? ENTERTAINMENT_SCHOOL_TYPES.has(homeBuilding.type) : false);
+  const isVenueEntertainmentWalker =
+    w.role === 'festival_dancer' ||
+    (!isSchoolFeederWalker &&
+      (w.role === 'actor' || w.role === 'gladiator' || w.role === 'lion_tamer') &&
+      (homeBuilding ? ENTERTAINMENT_VENUE_TYPES.has(homeBuilding.type) : w.homeBuildingId === null));
+  const isGrandVenueWalker =
+    isVenueEntertainmentWalker &&
+    w.role !== 'festival_dancer' &&
+    (homeBuilding
+      ? GRAND_ENTERTAINMENT_VENUE_TYPES.has(homeBuilding.type)
+      : w.role === 'gladiator' || w.role === 'lion_tamer');
   if (w.role === 'market_trader') refreshTileServiceTimer(state, gx, gz, 'market', 220);
   else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', 190);
   else if (w.role === 'bath_attendant') refreshTileServiceTimer(state, gx, gz, 'bath', 190);
@@ -2523,20 +2754,9 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   } else if (w.role === 'scholar') {
     if (homeBuilding?.type === 'school') refreshTileServiceTimer(state, gx, gz, 'school', 190);
     else refreshTileServiceTimer(state, gx, gz, 'education', 200);
-  } else if (
-    w.role === 'actor' ||
-    w.role === 'gladiator' ||
-    w.role === 'lion_tamer' ||
-    w.role === 'festival_dancer'
-  ) {
+  } else if (isVenueEntertainmentWalker) {
     refreshTileServiceTimer(state, gx, gz, 'entertainment', 200);
-    if (
-      w.role === 'gladiator' ||
-      w.role === 'lion_tamer' ||
-      homeBuilding?.type === 'amphitheater' ||
-      homeBuilding?.type === 'colosseum' ||
-      homeBuilding?.type === 'hippodrome'
-    ) {
+    if (isGrandVenueWalker) {
       refreshTileServiceTimer(state, gx, gz, 'grandEntertainment', 200);
     }
   }
@@ -2608,15 +2828,7 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         if ((b.plagueSeverity ?? 0) > 0) {
           b.plagueSeverity = Math.max(0, (b.plagueSeverity ?? 0) - 45);
         }
-      } else if (
-        (w.role === 'scholar' ||
-          w.role === 'actor' ||
-          w.role === 'gladiator' ||
-          w.role === 'lion_tamer' ||
-          w.role === 'festival_dancer') &&
-        b.type === 'house' &&
-        b.houseTier >= 1
-      ) {
+      } else if ((w.role === 'scholar' || isVenueEntertainmentWalker) && b.type === 'house' && b.houseTier >= 1) {
         b.happiness = Math.min(100, b.happiness + (w.role === 'festival_dancer' ? 7 : w.role === 'lion_tamer' ? 5 : 4));
       } else if (w.role === 'missionary' && b.type === 'native_hut') {
         state.nativeHarmony = Math.min(100, (state.nativeHarmony ?? 55) + 8);
@@ -2870,21 +3082,34 @@ function stepWalkers(state: GameState, dt: number): void {
         role = 'bath_attendant';
       } else if (b.type === 'clinic' || b.type === 'hospital' || b.type === 'barber') role = 'doctor';
       else if (b.type === 'academy' || b.type === 'school') role = 'scholar';
-      else if (b.type === 'theater' || b.type === 'amphitheater' || b.type === 'hippodrome') {
-        if (b.feederReady === false) {
+      else if (b.type === 'theater' || b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') {
+        if (!b.feederReady) {
           b.walkerCooldown = 6;
           continue;
         }
-        role = 'actor';
-      } else if (b.type === 'actor_colony' || b.type === 'chariot_maker') role = 'actor';
-      else if (b.type === 'colosseum') {
-        if (b.feederReady === false) {
-          b.walkerCooldown = 6;
+        if (b.type === 'amphitheater') {
+          const hasActors = (b.venueSupplyTimers?.actor ?? 0) > 0;
+          const hasGlads = (b.venueSupplyTimers?.gladiator ?? 0) > 0;
+          role =
+            hasGlads && !hasActors
+              ? 'gladiator'
+              : hasActors && !hasGlads
+                ? 'actor'
+                : Math.abs(Math.floor(state.simTime / 10) + b.x + b.z) % 2 === 0
+                  ? 'actor'
+                  : 'gladiator';
+        } else if (b.type === 'colosseum') {
+          role = Math.abs(Math.floor(state.simTime / 10) + b.x + b.z) % 2 === 0 ? 'gladiator' : 'lion_tamer';
+        } else {
+          role = 'actor';
+        }
+      } else if (ENTERTAINMENT_SCHOOL_TYPES.has(b.type)) {
+        if (b.workers < 2 || b.onFire) {
+          b.walkerCooldown = 5;
           continue;
         }
-        role = 'gladiator';
-      } else if (b.type === 'gladiator_school') role = 'gladiator';
-      else if (b.type === 'lion_house') role = 'lion_tamer';
+        role = SCHOOL_WALKER_ROLE[b.type] ?? null;
+      }
       else if (b.type === 'mission_post') role = 'missionary';
       else if (b.type === 'senate' || b.type === 'forum') role = 'tax_collector';
       else if (b.type === 'temple' || b.type === 'oracle') role = 'priest';
@@ -2897,16 +3122,59 @@ function stepWalkers(state: GameState, dt: number): void {
         b.walkerCooldown = 5;
         continue;
       }
-      const alreadyOut = state.walkers.some(
-        (w) => w.homeBuildingId === b.id && w.role === role && !w.koTimer,
-      );
+      const isSchool = ENTERTAINMENT_SCHOOL_TYPES.has(b.type);
+      const isVenue = ENTERTAINMENT_VENUE_TYPES.has(b.type);
+      const alreadyOut = state.walkers.some((w) => {
+        if (w.homeBuildingId !== b.id || w.koTimer) return false;
+        if (isSchool) return Boolean(w.feederType) || w.role === role;
+        if (isVenue) return w.role === 'actor' || w.role === 'gladiator' || w.role === 'lion_tamer';
+        return w.role === role;
+      });
       if (alreadyOut) {
         b.walkerCooldown = 4;
         continue;
       }
 
-      const respectBlocks = ROADBLOCK_FILTERED_ROLES.includes(role);
-      const adjRoads = getAdjacentRoadsForBuilding(state, b, respectBlocks, byId);
+      let destX: number | undefined;
+      let destZ: number | undefined;
+      let destBuildingId: string | undefined;
+      let feederType: VenuePerformerType | undefined;
+      let startRoadOverride: { x: number; z: number } | undefined;
+      let customThought: string | undefined;
+
+      if (isSchool) {
+        const fType = SCHOOL_FEEDER_TYPE[b.type];
+        if (!fType) {
+          b.walkerCooldown = 6;
+          continue;
+        }
+        const target = findReachableEntertainmentVenue(state, b, fType, MAX_LOGISTICS_WALK_STEPS, byId);
+        if (!target) {
+          b.walkerCooldown = 6;
+          continue;
+        }
+        const vOff = ((target.building.size ?? 1) - 1) * 0.5;
+        destX = target.building.x + vOff;
+        destZ = target.building.z + vOff;
+        destBuildingId = target.building.id;
+        feederType = fType;
+        startRoadOverride = target.startRoad;
+        walkStepsOverride = Math.max(20, target.steps + 14);
+        const venueName = BUILDINGS[target.building.type].name;
+        customThought =
+          fType === 'lion'
+            ? `Escorting lions along the road to the ${venueName}.`
+            : fType === 'gladiator'
+              ? `Marching gladiators along the road to the ${venueName}.`
+              : fType === 'chariot'
+                ? `Delivering a racing chariot along the road to the ${venueName}.`
+                : `Heading along the road to perform at the ${venueName}.`;
+      }
+
+      const respectBlocks = !isSchool && ROADBLOCK_FILTERED_ROLES.includes(role);
+      const adjRoads = startRoadOverride
+        ? [startRoadOverride]
+        : getAdjacentRoadsForBuilding(state, b, respectBlocks, byId);
       if (adjRoads.length > 0) {
         // Rotate spawn road corner across multi-road perimeters so traders/patrols cover every abutting street evenly!
         const spawnIdx =
@@ -2914,13 +3182,9 @@ function stepWalkers(state: GameState, dt: number): void {
             ? Math.abs(Math.floor(state.simTime) + b.x * 3 + b.z * 7 + state.nextEntitySeq) % adjRoads.length
             : 0;
         const start = adjRoads[spawnIdx];
-        let destX: number | undefined;
-        let destZ: number | undefined;
-        let destBuildingId: string | undefined;
         let cartTask: 'deliver_output' | 'fetch_input' | undefined;
         let carryingRes: ResourceId | undefined;
         let cargoAmt: number | undefined;
-        let customThought: string | undefined;
 
         if (role === 'cart_pusher' && def.produces) {
           const wantsFetch = Boolean(def.consumes && b.inputBuffer < 2);
@@ -2986,6 +3250,7 @@ function stepWalkers(state: GameState, dt: number): void {
           destX,
           destZ,
           destBuildingId,
+          feederType,
           ...(customThought ? { thought: customThought } : {}),
           stepsRemaining:
             walkStepsOverride ??
@@ -3543,6 +3808,108 @@ export function tryMergePatricianEstates(state: GameState): boolean {
   return mergedAny;
 }
 
+export function splitDevolvedPatricianEstates(state: GameState, fromLiveDevolution = false): boolean {
+  const n = state.gridSize;
+  const estates = state.buildings.filter(
+    (b) => b.type === 'house' && (b.size ?? 1) >= 2 && b.houseTier < PATRICIAN_MIN_TIER,
+  );
+  if (estates.length === 0) return false;
+
+  let splitAny = false;
+  for (const b of estates) {
+    const oldSize = b.size ?? 2;
+    const coords: [number, number][] = [];
+    for (let dz = 0; dz < oldSize; dz++) {
+      for (let dx = 0; dx < oldSize; dx++) {
+        const tx = b.x + dx;
+        const tz = b.z + dz;
+        if (inBounds(tx, tz, n)) {
+          coords.push([tx, tz]);
+        }
+      }
+    }
+    if (coords.length === 0) continue;
+
+    const slotCount = coords.length;
+    const cap1x1 = b.houseTier >= 1 ? (HOUSING_TIERS[b.houseTier - 1]?.maxResidents ?? 8) : 0;
+    const keptTotal = Math.min(b.residents, cap1x1 * slotCount);
+    const splitExcess = b.residents - keptTotal;
+    if (splitExcess > 0) {
+      spawnEmigrantsFromBuilding(state, b, splitExcess);
+    }
+
+    const baseRes = Math.floor(keptTotal / slotCount);
+    const resRem = keptTotal % slotCount;
+    const baseTax = Math.floor(b.taxPaidLastCycle / slotCount);
+    const taxRem = b.taxPaidLastCycle % slotCount;
+    const inheritedTimer = b.downgradeTimer ?? 0;
+    const originRotation = b.rotation;
+    const foodTypes = b.foodTypes ?? [];
+
+    b.size = 1;
+    b.residents = baseRes + (0 < resRem ? 1 : 0);
+    b.taxPaidLastCycle = baseTax + (0 < taxRem ? 1 : 0);
+    b.rotation = computeRoadFacingRotation(state, b.x, b.z, 1) ?? originRotation;
+    b.roadConnected = isNearRoad(state, b.x, b.z, 2);
+    state.tiles[tileIndex(b.x, b.z, n)].buildingId = b.id;
+
+    const splitHouses: BuildingEntity[] = [b];
+    for (let i = 1; i < coords.length; i++) {
+      const [tx, tz] = coords[i];
+      const child: BuildingEntity = {
+        id: `b_${state.nextEntitySeq++}`,
+        type: 'house',
+        x: tx,
+        z: tz,
+        size: 1,
+        rotation: computeRoadFacingRotation(state, tx, tz, 1) ?? originRotation,
+        hp: b.hp,
+        maxHp: b.maxHp,
+        fireRisk: b.fireRisk,
+        collapseRisk: b.collapseRisk,
+        crimeRisk: b.crimeRisk,
+        onFire: b.onFire,
+        workers: 0,
+        roadConnected: isNearRoad(state, tx, tz, 2),
+        hasLaborAccess: false,
+        houseTier: b.houseTier,
+        residents: baseRes + (i < resRem ? 1 : 0),
+        foodStock: b.foodStock,
+        foodTypes: [...foodTypes],
+        potteryStock: b.potteryStock,
+        furnitureStock: b.furnitureStock ?? 0,
+        oilStock: b.oilStock,
+        wineStock: b.wineStock,
+        happiness: b.happiness,
+        taxPaidLastCycle: baseTax + (i < taxRem ? 1 : 0),
+        plagueSeverity: b.plagueSeverity ?? 0,
+        downgradeTimer: 0,
+        productionProgress: 0,
+        inputBuffer: 0,
+        outputBuffer: 0,
+        walkerCooldown: b.walkerCooldown,
+      };
+      state.tiles[tileIndex(tx, tz, n)].buildingId = child.id;
+      state.buildings.push(child);
+      splitHouses.push(child);
+    }
+
+    for (const h of splitHouses) {
+      if (h.houseTier > 1 && getHouseDowngradeRisks(state, h).length > 0) {
+        h.downgradeTimer = fromLiveDevolution
+          ? HOUSE_DOWNGRADE_GRACE_SEC - HOUSE_DOWNGRADE_CASCADE_SEC
+          : inheritedTimer;
+      } else {
+        h.downgradeTimer = 0;
+      }
+    }
+
+    splitAny = true;
+  }
+
+  return splitAny;
+}
+
 function stepProductionAndHousing(state: GameState, dt: number): void {
   const seasonAgriMult =
     state.season === 'Summer' ? 1.25 : state.season === 'Autumn' ? 1.15 : state.season === 'Winter' ? 0.6 : 1.0;
@@ -3578,10 +3945,10 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         (key === 'education' && b.type === 'academy') ||
         (key === 'entertainment' &&
           (b.type === 'theater' || b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') &&
-          b.feederReady !== false) ||
+          Boolean(b.feederReady)) ||
         (key === 'grandEntertainment' &&
           (b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') &&
-          b.feederReady !== false);
+          Boolean(b.feederReady));
       if (!matches) continue;
       const sz = b.size ?? def.footprint ?? 1;
       const staffFactor = def.workersRequired > 0 ? Math.min(1, b.workers / def.workersRequired) : 1;
@@ -3614,6 +3981,41 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         t.serviceTimers[key] = nextVal;
       }
     }
+  }
+
+  // Decay road-delivered entertainment venue supply timers; clear doorstep coverage immediately on expiry
+  let venueReadinessChanged = false;
+  for (const b of state.buildings) {
+    if (!ENTERTAINMENT_VENUE_TYPES.has(b.type)) continue;
+    const prevReady = Boolean(b.feederReady);
+    if (b.onFire) {
+      b.venueSupplyTimers = undefined;
+      b.feederReady = false;
+    } else if (b.venueSupplyTimers) {
+      const keys = Object.keys(b.venueSupplyTimers) as VenuePerformerType[];
+      let remainingKeys = 0;
+      for (const k of keys) {
+        const nextVal = (b.venueSupplyTimers[k] ?? 0) - dt;
+        if (nextVal <= 0) {
+          delete b.venueSupplyTimers[k];
+        } else {
+          b.venueSupplyTimers[k] = nextVal;
+          remainingKeys++;
+        }
+      }
+      if (remainingKeys === 0) {
+        b.venueSupplyTimers = undefined;
+      }
+      b.feederReady = isVenueFeederReady(b);
+    } else {
+      b.feederReady = false;
+    }
+    if (Boolean(b.feederReady) !== prevReady) {
+      venueReadinessChanged = true;
+    }
+  }
+  if (venueReadinessChanged) {
+    recomputeCityFields(state);
   }
 
   let houseChanged = false;
@@ -3993,10 +4395,11 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
   for (const d of destroyedQueue) {
     convertBuildingToRuins(state, d.building, d.reason);
   }
-  if (houseChanged || destroyedQueue.length > 0) {
+  const splitAny = splitDevolvedPatricianEstates(state, true);
+  if (houseChanged || destroyedQueue.length > 0 || splitAny) {
     tryMergePatricianEstates(state);
+    if (destroyedQueue.length > 0 || splitAny) recomputeCityFields(state);
     allocateWorkforce(state);
-    if (destroyedQueue.length > 0) recomputeCityFields(state);
   }
 }
 
@@ -4065,52 +4468,490 @@ function stepTradeRoutes(state: GameState, dt: number): void {
           });
         }
       } else {
-        const harbor = state.buildings.find((b) => b.type === 'harbor' && !b.onFire);
         state.maritime ??= [];
         const activeGalleys = state.maritime.filter((m) => m.kind === 'galley').length;
-        if (harbor && activeGalleys < 2) {
-          const spawnX = harbor.x > state.gridSize / 2 ? state.gridSize - 1.5 : 1.5;
-          const spawnZ = Math.min(state.gridSize - 1.5, harbor.z + 2.8);
-          state.maritime.push({
-            id: `ship_${state.nextEntitySeq++}`,
-            kind: 'galley',
-            x: spawnX,
-            z: spawnZ,
-            homeX: spawnX,
-            homeZ: spawnZ,
-            targetX: harbor.x,
-            targetZ: Math.min(state.gridSize - 1.5, harbor.z + 1.3),
-            heading: Math.atan2(harbor.x - spawnX, Math.min(state.gridSize - 1.5, harbor.z + 1.3) - spawnZ),
-            phase: 'outbound',
-            timer: 3.5,
-            label: `${city.name} Galley (${tradedValue} Dn)`,
-          });
+        if (activeGalleys < 2) {
+          let chosenRoute: { x: number; z: number }[] | null = null;
+          for (const b of state.buildings) {
+            if (b.type !== 'harbor' || b.onFire) continue;
+            const r = findHarborWaterRoute(state, b, false, state.nextEntitySeq);
+            if (r && r.length > 0) {
+              chosenRoute = r;
+              break;
+            }
+          }
+          if (chosenRoute) {
+            const start = chosenRoute[0];
+            const end = chosenRoute[chosenRoute.length - 1];
+            const nextIdx = chosenRoute.length > 1 ? 1 : 0;
+            const nextWp = chosenRoute[nextIdx];
+            state.maritime.push({
+              id: `ship_${state.nextEntitySeq++}`,
+              kind: 'galley',
+              x: start.x,
+              z: start.z,
+              homeX: start.x,
+              homeZ: start.z,
+              targetX: end.x,
+              targetZ: end.z,
+              route: chosenRoute,
+              routeIndex: nextIdx,
+              heading: Math.atan2(nextWp.x - start.x, nextWp.z - start.z),
+              phase: 'outbound',
+              timer: 3.5,
+              label: `${city.name} Galley (${tradedValue} Dn)`,
+            });
+          }
         }
       }
     }
   }
 }
 
+const WATER_PASSABLE_STRUCTURES = new Set<BuildingType>([
+  'bridge',
+  'covered_bridge',
+  'low_bridge',
+  'aqueduct',
+]);
+
+const WATER_DIRS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
+
+export function isNavigableWaterTile(
+  state: GameState,
+  x: number,
+  z: number,
+  byId?: Map<string, BuildingEntity>,
+): boolean {
+  if (!inBounds(x, z, state.gridSize)) return false;
+  const t = state.tiles[tileIndex(x, z, state.gridSize)];
+  if (t.terrain !== 'water') return false;
+  if (!t.buildingId) return true;
+  const b = byId ? byId.get(t.buildingId) : state.buildings.find((item) => item.id === t.buildingId);
+  return !b || WATER_PASSABLE_STRUCTURES.has(b.type);
+}
+
+function isShoreWaterTile(
+  state: GameState,
+  x: number,
+  z: number,
+  byId?: Map<string, BuildingEntity>,
+): boolean {
+  for (const [dx, dz] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const) {
+    const nx = x + dx;
+    const nz = z + dz;
+    if (inBounds(nx, nz, state.gridSize) && !isNavigableWaterTile(state, nx, nz, byId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findDockWaterTiles(
+  state: GameState,
+  building: BuildingEntity,
+  byId: Map<string, BuildingEntity>,
+): { ring: number; tiles: { x: number; z: number }[] }[] {
+  const n = state.gridSize;
+  const sz = building.size ?? BUILDINGS[building.type].footprint ?? 1;
+  const minX = building.x;
+  const maxX = building.x + sz - 1;
+  const minZ = building.z;
+  const maxZ = building.z + sz - 1;
+  const rings: { ring: number; tiles: { x: number; z: number }[] }[] = [];
+
+  for (let ring = 1; ring <= 3; ring++) {
+    const tiles: { x: number; z: number }[] = [];
+    for (let z = minZ - ring; z <= maxZ + ring; z++) {
+      for (let x = minX - ring; x <= maxX + ring; x++) {
+        if (!inBounds(x, z, n)) continue;
+        const dx = x < minX ? minX - x : x > maxX ? x - maxX : 0;
+        const dz = z < minZ ? minZ - z : z > maxZ ? z - maxZ : 0;
+        if (Math.max(dx, dz) !== ring) continue;
+        if (isNavigableWaterTile(state, x, z, byId)) {
+          tiles.push({ x, z });
+        }
+      }
+    }
+    if (tiles.length > 0) rings.push({ ring, tiles });
+  }
+  return rings;
+}
+
+function waterTileJitter(x: number, z: number, seed: number): number {
+  const mix = (Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(seed, 1442695041)) >>> 0;
+  return (((mix ^ (mix >>> 13)) >>> 0) % 1000) / 1000 * 0.22;
+}
+
+function getShipRadius(kind: MaritimeEntity['kind']): number {
+  if (kind === 'pirate_galley') return 0.38;
+  if (kind === 'galley') return 0.36;
+  return 0.22;
+}
+
+function turnAngleToward(current: number, target: number, maxDelta: number): number {
+  const diff = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+  if (Math.abs(diff) <= maxDelta) return target;
+  return current + Math.sign(diff) * maxDelta;
+}
+
+function compressWaterRoute(pts: { x: number; z: number }[], maxRunLen = 4): { x: number; z: number }[] {
+  if (pts.length <= 2) return pts;
+  const out: { x: number; z: number }[] = [pts[0]];
+  let runLen = 1;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = out[out.length - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const dx1 = curr.x - prev.x;
+    const dz1 = curr.z - prev.z;
+    const dx2 = next.x - curr.x;
+    const dz2 = next.z - curr.z;
+    const collinear =
+      Math.sign(dx1) === Math.sign(dx2) &&
+      Math.sign(dz1) === Math.sign(dz2) &&
+      dx1 * dz2 === dz1 * dx2;
+    if (collinear && runLen < maxRunLen) {
+      runLen += 1;
+      continue;
+    }
+    out.push(curr);
+    runLen = 1;
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+function applyWaterRouteMeander(
+  state: GameState,
+  route: { x: number; z: number }[],
+  variantSeed: number,
+  byId: Map<string, BuildingEntity>,
+): { x: number; z: number }[] {
+  if (route.length <= 2) return route;
+  const laneHash = ((Math.imul(variantSeed, 2654435761) >>> 0) % 1000) / 1000;
+  const laneBias = (laneHash * 2 - 1) * 0.24;
+
+  const isOffsetSafe = (px: number, pz: number): boolean => {
+    if (!isNavigableWaterTile(state, Math.round(px), Math.round(pz), byId)) return false;
+    return (
+      isNavigableWaterTile(state, Math.round(px - 0.24), Math.round(pz - 0.24), byId) &&
+      isNavigableWaterTile(state, Math.round(px + 0.24), Math.round(pz - 0.24), byId) &&
+      isNavigableWaterTile(state, Math.round(px - 0.24), Math.round(pz + 0.24), byId) &&
+      isNavigableWaterTile(state, Math.round(px + 0.24), Math.round(pz + 0.24), byId)
+    );
+  };
+
+  const out: { x: number; z: number }[] = [route[0]];
+  for (let i = 1; i < route.length - 1; i++) {
+    const prev = route[i - 1];
+    const curr = route[i];
+    const next = route[i + 1];
+    const tx = next.x - prev.x;
+    const tz = next.z - prev.z;
+    const tLen = Math.hypot(tx, tz);
+    if (tLen < 1e-4) {
+      out.push(curr);
+      continue;
+    }
+    const nx = -tz / tLen;
+    const nz = tx / tLen;
+    const wave = Math.sin(i * 1.15 + variantSeed * 1.7) * 0.12;
+    const rawOff = Math.max(-0.28, Math.min(0.28, laneBias + wave));
+    const fullX = curr.x + nx * rawOff;
+    const fullZ = curr.z + nz * rawOff;
+    if (isOffsetSafe(fullX, fullZ)) {
+      out.push({ x: fullX, z: fullZ });
+    } else {
+      const halfX = curr.x + nx * (rawOff * 0.5);
+      const halfZ = curr.z + nz * (rawOff * 0.5);
+      if (isOffsetSafe(halfX, halfZ)) {
+        out.push({ x: halfX, z: halfZ });
+      } else {
+        out.push(curr);
+      }
+    }
+  }
+  out.push(route[route.length - 1]);
+  return out;
+}
+
+function createMinHeap() {
+  const heap: { idx: number; cost: number }[] = [];
+  return {
+    get length() {
+      return heap.length;
+    },
+    push(idx: number, cost: number) {
+      heap.push({ idx, cost });
+      let i = heap.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heap[p].cost <= heap[i].cost) break;
+        const tmp = heap[p];
+        heap[p] = heap[i];
+        heap[i] = tmp;
+        i = p;
+      }
+    },
+    pop() {
+      const top = heap[0];
+      const last = heap.pop()!;
+      if (heap.length > 0) {
+        heap[0] = last;
+        let i = 0;
+        const len = heap.length;
+        while (true) {
+          let best = i;
+          const l = i * 2 + 1;
+          const r = l + 1;
+          if (l < len && heap[l].cost < heap[best].cost) best = l;
+          if (r < len && heap[r].cost < heap[best].cost) best = r;
+          if (best === i) break;
+          const tmp = heap[i];
+          heap[i] = heap[best];
+          heap[best] = tmp;
+          i = best;
+        }
+      }
+      return top;
+    },
+  };
+}
+
+export function findHarborWaterRoute(
+  state: GameState,
+  harbor: BuildingEntity,
+  preferFarEdge = false,
+  variantSeed = 0,
+): { x: number; z: number }[] | null {
+  const n = state.gridSize;
+  const total = n * n;
+  const byId = new Map<string, BuildingEntity>();
+  for (const b of state.buildings) byId.set(b.id, b);
+
+  const dockRings = findDockWaterTiles(state, harbor, byId);
+  for (const { tiles: startTiles } of dockRings) {
+    const dist = new Float64Array(total);
+    dist.fill(Infinity);
+    const parent = new Int32Array(total);
+    parent.fill(-1);
+    const heap = createMinHeap();
+
+    for (const st of startTiles) {
+      const idx = tileIndex(st.x, st.z, n);
+      dist[idx] = 0;
+      heap.push(idx, 0);
+    }
+
+    const edges: { idx: number; cost: number; shore: boolean }[] = [];
+    while (heap.length > 0) {
+      const cur = heap.pop();
+      if (cur.cost > dist[cur.idx]) continue;
+      const cx = cur.idx % n;
+      const cz = (cur.idx / n) | 0;
+
+      if (cx === 0 || cx === n - 1 || cz === 0 || cz === n - 1) {
+        edges.push({ idx: cur.idx, cost: cur.cost, shore: isShoreWaterTile(state, cx, cz, byId) });
+      }
+
+      for (let d = 0; d < WATER_DIRS.length; d++) {
+        const dx = WATER_DIRS[d][0];
+        const dz = WATER_DIRS[d][1];
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (!isNavigableWaterTile(state, nx, nz, byId)) continue;
+        // Forbid diagonal corner-cutting across land/buildings
+        if (dx !== 0 && dz !== 0) {
+          if (!isNavigableWaterTile(state, cx + dx, cz, byId) || !isNavigableWaterTile(state, cx, cz + dz, byId)) {
+            continue;
+          }
+        }
+        const nIdx = tileIndex(nx, nz, n);
+        const stepLen = dx !== 0 && dz !== 0 ? Math.SQRT2 : 1.0;
+        const shorePenalty = isShoreWaterTile(state, nx, nz, byId) ? 0.48 : 0;
+        const jitter = waterTileJitter(nx, nz, variantSeed);
+        const nextCost = cur.cost + stepLen + shorePenalty + jitter;
+        if (nextCost < dist[nIdx]) {
+          dist[nIdx] = nextCost;
+          parent[nIdx] = cur.idx;
+          heap.push(nIdx, nextCost);
+        }
+      }
+    }
+
+    if (edges.length === 0) continue;
+
+    let chosen = edges[0];
+    const pickIdx = Math.abs(variantSeed * 7 + 3);
+    if (!preferFarEdge) {
+      let minCost = Infinity;
+      for (const e of edges) {
+        if (e.cost < minCost) minCost = e.cost;
+      }
+      const nearEdges = edges.filter((e) => e.cost <= minCost + Math.min(8, n * 0.14));
+      const openNear = nearEdges.filter((e) => !e.shore);
+      const pool = (openNear.length > 0 ? openNear : nearEdges).slice().sort((a, b) => a.cost - b.cost);
+      chosen = pool[pickIdx % pool.length];
+    } else {
+      const capped = edges.filter((e) => e.cost <= n * 1.4);
+      const sorted = (capped.length > 0 ? capped : edges).slice().sort((a, b) => a.cost - b.cost);
+      const lo = Math.floor((sorted.length - 1) * 0.6);
+      const hi = Math.max(lo, Math.floor((sorted.length - 1) * 0.9));
+      const band = sorted.slice(lo, hi + 1);
+      const openBand = band.filter((e) => !e.shore);
+      const pool = openBand.length > 0 ? openBand : band;
+      chosen = pool[pickIdx % pool.length];
+    }
+
+    // Reconstruct [edge, ..., dockTile]
+    const path: { x: number; z: number }[] = [];
+    let p = chosen.idx;
+    while (p !== -1) {
+      path.push({ x: p % n, z: (p / n) | 0 });
+      p = parent[p];
+    }
+    return applyWaterRouteMeander(state, compressWaterRoute(path, 4), variantSeed, byId);
+  }
+
+  return null;
+}
+
+function findFishingWaterRoute(
+  state: GameState,
+  wharf: BuildingEntity,
+  variantSeed: number,
+): { x: number; z: number }[] | null {
+  const n = state.gridSize;
+  const total = n * n;
+  const byId = new Map<string, BuildingEntity>();
+  for (const b of state.buildings) byId.set(b.id, b);
+
+  const dockRings = findDockWaterTiles(state, wharf, byId);
+  if (dockRings.length === 0) return null;
+  const startTiles = dockRings[0].tiles;
+
+  const dist = new Float64Array(total);
+  dist.fill(Infinity);
+  const parent = new Int32Array(total);
+  parent.fill(-1);
+  const originX = new Int16Array(total);
+  const originZ = new Int16Array(total);
+  const heap = createMinHeap();
+
+  for (const st of startTiles) {
+    const idx = tileIndex(st.x, st.z, n);
+    dist[idx] = 0;
+    originX[idx] = st.x;
+    originZ[idx] = st.z;
+    heap.push(idx, 0);
+  }
+
+  const reached: { idx: number; euclid: number; shore: boolean }[] = [];
+  while (heap.length > 0) {
+    const cur = heap.pop();
+    if (cur.cost > dist[cur.idx]) continue;
+    const cx = cur.idx % n;
+    const cz = (cur.idx / n) | 0;
+    reached.push({
+      idx: cur.idx,
+      euclid: Math.hypot(cx - originX[cur.idx], cz - originZ[cur.idx]),
+      shore: isShoreWaterTile(state, cx, cz, byId),
+    });
+
+    if (cur.cost >= 8.0) continue;
+    for (let d = 0; d < WATER_DIRS.length; d++) {
+      const dx = WATER_DIRS[d][0];
+      const dz = WATER_DIRS[d][1];
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (!isNavigableWaterTile(state, nx, nz, byId)) continue;
+      if (dx !== 0 && dz !== 0) {
+        if (!isNavigableWaterTile(state, cx + dx, cz, byId) || !isNavigableWaterTile(state, cx, cz + dz, byId)) {
+          continue;
+        }
+      }
+      const nIdx = tileIndex(nx, nz, n);
+      const stepLen = dx !== 0 && dz !== 0 ? Math.SQRT2 : 1.0;
+      const shorePenalty = isShoreWaterTile(state, nx, nz, byId) ? 0.48 : 0;
+      const jitter = waterTileJitter(nx, nz, variantSeed);
+      const nextCost = cur.cost + stepLen + shorePenalty + jitter;
+      if (nextCost <= 8.0 && nextCost < dist[nIdx]) {
+        dist[nIdx] = nextCost;
+        parent[nIdx] = cur.idx;
+        originX[nIdx] = originX[cur.idx];
+        originZ[nIdx] = originZ[cur.idx];
+        heap.push(nIdx, nextCost);
+      }
+    }
+  }
+
+  let candidates = reached.filter((r) => r.euclid >= 2.2 && r.euclid <= 7.5);
+  if (candidates.length === 0) candidates = reached.filter((r) => r.euclid >= 1.0);
+  if (candidates.length === 0) candidates = reached;
+  const openWater = candidates.filter((r) => !r.shore);
+  const pool = openWater.length > 0 ? openWater : candidates;
+  const pick = pool[Math.abs(variantSeed) % pool.length];
+
+  // Reconstruct [dockTile, ..., fishingSpot]
+  const rev: { x: number; z: number }[] = [];
+  let p = pick.idx;
+  while (p !== -1) {
+    rev.push({ x: p % n, z: (p / n) | 0 });
+    p = parent[p];
+  }
+  rev.reverse();
+  return applyWaterRouteMeander(state, compressWaterRoute(rev, 4), variantSeed, byId);
+}
+
 export function triggerNavalPirateRaid(state: GameState): void {
-  const harbor =
-    state.buildings.find((b) => b.type === 'harbor' && !b.onFire) ??
-    state.buildings.find((b) => b.type === 'fishing_wharf' && !b.onFire);
-  if (!harbor) return;
   state.maritime ??= [];
   if (state.maritime.some((m) => m.kind === 'pirate_galley')) return;
-  const spawnX = harbor.x > state.gridSize / 2 ? 1.5 : state.gridSize - 1.5;
-  const spawnZ = state.gridSize - 1.4;
-  const targetZ = Math.min(state.gridSize - 1.5, harbor.z + 1.3);
+
+  const candidates = [
+    ...state.buildings.filter((b) => b.type === 'harbor' && !b.onFire),
+    ...state.buildings.filter((b) => b.type === 'fishing_wharf' && !b.onFire),
+  ];
+  let chosenRoute: { x: number; z: number }[] | null = null;
+  for (const b of candidates) {
+    const r = findHarborWaterRoute(state, b, true, state.nextEntitySeq);
+    if (r && r.length > 0) {
+      chosenRoute = r;
+      break;
+    }
+  }
+  if (!chosenRoute) return;
+
+  const start = chosenRoute[0];
+  const end = chosenRoute[chosenRoute.length - 1];
+  const nextIdx = chosenRoute.length > 1 ? 1 : 0;
+  const nextWp = chosenRoute[nextIdx];
   state.maritime.push({
     id: `ship_${state.nextEntitySeq++}`,
     kind: 'pirate_galley',
-    x: spawnX,
-    z: spawnZ,
-    homeX: spawnX,
-    homeZ: spawnZ,
-    targetX: harbor.x,
-    targetZ,
-    heading: Math.atan2(harbor.x - spawnX, targetZ - spawnZ),
+    x: start.x,
+    z: start.z,
+    homeX: start.x,
+    homeZ: start.z,
+    targetX: end.x,
+    targetZ: end.z,
+    route: chosenRoute,
+    routeIndex: nextIdx,
+    heading: Math.atan2(nextWp.x - start.x, nextWp.z - start.z),
     phase: 'outbound',
     timer: 2.2,
     label: 'Cilician Pirate Galley',
@@ -4122,7 +4963,70 @@ export function triggerNavalPirateRaid(state: GameState): void {
 
 export function stepMaritime(state: GameState, dt: number): void {
   state.maritime ??= [];
+  if (state.maritime.length === 0) return;
+
+  const byId = new Map<string, BuildingEntity>();
+  for (const b of state.buildings) byId.set(b.id, b);
   const toRemove = new Set<string>();
+
+  const handleArrival = (ship: MaritimeEntity): void => {
+    if (ship.phase === 'outbound') {
+      ship.phase = 'docked';
+      ship.timer = ship.kind === 'galley' ? 3.5 : ship.kind === 'pirate_galley' ? 2.0 : 2.6;
+      if (ship.kind === 'pirate_galley') {
+        const plunder = Math.min(120, Math.max(0, Math.round(state.denarii)));
+        state.denarii -= plunder;
+        state.ratings.peace = Math.max(10, state.ratings.peace - 5);
+        pushChronicle(state, 'military', `Pirate Galley raided the Harbor for ${plunder} Denarii before fleeing!`);
+      }
+      return;
+    }
+
+    if (ship.kind === 'galley' || ship.kind === 'pirate_galley') {
+      // Galley completed its voyage off the horizon
+      toRemove.add(ship.id);
+      return;
+    }
+
+    // Fishing boat returned to wharf — verify wharf still exists before unloading catch
+    const wharf = ship.homeBuildingId
+      ? state.buildings.find((b) => b.id === ship.homeBuildingId && b.type === 'fishing_wharf')
+      : state.buildings.find(
+          (b) =>
+            b.type === 'fishing_wharf' &&
+            Math.abs(b.x - ship.homeX) < 1.2 &&
+            Math.abs(b.z - ship.homeZ) < 1.8,
+        );
+    if (!wharf) {
+      toRemove.add(ship.id);
+      return;
+    }
+    if (wharf.workers > 0 && !wharf.onFire) {
+      depositToStorage(state, 'fish', 1);
+    }
+    ship.phase = 'outbound';
+    const nextRoute = findFishingWaterRoute(state, wharf, state.nextEntitySeq++);
+    if (nextRoute && nextRoute.length > 0) {
+      const start = nextRoute[0];
+      const end = nextRoute[nextRoute.length - 1];
+      const nextIdx = nextRoute.length > 1 ? 1 : 0;
+      const nextWp = nextRoute[nextIdx];
+      ship.x = start.x;
+      ship.z = start.z;
+      ship.homeX = start.x;
+      ship.homeZ = start.z;
+      ship.targetX = end.x;
+      ship.targetZ = end.z;
+      ship.route = nextRoute;
+      ship.routeIndex = nextIdx;
+      ship.heading = Math.atan2(nextWp.x - start.x, nextWp.z - start.z);
+    } else {
+      ship.route = undefined;
+      ship.routeIndex = undefined;
+      ship.targetX = ship.homeX;
+      ship.targetZ = ship.homeZ;
+    }
+  };
 
   for (const ship of state.maritime) {
     if (ship.kind === 'pirate_galley' && (ship.hp ?? 100) <= 0) {
@@ -4135,59 +5039,257 @@ export function stepMaritime(state: GameState, dt: number): void {
       ship.timer -= dt;
       if (ship.timer <= 0) {
         ship.phase = 'returning';
+        if (ship.route && ship.route.length > 0) {
+          ship.routeIndex = Math.max(0, ship.route.length - 2);
+        }
       }
       continue;
     }
 
-    const destX = ship.phase === 'outbound' ? ship.targetX : ship.homeX;
-    const destZ = ship.phase === 'outbound' ? ship.targetZ : ship.homeZ;
-    const dx = destX - ship.x;
-    const dz = destZ - ship.z;
-    const dist = Math.hypot(dx, dz);
+    const isRouted = Boolean(ship.route && ship.route.length > 0);
+    const goalX = ship.phase === 'outbound' ? ship.targetX : ship.homeX;
+    const goalZ = ship.phase === 'outbound' ? ship.targetZ : ship.homeZ;
+    const gdx = goalX - ship.x;
+    const gdz = goalZ - ship.z;
+    const goalDist = Math.hypot(gdx, gdz);
+    const myRadius = getShipRadius(ship.kind);
 
-    if (dist <= speed * dt + 0.08) {
-      ship.x = destX;
-      ship.z = destZ;
-      if (ship.phase === 'outbound') {
-        ship.phase = 'docked';
-        ship.timer = ship.kind === 'galley' ? 3.5 : ship.kind === 'pirate_galley' ? 2.0 : 2.6;
-        if (ship.kind === 'pirate_galley') {
-          const plunder = Math.min(120, Math.max(0, Math.round(state.denarii)));
-          state.denarii -= plunder;
-          state.ratings.peace = Math.max(10, state.ratings.peace - 5);
-          pushChronicle(state, 'military', `Pirate Galley raided the Harbor for ${plunder} Denarii before fleeing!`);
+    // Check docked-ship harbor occupancy so arriving ships wait/dock adjacent without clipping
+    if (isRouted && ship.phase === 'outbound' && goalDist <= 1.05) {
+      const blockedByDocked = state.maritime.some((other) => {
+        if (other.id === ship.id || other.phase !== 'docked' || toRemove.has(other.id)) return false;
+        const minSep = myRadius + getShipRadius(other.kind);
+        const od = Math.hypot(other.x - goalX, other.z - goalZ);
+        return od < minSep && goalDist <= minSep + 0.35;
+      });
+      if (blockedByDocked) {
+        handleArrival(ship);
+        continue;
+      }
+    }
+
+    if (goalDist <= speed * dt + 0.08) {
+      ship.x = goalX;
+      ship.z = goalZ;
+      handleArrival(ship);
+      continue;
+    }
+
+    let dirX = gdx / goalDist;
+    let dirZ = gdz / goalDist;
+
+    if (isRouted && ship.route) {
+      let idx = Math.max(
+        0,
+        Math.min(
+          ship.route.length - 1,
+          ship.routeIndex ?? (ship.phase === 'outbound' ? ship.route.length - 1 : 0),
+        ),
+      );
+      // Advance smoothly past non-final waypoints within 0.62 tiles so sidestepping never loops back
+      while (true) {
+        const isFinal = ship.phase === 'outbound' ? idx >= ship.route.length - 1 : idx <= 0;
+        const wpCheck = ship.route[idx];
+        if (!isFinal && Math.hypot(wpCheck.x - ship.x, wpCheck.z - ship.z) <= 0.62) {
+          idx = ship.phase === 'outbound' ? idx + 1 : idx - 1;
+          ship.routeIndex = idx;
+          continue;
         }
+        break;
+      }
+      const wp = ship.route[idx];
+      const wx = wp.x - ship.x;
+      const wz = wp.z - ship.z;
+      const wDist = Math.hypot(wx, wz);
+      if (wDist <= speed * dt + 0.08) {
+        const isFinal = ship.phase === 'outbound' ? idx >= ship.route.length - 1 : idx <= 0;
+        if (isFinal) {
+          ship.x = wp.x;
+          ship.z = wp.z;
+          handleArrival(ship);
+          continue;
+        }
+        idx = ship.phase === 'outbound' ? idx + 1 : idx - 1;
+        ship.routeIndex = idx;
+      }
+      const nextWp = ship.route[idx];
+      const nwx = nextWp.x - ship.x;
+      const nwz = nextWp.z - ship.z;
+      const nwDist = Math.hypot(nwx, nwz);
+      if (nwDist > 1e-4) {
+        dirX = nwx / nwDist;
+        dirZ = nwz / nwDist;
+      }
+    }
+
+    // Legacy unrouted ships keep simple direct movement so mock tests stay untouched
+    if (!isRouted) {
+      ship.x += dirX * speed * dt;
+      ship.z += dirZ * speed * dt;
+      ship.heading = Math.atan2(dirX, dirZ);
+      continue;
+    }
+
+    // Right-handed Y-up starboard normal: forward (dirX, 0, dirZ) x up (0, 1, 0) = (-dirZ, 0, dirX)
+    const starX = -dirZ;
+    const starZ = dirX;
+    let avoidX = 0;
+    let avoidZ = 0;
+    let speedScale = 1.0;
+
+    for (const other of state.maritime) {
+      if (other.id === ship.id || toRemove.has(other.id)) continue;
+      const rx = ship.x - other.x;
+      const rz = ship.z - other.z;
+      const d = Math.hypot(rx, rz);
+      const minSep = myRadius + getShipRadius(other.kind);
+      const detectDist = minSep * 2.6;
+      if (d >= detectDist) continue;
+
+      const ahead = -rx * dirX + -rz * dirZ;
+      const latOffset = -rx * starX + -rz * starZ;
+      let w = Math.pow(1 - d / detectDist, 1.35);
+      if (d < minSep * 1.15) w *= 1.8;
+
+      let pushX = 0;
+      let pushZ = 0;
+      if (d > 1e-4) {
+        pushX = rx / d;
+        pushZ = rz / d;
       } else {
-        if (ship.kind === 'galley' || ship.kind === 'pirate_galley') {
-          // Galley completed its voyage off the horizon
-          toRemove.add(ship.id);
+        const sign = ship.id < other.id ? 1 : -1;
+        pushX = starX * sign;
+        pushZ = starZ * sign;
+      }
+
+      avoidX += pushX * w * 0.9;
+      avoidZ += pushZ * w * 0.9;
+
+      if (ahead > -0.2) {
+        if (other.phase === 'docked') {
+          const starClear = isNavigableWaterTile(
+            state,
+            Math.round(ship.x + starX * 0.9),
+            Math.round(ship.z + starZ * 0.9),
+            byId,
+          );
+          const portClear = isNavigableWaterTile(
+            state,
+            Math.round(ship.x - starX * 0.9),
+            Math.round(ship.z - starZ * 0.9),
+            byId,
+          );
+          const preferSide =
+            starClear !== portClear ? (starClear ? 1 : -1) : latOffset >= 0 ? -1 : 1;
+          avoidX += starX * preferSide * w * 1.25;
+          avoidZ += starZ * preferSide * w * 1.25;
         } else {
-          // Fishing boat returned to wharf — verify wharf still exists before unloading catch
-          const wharf = ship.homeBuildingId
-            ? state.buildings.find((b) => b.id === ship.homeBuildingId && b.type === 'fishing_wharf')
-            : state.buildings.find(
-                (b) =>
-                  b.type === 'fishing_wharf' &&
-                  Math.abs(b.x - ship.homeX) < 0.6 &&
-                  Math.abs(b.z - ship.homeZ) < 1.2,
-              );
-          if (!wharf) {
-            toRemove.add(ship.id);
-            continue;
-          }
-          if (wharf.workers > 0 && !wharf.onFire) {
-            depositToStorage(state, 'fish', 1);
-          }
-          ship.phase = 'outbound';
-          ship.targetX = Math.max(2, Math.min(state.gridSize - 2, ship.homeX + ((state.nextEntitySeq % 5) - 2) * 1.1));
-          ship.targetZ = Math.min(state.gridSize - 1.4, ship.homeZ + 2.4);
-          state.nextEntitySeq += 1;
+          // Maritime starboard passing rule: oncoming ships both bear starboard (pass port-to-port)
+          avoidX += starX * w * 1.25;
+          avoidZ += starZ * w * 1.25;
         }
       }
-    } else {
-      ship.x += (dx / dist) * speed * dt;
-      ship.z += (dz / dist) * speed * dt;
-      ship.heading = Math.atan2(dx, dz);
+
+      if (ahead > 0.15 && Math.abs(latOffset) < minSep * 0.7 && d < minSep * 1.4) {
+        speedScale = Math.min(speedScale, Math.max(0.55, d / (minSep * 1.4)));
+      }
+    }
+
+    const combX = dirX * speedScale + avoidX;
+    const combZ = dirZ * speedScale + avoidZ;
+    const combLen = Math.hypot(combX, combZ);
+    const hasAvoid = Math.hypot(avoidX, avoidZ) > 0.05;
+    let stepLen = speed * dt * Math.max(0.5, Math.min(1.1, speedScale));
+    if (!hasAvoid && stepLen > goalDist) stepLen = goalDist;
+
+    let moveX = combLen > 1e-4 ? (combX / combLen) * stepLen : dirX * stepLen;
+    let moveZ = combLen > 1e-4 ? (combZ / combLen) * stepLen : dirZ * stepLen;
+
+    const isWaterSafe = (nx: number, nz: number): boolean =>
+      isNavigableWaterTile(state, Math.round(nx), Math.round(nz), byId);
+
+    let nextX = ship.x;
+    let nextZ = ship.z;
+    const fwdComp = moveX * dirX + moveZ * dirZ;
+    const latComp = moveX * starX + moveZ * starZ;
+    const mirX = dirX * fwdComp - starX * latComp;
+    const mirZ = dirZ * fwdComp - starZ * latComp;
+    const slideSign = Math.abs(latComp) > 1e-4 ? Math.sign(latComp) : 1;
+    const slideX = starX * slideSign * stepLen;
+    const slideZ = starZ * slideSign * stepLen;
+    const yieldX = dirX * stepLen * 0.55;
+    const yieldZ = dirZ * stepLen * 0.55;
+
+    if (isWaterSafe(ship.x + moveX, ship.z + moveZ)) {
+      nextX = ship.x + moveX;
+      nextZ = ship.z + moveZ;
+    } else if (isWaterSafe(ship.x + mirX, ship.z + mirZ)) {
+      nextX = ship.x + mirX;
+      nextZ = ship.z + mirZ;
+    } else if (isWaterSafe(ship.x + slideX, ship.z + slideZ)) {
+      nextX = ship.x + slideX;
+      nextZ = ship.z + slideZ;
+    } else if (isWaterSafe(ship.x + yieldX, ship.z + yieldZ)) {
+      nextX = ship.x + yieldX;
+      nextZ = ship.z + yieldZ;
+    }
+
+    const actualDx = nextX - ship.x;
+    const actualDz = nextZ - ship.z;
+    const actualDist = Math.hypot(actualDx, actualDz);
+    ship.x = nextX;
+    ship.z = nextZ;
+    if (actualDist > 1e-5) {
+      const targetHeading = Math.atan2(actualDx, actualDz);
+      const maxTurn = (ship.kind === 'fishing_boat' ? 5.2 : 3.4) * dt;
+      ship.heading = turnAngleToward(ship.heading, targetHeading, maxTurn);
+    }
+  }
+
+  // Post-step water-safe pair overlap guard (routed ships only)
+  const active = state.maritime.filter((m) => m.route && m.route.length > 0 && !toRemove.has(m.id));
+  for (let i = 0; i < active.length; i++) {
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i];
+      const b = active[j];
+      if (a.phase === 'docked' && b.phase === 'docked') continue;
+      const rx = a.x - b.x;
+      const rz = a.z - b.z;
+      const d = Math.hypot(rx, rz);
+      const minSep = getShipRadius(a.kind) + getShipRadius(b.kind);
+      if (d >= minSep) continue;
+
+      let nx = 0;
+      let nz = 0;
+      if (d > 1e-4) {
+        nx = rx / d;
+        nz = rz / d;
+      } else {
+        nx = -Math.cos(a.heading);
+        nz = Math.sin(a.heading);
+      }
+      const overlap = minSep - d;
+      const aDocked = a.phase === 'docked';
+      const bDocked = b.phase === 'docked';
+      const pushA = aDocked ? 0 : bDocked ? overlap : overlap * 0.52;
+      const pushB = bDocked ? 0 : aDocked ? overlap : overlap * 0.52;
+
+      if (pushA > 0) {
+        const ax = a.x + nx * pushA;
+        const az = a.z + nz * pushA;
+        if (isNavigableWaterTile(state, Math.round(ax), Math.round(az), byId)) {
+          a.x = ax;
+          a.z = az;
+        }
+      }
+      if (pushB > 0) {
+        const bx = b.x - nx * pushB;
+        const bz = b.z - nz * pushB;
+        if (isNavigableWaterTile(state, Math.round(bx), Math.round(bz), byId)) {
+          b.x = bx;
+          b.z = bz;
+        }
+      }
     }
   }
 
@@ -4866,10 +5968,25 @@ function stepMonthlyCycle(state: GameState): void {
   const schools = state.buildings.filter((b) => b.type === 'school').length;
   const academies = state.buildings.filter((b) => b.type === 'academy').length;
   const theaters = state.buildings.filter((b) => b.type === 'theater').length;
-  const actorColonies = state.buildings.filter((b) => b.type === 'actor_colony' && b.workers >= 3 && !b.onFire).length;
   const arenas = state.buildings.filter((b) => b.type === 'amphitheater').length;
   const colosseums = state.buildings.filter((b) => b.type === 'colosseum').length;
   const hippodromes = state.buildings.filter((b) => b.type === 'hippodrome').length;
+  const suppliedTheaters = state.buildings.filter(
+    (b) => b.type === 'theater' && !b.onFire && Boolean(b.feederReady),
+  ).length;
+  const suppliedArenasActors = state.buildings.filter(
+    (b) => b.type === 'amphitheater' && !b.onFire && (b.venueSupplyTimers?.actor ?? 0) > 0,
+  ).length;
+  const suppliedArenasGlads = state.buildings.filter(
+    (b) => b.type === 'amphitheater' && !b.onFire && (b.venueSupplyTimers?.gladiator ?? 0) > 0,
+  ).length;
+  const suppliedColosseums = state.buildings.filter(
+    (b) => b.type === 'colosseum' && !b.onFire && Boolean(b.feederReady),
+  ).length;
+  const suppliedHippodromes = state.buildings.filter(
+    (b) => b.type === 'hippodrome' && !b.onFire && Boolean(b.feederReady),
+  ).length;
+  const actorColonies = state.buildings.filter((b) => b.type === 'actor_colony' && b.workers >= 3 && !b.onFire).length;
   const gladiatorSchools = state.buildings.filter((b) => b.type === 'gladiator_school' && b.workers >= 4 && !b.onFire).length;
   const lionHouses = state.buildings.filter((b) => b.type === 'lion_house' && b.workers >= 4 && !b.onFire).length;
   const chariotMakers = state.buildings.filter((b) => b.type === 'chariot_maker' && b.workers >= 4 && !b.onFire).length;
@@ -4880,10 +5997,14 @@ function stepMonthlyCycle(state: GameState): void {
   const senates = state.buildings.filter((b) => b.type === 'senate').length;
 
   const feederBonus =
-    (actorColonies > 0 ? theaters * 8 + actorColonies * 6 : 0) +
-    (gladiatorSchools > 0 ? (arenas + colosseums) * 10 + gladiatorSchools * 8 : 0) +
-    (lionHouses > 0 ? (arenas + colosseums * 2) * 10 + lionHouses * 8 : 0) +
-    (chariotMakers > 0 ? hippodromes * 12 + chariotMakers * 6 : 0);
+    (suppliedTheaters + suppliedArenasActors > 0
+      ? suppliedTheaters * 8 + suppliedArenasActors * 6 + actorColonies * 6
+      : 0) +
+    (suppliedArenasGlads + suppliedColosseums > 0
+      ? (suppliedArenasGlads + suppliedColosseums) * 10 + gladiatorSchools * 8
+      : 0) +
+    (suppliedColosseums > 0 ? suppliedColosseums * 20 + lionHouses * 8 : 0) +
+    (suppliedHippodromes > 0 ? suppliedHippodromes * 12 + chariotMakers * 6 : 0);
 
   state.ratings.population = state.totalPopulation;
   state.ratings.prosperity = Math.min(
@@ -5561,6 +6682,110 @@ function slotStorageKey(slotId: string): string {
   return slotId === 'autosave' ? SAVE_KEY : `${SAVE_KEY}_${slotId}`;
 }
 
+function repairBlockedRiverMouths(state: GameState): void {
+  const n = state.gridSize;
+  const total = n * n;
+  const compId = new Int32Array(total);
+  compId.fill(-1);
+  const queue = new Int32Array(total);
+  const seaCompIds = new Set<number>();
+  const northRiverCompIds = new Set<number>();
+  let nextComp = 0;
+
+  for (let z = 0; z < n; z++) {
+    for (let x = 0; x < n; x++) {
+      const start = tileIndex(x, z, n);
+      if (compId[start] !== -1 || state.tiles[start].terrain !== 'water') continue;
+      const cid = nextComp++;
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = start;
+      compId[start] = cid;
+      let touchesN = false;
+      let touchesS = false;
+      while (head < tail) {
+        const cur = queue[head++];
+        const cx = cur % n;
+        const cz = (cur - cx) / n;
+        if (cz === 0) touchesN = true;
+        if (cz === n - 1) touchesS = true;
+        if (cx + 1 < n) {
+          const ni = cur + 1;
+          if (compId[ni] === -1 && state.tiles[ni].terrain === 'water') {
+            compId[ni] = cid;
+            queue[tail++] = ni;
+          }
+        }
+        if (cx - 1 >= 0) {
+          const ni = cur - 1;
+          if (compId[ni] === -1 && state.tiles[ni].terrain === 'water') {
+            compId[ni] = cid;
+            queue[tail++] = ni;
+          }
+        }
+        if (cz + 1 < n) {
+          const ni = cur + n;
+          if (compId[ni] === -1 && state.tiles[ni].terrain === 'water') {
+            compId[ni] = cid;
+            queue[tail++] = ni;
+          }
+        }
+        if (cz - 1 >= 0) {
+          const ni = cur - n;
+          if (compId[ni] === -1 && state.tiles[ni].terrain === 'water') {
+            compId[ni] = cid;
+            queue[tail++] = ni;
+          }
+        }
+      }
+      if (touchesS) seaCompIds.add(cid);
+      else if (touchesN) northRiverCompIds.add(cid);
+    }
+  }
+
+  if (seaCompIds.size === 0 || northRiverCompIds.size === 0) return;
+
+  for (let x = 0; x < n; x++) {
+    let z = 1;
+    while (z < n - 1) {
+      const t = state.tiles[tileIndex(x, z, n)];
+      if (t.terrain !== 'coast' || t.buildingId) {
+        z++;
+        continue;
+      }
+      const z0 = z;
+      while (z < n - 1) {
+        const cur = state.tiles[tileIndex(x, z, n)];
+        if (cur.terrain !== 'coast' || cur.buildingId) break;
+        z++;
+      }
+      const z1 = z - 1;
+      const runLen = z1 - z0 + 1;
+      if (runLen < 1 || runLen > 3) continue;
+
+      let touchesRiverAbove = false;
+      let touchesSeaBelow = false;
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx;
+        if (nx < 0 || nx >= n) continue;
+        const aboveCid = compId[tileIndex(nx, z0 - 1, n)];
+        if (northRiverCompIds.has(aboveCid)) touchesRiverAbove = true;
+        const belowCid = compId[tileIndex(nx, z1 + 1, n)];
+        if (seaCompIds.has(belowCid)) touchesSeaBelow = true;
+      }
+      if (touchesRiverAbove && touchesSeaBelow) {
+        for (let rz = z0; rz <= z1; rz++) {
+          const barTile = state.tiles[tileIndex(x, rz, n)];
+          if (barTile.buildingId) continue;
+          barTile.terrain = 'water';
+          barTile.elevation = rz === z1 ? -0.32 : -0.28;
+          barTile.desirability = 0;
+        }
+      }
+    }
+  }
+}
+
 function hydrateLoadedState(parsed: GameState): GameState | null {
   if (!parsed || !Array.isArray(parsed.tiles) || !Array.isArray(parsed.buildings)) return null;
   const gs = parsed.gridSize;
@@ -5656,6 +6881,15 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
     if (b.type === 'house' && b.houseTier > MAX_HOUSING_TIER) {
       b.houseTier = MAX_HOUSING_TIER;
     }
+    if (ENTERTAINMENT_VENUE_TYPES.has(b.type) && b.feederReady === true && !b.venueSupplyTimers && !b.onFire) {
+      if (b.type === 'theater' || b.type === 'amphitheater') {
+        b.venueSupplyTimers = { actor: VENUE_SUPPLY_DURATION_SEC };
+      } else if (b.type === 'colosseum') {
+        b.venueSupplyTimers = { gladiator: VENUE_SUPPLY_DURATION_SEC, lion: VENUE_SUPPLY_DURATION_SEC };
+      } else if (b.type === 'hippodrome') {
+        b.venueSupplyTimers = { chariot: VENUE_SUPPLY_DURATION_SEC };
+      }
+    }
   }
   for (const c of parsed.cohorts) {
     c.targetPos ??= null;
@@ -5684,7 +6918,48 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
       parsed.gods[id].wrathText = GOD_TEMPLATES[id].wrathText;
     }
   }
+  repairBlockedRiverMouths(parsed);
   recomputeCityFields(parsed);
+  if (splitDevolvedPatricianEstates(parsed, false)) {
+    recomputeCityFields(parsed);
+    allocateWorkforce(parsed);
+  }
+  const maritimeById = new Map<string, BuildingEntity>();
+  for (const b of parsed.buildings) maritimeById.set(b.id, b);
+  parsed.maritime = parsed.maritime.filter((ship) => {
+    const onWater = isNavigableWaterTile(parsed, Math.round(ship.x), Math.round(ship.z), maritimeById);
+    if (ship.kind === 'galley' || ship.kind === 'pirate_galley') {
+      return Boolean(ship.route && ship.route.length > 0) || onWater;
+    }
+    if (!ship.route || ship.route.length === 0 || !onWater) {
+      const wharf = ship.homeBuildingId
+        ? maritimeById.get(ship.homeBuildingId)
+        : parsed.buildings.find(
+            (b) =>
+              b.type === 'fishing_wharf' &&
+              Math.abs(b.x - ship.homeX) < 1.2 &&
+              Math.abs(b.z - ship.homeZ) < 1.8,
+          );
+      if (!wharf || wharf.type !== 'fishing_wharf') return false;
+      const route = findFishingWaterRoute(parsed, wharf, parsed.nextEntitySeq++);
+      if (!route || route.length === 0) return false;
+      const start = route[0];
+      const end = route[route.length - 1];
+      const nextIdx = route.length > 1 ? 1 : 0;
+      const nextWp = route[nextIdx];
+      ship.x = start.x;
+      ship.z = start.z;
+      ship.homeX = start.x;
+      ship.homeZ = start.z;
+      ship.targetX = end.x;
+      ship.targetZ = end.z;
+      ship.route = route;
+      ship.routeIndex = nextIdx;
+      ship.phase = 'outbound';
+      ship.heading = Math.atan2(nextWp.x - start.x, nextWp.z - start.z);
+    }
+    return true;
+  });
   return parsed;
 }
 

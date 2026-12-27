@@ -201,6 +201,8 @@ export type BuildingLogisticsStatus =
   | 'storage_full'
   | 'no_input';
 
+export type VenuePerformerType = 'actor' | 'gladiator' | 'lion' | 'chariot';
+
 export interface BuildingEntity {
   id: string;
   type: BuildingType;
@@ -221,7 +223,8 @@ export interface BuildingEntity {
   laborDistance?: number; // shortest road-network steps to populated housing
   laborEfficiency?: number; // 0.35..1.00 efficiency scaled by road distance to workers
   watered?: boolean; // true for river-fed reservoirs, piped fountains, watered bathhouses
-  feederReady?: boolean; // true when entertainment venue has its required feeder building staffed
+  feederReady?: boolean; // true when entertainment venue has active road-delivered performer supply
+  venueSupplyTimers?: Partial<Record<VenuePerformerType, number>>; // seconds remaining per delivered performer troupe
   // Housing-specific
   houseTier: number; // 0 = Vacant Lot, 1..12 = Small Tent .. Imperial Palace
   residents: number;
@@ -293,6 +296,7 @@ export interface WalkerEntity {
   destX?: number;
   destZ?: number;
   destBuildingId?: string;
+  feederType?: VenuePerformerType;
   hp: number;
   maxHp: number;
   attack: number;
@@ -319,6 +323,8 @@ export interface MaritimeEntity {
   label: string;
   hp?: number;
   maxHp?: number;
+  route?: { x: number; z: number }[];
+  routeIndex?: number;
 }
 
 export interface PopulationDemographics {

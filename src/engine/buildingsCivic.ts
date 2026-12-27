@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PATRICIAN_MIN_TIER } from '../game/catalog';
 import type { BuildingType } from '../game/types';
 import type { MaterialPalette } from './materials';
 import {
@@ -760,7 +761,7 @@ export function buildCivicBuildingMesh(
     // ═══════════════════════════════════════════════════════════════════════
     case 'house': {
       // Merged 2×2 Patrician Estates: Tier 10 Small Villa, Tier 11 Grand Villa, Tier 12 Imperial Palace
-      if (size === 2) {
+      if (size === 2 && houseTier >= PATRICIAN_MIN_TIER) {
         const isImperial = houseTier >= 12;
         const isGrandVilla = houseTier === 11;
         const baseW = S * 1.94;

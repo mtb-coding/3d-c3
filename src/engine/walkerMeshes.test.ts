@@ -116,7 +116,13 @@ describe('Procedural 3D walker meshes', () => {
         assert.ok(g.getObjectByName('cartWheelR'), `${role} must include cartWheelR`);
       }
 
-      if (role === 'siege_ram' || role === 'cart_pusher' || role === 'merchant') {
+      if (role === 'lion_tamer') {
+        for (const name of ['lionCompanion', 'lionLegFL', 'lionLegFR', 'lionLegBL', 'lionLegBR', 'lionHead', 'lionTail']) {
+          assert.ok(g.getObjectByName(name), `lion_tamer must include ${name}`);
+        }
+      }
+
+      if (role === 'siege_ram' || role === 'cart_pusher' || role === 'merchant' || role === 'lion_tamer') {
         const shadow = g.children.find(
           (c): c is THREE.Mesh => c instanceof THREE.Mesh && c.material === mat.contactShadow,
         );

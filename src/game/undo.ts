@@ -76,6 +76,7 @@ function cloneBuilding(b: BuildingEntity): BuildingEntity {
     foodTypes: b.foodTypes ? [...b.foodTypes] : [],
     localInventory: b.localInventory ? { ...b.localInventory } : undefined,
     storageOrders: b.storageOrders ? { ...b.storageOrders } : undefined,
+    venueSupplyTimers: b.venueSupplyTimers ? { ...b.venueSupplyTimers } : undefined,
   };
 }
 
@@ -91,7 +92,7 @@ function cloneWalker(w: WalkerEntity): WalkerEntity {
 }
 
 function cloneMaritime(m: MaritimeEntity): MaritimeEntity {
-  return { ...m };
+  return { ...m, route: m.route ? m.route.map((p) => ({ ...p })) : undefined };
 }
 
 export function captureUndoSnapshot(state: GameState, label: string): UndoSnapshot {

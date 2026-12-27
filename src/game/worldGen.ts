@@ -367,130 +367,146 @@ export function createInitialGameState(
       if (z >= coastCurve + 2) {
         terrain = 'water';
         elevation = -0.35;
-      } else if (z >= coastCurve && z <= coastCurve + 1) {
-        terrain = 'coast';
-        elevation = 0.02;
-      } else if (scenId === 'massilia') {
-        const wDist = Math.abs(x - massiliaWestStreamX(z));
-        const eDist = Math.abs(x - massiliaEastStreamX(z));
-        const streamDist = Math.min(wDist, eDist);
-        const streamHW = z > coastCurve - 6 ? 1.55 : 1.05;
-        if (streamDist <= streamHW && z < coastCurve) {
-          terrain = 'water';
-          elevation = -0.24;
-        } else if (streamDist <= streamHW + 4.8 && z >= 3 && z < coastCurve - 1) {
-          terrain = 'fertile';
-          elevation = 0.03;
-        } else {
-          const n = rand();
-          const onHeadland =
-            z >= coastCurve - 5 &&
-            z < coastCurve &&
-            Math.abs(x - gridSize * 0.5) < gridSize * 0.11 &&
-            rockNoise > -0.1;
-          const inNorthRidge = z <= Math.round(gridSize * 0.11) && rockNoise > 0.14;
-          if (onHeadland || inNorthRidge) {
-            terrain = 'rock';
-            elevation = rockNoise > 0.55 ? 0.34 : 0.18;
-          } else if (forestNoise > 0.28 && n > 0.28) {
-            terrain = 'forest';
-            elevation = 0.03;
-          }
-        }
-      } else if (scenId === 'londinium') {
-        const tZ = thamesZAt(x);
-        const tDist = Math.abs(z - tZ);
-        const thamesHW = x > gridSize * 0.65 ? 2.25 : 1.75;
-        if (tDist <= thamesHW && z < coastCurve) {
-          terrain = 'water';
-          elevation = -0.26;
-        } else if (tDist <= thamesHW + 5.8 && z >= 3 && z < coastCurve - 1) {
-          terrain = 'fertile';
-          elevation = 0.03;
-        } else {
-          const n = rand();
-          const inNorthHighlands = z <= Math.round(gridSize * 0.24) && rockNoise > 0.18;
-          if (inNorthHighlands) {
-            terrain = 'rock';
-            elevation = rockNoise > 0.6 ? 0.36 : 0.18;
-          } else if (
-            z > tZ + thamesHW + 2 &&
-            z < coastCurve - 3 &&
-            fertileNoise > 0.14
-          ) {
-            terrain = 'fertile';
-            elevation = 0.03;
-          } else if (forestNoise > 0.14 && n > 0.22) {
-            // Dense northern pine woods of Britannia
-            terrain = 'forest';
-            elevation = 0.03;
-          }
-        }
-      } else if (scenId === 'alexandria_nova') {
-        const channels = nileDeltaChannels(z);
-        const minDist = Math.min(...channels.map((cx) => Math.abs(x - cx)));
-        const deltaHW = z > coastCurve - 7 ? 1.85 : 1.25;
-        const onDeltaIsland =
-          channels.length === 2 && x > channels[0] + deltaHW && x < channels[1] - deltaHW && z < coastCurve - 1;
-        if (minDist <= deltaHW && z < coastCurve) {
-          terrain = 'water';
-          elevation = -0.24;
-        } else if ((minDist <= deltaHW + 5.2 || onDeltaIsland) && z >= 3 && z < coastCurve - 1) {
-          terrain = 'fertile';
-          elevation = 0.03;
-        } else {
-          const n = rand();
-          const inOuterMesas =
-            (x >= Math.round(gridSize * 0.82) || z <= Math.round(gridSize * 0.12)) && rockNoise > 0.14;
-          if (inOuterMesas) {
-            terrain = 'rock';
-            elevation = rockNoise > 0.6 ? 0.36 : 0.18;
-          } else if (forestNoise > 0.42 && n > 0.34) {
-            // Sparse desert oasis palm groves
-            terrain = 'forest';
-            elevation = 0.03;
-          }
-        }
       } else {
-        const riverCenter = riverCenterAt(z);
-        const riverHalfWidth = z > coastCurve - 7 ? 1.85 : 1.15;
-        const lakeCx = Math.round(gridSize * 0.56);
-        const lakeCz = Math.round(gridSize * 0.66);
-        const lakeRx = Math.max(2.6, gridSize * 0.055);
-        const lakeRz = Math.max(2.1, gridSize * 0.042);
-        const lakeDist = Math.hypot((x - lakeCx) / lakeRx, (z - lakeCz) / lakeRz);
-        const inInlandLake = lakeDist <= 1.0 + Math.sin(x * 0.7 + z * 0.5 + phaseC) * 0.14;
-        if ((Math.abs(x - riverCenter) <= riverHalfWidth && z < coastCurve) || inInlandLake) {
-          terrain = 'water';
-          elevation = -0.24;
-        } else if (
-          (Math.abs(x - riverCenter) <= riverHalfWidth + 6.2 && z >= 3 && z < coastCurve - 1) ||
-          lakeDist <= 1.55
-        ) {
-          // Broad golden river-valley & lakeside farmland plains (plenty of room for 3x3 farms + river/lake pottery shops!)
-          terrain = 'fertile';
-          elevation = 0.03;
-        } else {
-          const n = rand();
-          const inNorthRidge = z <= Math.round(gridSize * 0.13) && rockNoise > 0.16;
-          const inEastRidge =
-            x >= Math.round(gridSize * 0.84) && z <= Math.round(gridSize * 0.48) && rockNoise > 0.18;
-          if (inNorthRidge || inEastRidge) {
-            terrain = 'rock';
-            elevation = rockNoise > 0.65 ? 0.34 : 0.16;
-          } else if (
-            x >= Math.round(gridSize * 0.38) &&
-            x <= Math.round(gridSize * 0.72) &&
-            z >= Math.round(gridSize * 0.54) &&
-            z <= Math.round(gridSize * 0.79) &&
-            fertileNoise > 0.16
-          ) {
-            // Southern inland golden farmland basin
+        const isCoastBand = z >= coastCurve && z <= coastCurve + 1;
+        const mouthFlare = z >= coastCurve + 1 ? 0.75 : z === coastCurve ? 0.35 : 0;
+        const mouthElev = z >= coastCurve + 1 ? -0.32 : z === coastCurve ? -0.28 : -0.24;
+
+        if (scenId === 'massilia') {
+          const wDist = Math.abs(x - massiliaWestStreamX(z));
+          const eDist = Math.abs(x - massiliaEastStreamX(z));
+          const streamDist = Math.min(wDist, eDist);
+          const streamHW = (z > coastCurve - 6 ? 1.55 : 1.05) + mouthFlare;
+          if (streamDist <= streamHW) {
+            terrain = 'water';
+            elevation = mouthElev;
+          } else if (isCoastBand) {
+            terrain = 'coast';
+            elevation = 0.02;
+          } else if (streamDist <= streamHW + 4.8 && z >= 3 && z < coastCurve - 1) {
             terrain = 'fertile';
             elevation = 0.03;
-          } else if (forestNoise > 0.3 && n > 0.26) {
-            terrain = 'forest';
+          } else {
+            const n = rand();
+            const onHeadland =
+              z >= coastCurve - 5 &&
+              z < coastCurve &&
+              Math.abs(x - gridSize * 0.5) < gridSize * 0.11 &&
+              rockNoise > -0.1;
+            const inNorthRidge = z <= Math.round(gridSize * 0.11) && rockNoise > 0.14;
+            if (onHeadland || inNorthRidge) {
+              terrain = 'rock';
+              elevation = rockNoise > 0.55 ? 0.34 : 0.18;
+            } else if (forestNoise > 0.28 && n > 0.28) {
+              terrain = 'forest';
+              elevation = 0.03;
+            }
+          }
+        } else if (scenId === 'londinium') {
+          const tZ = thamesZAt(x);
+          const tDist = Math.abs(z - tZ);
+          const thamesHW = x > gridSize * 0.65 ? 2.25 : 1.75;
+          if (tDist <= thamesHW) {
+            terrain = 'water';
+            elevation = isCoastBand ? mouthElev : -0.26;
+          } else if (isCoastBand) {
+            terrain = 'coast';
+            elevation = 0.02;
+          } else if (tDist <= thamesHW + 5.8 && z >= 3 && z < coastCurve - 1) {
+            terrain = 'fertile';
             elevation = 0.03;
+          } else {
+            const n = rand();
+            const inNorthHighlands = z <= Math.round(gridSize * 0.24) && rockNoise > 0.18;
+            if (inNorthHighlands) {
+              terrain = 'rock';
+              elevation = rockNoise > 0.6 ? 0.36 : 0.18;
+            } else if (
+              z > tZ + thamesHW + 2 &&
+              z < coastCurve - 3 &&
+              fertileNoise > 0.14
+            ) {
+              terrain = 'fertile';
+              elevation = 0.03;
+            } else if (forestNoise > 0.14 && n > 0.22) {
+              // Dense northern pine woods of Britannia
+              terrain = 'forest';
+              elevation = 0.03;
+            }
+          }
+        } else if (scenId === 'alexandria_nova') {
+          const channels = nileDeltaChannels(z);
+          const minDist = Math.min(...channels.map((cx) => Math.abs(x - cx)));
+          const deltaHW = (z > coastCurve - 7 ? 1.85 : 1.25) + mouthFlare;
+          const onDeltaIsland =
+            channels.length === 2 && x > channels[0] + deltaHW && x < channels[1] - deltaHW && z < coastCurve - 1;
+          if (minDist <= deltaHW) {
+            terrain = 'water';
+            elevation = mouthElev;
+          } else if (isCoastBand) {
+            terrain = 'coast';
+            elevation = 0.02;
+          } else if ((minDist <= deltaHW + 5.2 || onDeltaIsland) && z >= 3 && z < coastCurve - 1) {
+            terrain = 'fertile';
+            elevation = 0.03;
+          } else {
+            const n = rand();
+            const inOuterMesas =
+              (x >= Math.round(gridSize * 0.82) || z <= Math.round(gridSize * 0.12)) && rockNoise > 0.14;
+            if (inOuterMesas) {
+              terrain = 'rock';
+              elevation = rockNoise > 0.6 ? 0.36 : 0.18;
+            } else if (forestNoise > 0.42 && n > 0.34) {
+              // Sparse desert oasis palm groves
+              terrain = 'forest';
+              elevation = 0.03;
+            }
+          }
+        } else {
+          const riverCenter = riverCenterAt(z);
+          const riverHalfWidth = (z > coastCurve - 7 ? 1.85 : 1.15) + mouthFlare;
+          const lakeCx = Math.round(gridSize * 0.56);
+          const lakeCz = Math.round(gridSize * 0.66);
+          const lakeRx = Math.max(2.6, gridSize * 0.055);
+          const lakeRz = Math.max(2.1, gridSize * 0.042);
+          const lakeDist = Math.hypot((x - lakeCx) / lakeRx, (z - lakeCz) / lakeRz);
+          const inInlandLake = lakeDist <= 1.0 + Math.sin(x * 0.7 + z * 0.5 + phaseC) * 0.14;
+          const inRiver = Math.abs(x - riverCenter) <= riverHalfWidth;
+          if (inRiver || (!isCoastBand && inInlandLake)) {
+            terrain = 'water';
+            elevation = inRiver ? mouthElev : -0.24;
+          } else if (isCoastBand) {
+            terrain = 'coast';
+            elevation = 0.02;
+          } else if (
+            (Math.abs(x - riverCenter) <= riverHalfWidth + 6.2 && z >= 3 && z < coastCurve - 1) ||
+            lakeDist <= 1.55
+          ) {
+            // Broad golden river-valley & lakeside farmland plains (plenty of room for 3x3 farms + river/lake pottery shops!)
+            terrain = 'fertile';
+            elevation = 0.03;
+          } else {
+            const n = rand();
+            const inNorthRidge = z <= Math.round(gridSize * 0.13) && rockNoise > 0.16;
+            const inEastRidge =
+              x >= Math.round(gridSize * 0.84) && z <= Math.round(gridSize * 0.48) && rockNoise > 0.18;
+            if (inNorthRidge || inEastRidge) {
+              terrain = 'rock';
+              elevation = rockNoise > 0.65 ? 0.34 : 0.16;
+            } else if (
+              x >= Math.round(gridSize * 0.38) &&
+              x <= Math.round(gridSize * 0.72) &&
+              z >= Math.round(gridSize * 0.54) &&
+              z <= Math.round(gridSize * 0.79) &&
+              fertileNoise > 0.16
+            ) {
+              // Southern inland golden farmland basin
+              terrain = 'fertile';
+              elevation = 0.03;
+            } else if (forestNoise > 0.3 && n > 0.26) {
+              terrain = 'forest';
+              elevation = 0.03;
+            }
           }
         }
       }

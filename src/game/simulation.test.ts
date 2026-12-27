@@ -17,6 +17,7 @@ import {
   dispatchCampaign,
   donatePersonalFunds,
   exportSaveFileJson,
+  findHarborWaterRoute,
   fulfillEmperorRequest,
   getBuildingLogisticsInfo,
   getCityAlerts,
@@ -30,6 +31,7 @@ import {
   HOUSE_DOWNGRADE_CASCADE_SEC,
   HOUSE_DOWNGRADE_GRACE_SEC,
   importSaveFileJson,
+  isNavigableWaterTile,
   listSaveSlots,
   loadCareerProfile,
   loadGameFromSlot,
@@ -68,7 +70,7 @@ import {
   SANDBOX_GRID_SIZE,
   SCENARIOS,
 } from './catalog';
-import type { GameState, SandboxConfig, WalkerEntity } from './types';
+import type { BuildingEntity, GameState, SandboxConfig, WalkerEntity } from './types';
 
 function clearGrassPatch(state: GameState, x0: number, z0: number, w: number, h: number): void {
   for (let dz = 0; dz < h; dz++) {
@@ -1024,9 +1026,16 @@ test('Farms enforce fertile terrain, entertainment venues require staffed feeder
 
   const colonyRes = placeBuilding(state, 'actor_colony', 26, roadZ - 1);
   assert.equal(colonyRes.ok, true, 'Actor Colony should place beside road');
+  const colony = colonyRes.building!;
+  colony.walkerCooldown = 0.05;
   allocateWorkforce(state);
   recomputeCityFields(state);
-  assert.equal(theater.feederReady, true, 'Theater with staffed Actor Colony must have feederReady=true');
+  const isReady = (b: BuildingEntity) => Boolean(b.feederReady);
+  assert.equal(isReady(theater), false, 'Theater must remain unready until Actor Colony walker physically arrives');
+  for (let i = 0; i < 160 && !isReady(theater); i++) {
+    stepSimulation(state, 0.05);
+  }
+  assert.equal(isReady(theater), true, 'Theater must become feederReady once Actor Colony walker arrives via road');
 
   // Patrolling priest refreshes serviceTimers.religion on nearby house tile
   const houseTile = state.tiles[tileIndex(h.x, h.z, state.gridSize)];
@@ -3109,6 +3118,1041 @@ test('Part F: authentic road-BFS immigration (no ghost settling or upgrade popul
   demolishTile(dem, 20, dem.entryPoint.z - 1);
   assert.ok(dem.walkers.some((w) => w.role === 'emigrant' && w.partySize === 5), 'Demolishing populated house must spawn emigrants');
 });
+
+test('Devolved 2x2 Patrician estates step down 12->11->10, split into four 1x1 houses at Tier 9, and auto-repair legacy saves', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 25000;
+  const ez = s.entryPoint.z;
+  clearGrassPatch(s, 18, ez - 4, 10, 4);
+  const pref = placeBuilding(s, 'prefecture', 23, ez - 1).building!;
+  const h00 = placeBuilding(s, 'house', 20, ez - 2).building!;
+  const h10 = placeBuilding(s, 'house', 21, ez - 2).building!;
+  const h01 = placeBuilding(s, 'house', 20, ez - 1).building!;
+  const h11 = placeBuilding(s, 'house', 21, ez - 1).building!;
+  for (const h of [h00, h10, h01, h11]) {
+    h.houseTier = PATRICIAN_MIN_TIER;
+    h.residents = 34;
+    h.happiness = 75;
+  }
+  assert.equal(tryMergePatricianEstates(s), true, 'Four Tier 10 houses should merge into a 2x2 estate');
+  const estate = s.buildings.find((b) => b.id === h00.id)!;
+  assert.equal(estate.size, 2);
+
+  // Promote to Tier 12 Imperial Palace at full capacity and strip requirements
+  estate.houseTier = MAX_HOUSING_TIER;
+  estate.residents = getHouseMaxResidents(estate); // 288
+  estate.foodStock = 0;
+  estate.foodTypes = [];
+  estate.potteryStock = 0;
+  estate.furnitureStock = 0;
+  estate.oilStock = 0;
+  estate.wineStock = 0;
+  recomputeCityFields(s);
+  allocateWorkforce(s);
+  const workersBeforeSplit = s.demographics.workerCount;
+  assert.equal(pref.workers, 0, 'Patrician estate alone must not supply plebeian workers');
+
+  // 12 -> 11 (remains 2x2 Grand Villa, sheds excess residents as emigrants)
+  const cap12 = getHouseMaxResidents(estate);
+  const cap11 = getHouseMaxResidents({ ...estate, houseTier: 11 });
+  const tierOf = (b: { houseTier: number }) => b.houseTier;
+  for (let i = 0; i < 250; i++) {
+    stepSimulation(s, 0.05);
+    if (tierOf(estate) === 11) break;
+  }
+  assert.equal(tierOf(estate), 11, 'Imperial Palace should devolve to Grand Villa');
+  assert.equal(estate.size, 2, 'Grand Villa must remain 2x2');
+  assert.equal(estate.residents, cap11);
+  assert.ok(
+    s.walkers.some((w) => w.role === 'emigrant' && w.partySize === cap12 - cap11),
+    'Devolving Tier 12 -> 11 must spawn emigrants for excess residents',
+  );
+
+  // 11 -> 10 (remains 2x2 Small Villa, sheds excess residents as emigrants)
+  const cap10 = getHouseMaxResidents({ ...estate, houseTier: 10 });
+  for (let i = 0; i < 140; i++) {
+    stepSimulation(s, 0.05);
+    if (tierOf(estate) === 10) break;
+  }
+  assert.equal(tierOf(estate), 10, 'Grand Villa should devolve to Small Villa');
+  assert.equal(estate.size, 2, 'Small Villa must remain 2x2');
+  assert.equal(estate.residents, cap10);
+  estate.potteryStock = 42;
+  estate.foodStock = 30;
+  estate.foodTypes = ['bread', 'fruit'];
+
+  // 10 -> 9 (splits into four 1x1 Grand Insulae and restores plebeian workforce!)
+  for (let i = 0; i < 140; i++) {
+    stepSimulation(s, 0.05);
+    if (tierOf(estate) === 9) break;
+  }
+  assert.equal(tierOf(estate), 9, 'Small Villa should devolve to Grand Insula');
+  const coords: [number, number][] = [
+    [20, ez - 2],
+    [21, ez - 2],
+    [20, ez - 1],
+    [21, ez - 1],
+  ];
+  const ids = new Set<string>();
+  let totalRes = 0;
+  for (const [cx, cz] of coords) {
+    const bid = s.tiles[tileIndex(cx, cz, s.gridSize)].buildingId;
+    assert.ok(bid, `Tile (${cx}, ${cz}) must have a house after split`);
+    ids.add(bid);
+    const sh = s.buildings.find((b) => b.id === bid)!;
+    assert.equal(sh.type, 'house');
+    assert.equal(sh.size, 1, 'Split house must be 1x1');
+    assert.equal(sh.houseTier, 9, 'Split house must be Tier 9');
+    assert.ok(sh.potteryStock > 40 && sh.potteryStock <= 42, `Pottery stock should carry over (got ${sh.potteryStock})`);
+    assert.ok(sh.foodTypes.length >= 1, 'Split house should preserve remaining foodTypes');
+    assert.deepEqual(sh.foodTypes, estate.foodTypes, 'Split house foodTypes should match estate foodTypes');
+    totalRes += sh.residents;
+  }
+  assert.equal(ids.size, 4, 'All 4 footprint tiles must hold distinct 1x1 house entities');
+  assert.equal(totalRes, cap10, 'Splitting from Tier 10 (136 cap) into four Tier 9 (224 total cap) must conserve residents');
+  assert.ok(s.demographics.workerCount > workersBeforeSplit, 'Splitting into Tier 9 plebeians must restore labor pool');
+  assert.ok(pref.workers > 0, 'Restored plebeian workers should staff the nearby prefecture');
+
+  // Verify independent foodTypes arrays (mutating one does not mutate siblings)
+  const splitHouses = [...ids].map((id) => s.buildings.find((b) => b.id === id)!);
+  splitHouses[0].foodTypes.push('meat');
+  assert.equal(splitHouses[1].foodTypes.includes('meat'), false, 'Split house foodTypes arrays must not be shared');
+
+  // Verify split houses continue cascading to Tier 8 on subsequent ticks
+  for (let i = 0; i < 140; i++) {
+    stepSimulation(s, 0.05);
+    if (splitHouses.every((h) => h.houseTier <= 8)) break;
+  }
+  assert.ok(splitHouses.every((h) => h.houseTier === 8), 'Split 1x1 houses must continue cascading down together');
+
+  // Legacy save auto-repair: a saved 2x2 Tier 4 house must auto-split into four 1x1 Tier 4 houses on load
+  const legacy = createInitialGameState('tarraco');
+  legacy.screen = 'playing';
+  legacy.denarii = 15000;
+  const lz = legacy.entryPoint.z;
+  clearGrassPatch(legacy, 18, lz - 4, 8, 4);
+  const lh00 = placeBuilding(legacy, 'house', 20, lz - 2).building!;
+  const lh10 = placeBuilding(legacy, 'house', 21, lz - 2).building!;
+  const lh01 = placeBuilding(legacy, 'house', 20, lz - 1).building!;
+  const lh11 = placeBuilding(legacy, 'house', 21, lz - 1).building!;
+  for (const h of [lh00, lh10, lh01, lh11]) h.houseTier = PATRICIAN_MIN_TIER;
+  assert.equal(tryMergePatricianEstates(legacy), true);
+  const legacyEstate = legacy.buildings.find((b) => b.id === lh00.id)!;
+  legacyEstate.houseTier = 4;
+  legacyEstate.size = 2;
+  legacyEstate.residents = 100; // exceeds 4 * cap4 (4 * 18 = 72)
+
+  const { json } = exportSaveFileJson(legacy, 'legacy-devolved');
+  const loaded = importSaveFileJson(json);
+  assert.ok(loaded, 'Legacy save JSON should import cleanly');
+  const loadedState: GameState = loaded;
+  const cap4 = HOUSING_TIERS[3].maxResidents;
+  const loadedIds = new Set<string>();
+  let loadedRes = 0;
+  for (const [cx, cz] of [
+    [20, lz - 2],
+    [21, lz - 2],
+    [20, lz - 1],
+    [21, lz - 1],
+  ] as [number, number][]) {
+    const bid = loadedState.tiles[tileIndex(cx, cz, loadedState.gridSize)].buildingId;
+    assert.ok(bid, `Loaded tile (${cx}, ${cz}) must have a house`);
+    loadedIds.add(bid);
+    const sh = loadedState.buildings.find((b) => b.id === bid)!;
+    assert.equal(sh.size, 1, 'Loaded legacy devolved house must auto-split to 1x1');
+    assert.equal(sh.houseTier, 4);
+    assert.equal(sh.residents, cap4);
+    loadedRes += sh.residents;
+  }
+  assert.equal(loadedIds.size, 4);
+  assert.equal(loadedRes, cap4 * 4);
+});
+
+test('Entertainment training schools supply venues only and never grant entertainment coverage, happiness, or standalone culture', () => {
+  // 1. All four feeder schools must have serviceRadius === 0 (venues keep their radii)
+  for (const schoolType of ['actor_colony', 'gladiator_school', 'lion_house', 'chariot_maker'] as const) {
+    assert.equal(BUILDINGS[schoolType].serviceRadius, 0, `${schoolType} must have serviceRadius === 0`);
+  }
+  assert.ok(BUILDINGS.theater.serviceRadius > 0);
+  assert.ok(BUILDINGS.amphitheater.serviceRadius > 0);
+  assert.ok(BUILDINGS.colosseum.serviceRadius > 0);
+  assert.ok(BUILDINGS.hippodrome.serviceRadius > 0);
+
+  // 2. Standalone staffed schools beside houses with NO venues grant zero coverage, spawn no walkers, and give 0 culture
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 40000;
+  const rz = s.entryPoint.z;
+  clearGrassPatch(s, 14, rz - 8, 26, 8);
+  // Ensure no pre-existing civic/culture buildings skew the monthly culture rating assertion
+  const baseCultureTypes = new Set(['temple', 'oracle', 'bathhouse', 'clinic', 'barber', 'hospital', 'school', 'academy', 'theater', 'amphitheater', 'colosseum', 'hippodrome', 'monument', 'triumphal_arch', 'forum', 'senate']);
+  s.buildings = s.buildings.filter((b) => !baseCultureTypes.has(b.type));
+
+  const house = placeBuilding(s, 'house', 19, rz - 1).building!;
+  house.houseTier = 5;
+  house.residents = 24;
+  house.happiness = 50;
+  house.foodStock = 40;
+  house.foodTypes = ['bread'];
+  house.potteryStock = 30;
+
+  // Extra plebeian houses so every school is fully staffed
+  const workerHouse = placeBuilding(s, 'house', 35, rz - 1).building!;
+  workerHouse.houseTier = 9;
+  workerHouse.residents = 56;
+  const workerHouse2 = placeBuilding(s, 'house', 36, rz - 1).building!;
+  workerHouse2.houseTier = 9;
+  workerHouse2.residents = 56;
+
+  const actorColony = placeBuilding(s, 'actor_colony', 20, rz - 1).building!;
+  const gladSchool = placeBuilding(s, 'gladiator_school', 21, rz - 2).building!;
+  const lionHouse = placeBuilding(s, 'lion_house', 23, rz - 2).building!;
+  const chariotMaker = placeBuilding(s, 'chariot_maker', 25, rz - 2).building!;
+  for (const sc of [actorColony, gladSchool, lionHouse, chariotMaker]) {
+    sc.walkerCooldown = 0.05;
+  }
+
+  recomputeCityFields(s);
+  allocateWorkforce(s);
+  assert.ok(actorColony.workers >= 2 && gladSchool.workers >= 2 && lionHouse.workers >= 2 && chariotMaker.workers >= 2);
+
+  const ht = s.tiles[tileIndex(house.x, house.z, s.gridSize)];
+  assert.equal(ht.entertainmentCoverage, false, 'Schools alone must not give direct entertainmentCoverage');
+  assert.equal(ht.grandEntertainmentCoverage, false, 'Schools alone must not give direct grandEntertainmentCoverage');
+
+  // Step several seconds -> schools with no venues must not spawn performer walkers
+  for (let i = 0; i < 80; i++) stepSimulation(s, 0.05);
+  assert.equal(
+    s.walkers.some((w) => w.role === 'actor' || w.role === 'gladiator' || w.role === 'lion_tamer'),
+    false,
+    'Schools must not spawn performer walkers when no matching venue exists',
+  );
+  assert.equal(ht.entertainmentCoverage, false);
+  assert.equal(ht.grandEntertainmentCoverage, false);
+
+  // Trigger monthly tick -> standalone schools award 0 culture rating
+  s.ratings.culture = 0;
+  s.dayProgress = 0.999;
+  stepSimulation(s, 0.05);
+  assert.equal(s.ratings.culture, 0, 'Standalone entertainment schools must award 0 culture rating');
+
+  // 3. Even if a walker whose homeBuildingId is one of the 4 schools walks beside houses, it grants zero coverage or happiness
+  const schoolWalkerCases: [string, WalkerEntity['role']][] = [
+    [actorColony.id, 'actor'],
+    [gladSchool.id, 'gladiator'],
+    [lionHouse.id, 'lion_tamer'],
+    [chariotMaker.id, 'actor'],
+  ];
+  house.happiness = 60;
+  stepSimulation(s, 0.05);
+  const baselineHappy = house.happiness;
+  for (const [homeId, role] of schoolWalkerCases) {
+    house.happiness = 60;
+    ht.serviceTimers = undefined;
+    ht.entertainmentCoverage = false;
+    ht.grandEntertainmentCoverage = false;
+    s.walkers.push({
+      id: `test_school_${homeId}`,
+      role,
+      x: house.x,
+      z: rz,
+      targetX: house.x,
+      targetZ: rz,
+      prevX: house.x - 1,
+      prevZ: rz,
+      homeBuildingId: homeId,
+      speed: 1.5,
+      stepsRemaining: 20,
+      state: 'roaming',
+      hp: 100,
+      maxHp: 100,
+      attack: 0,
+      attackCooldown: 0,
+    });
+    // Step enough for the walker to tick onto the next road tile beside the house
+    stepSimulation(s, 0.05);
+    assert.equal(ht.entertainmentCoverage, false, `${role} from ${homeId} must not grant entertainmentCoverage`);
+    assert.equal(ht.grandEntertainmentCoverage, false, `${role} from ${homeId} must not grant grandEntertainmentCoverage`);
+    assert.ok(
+      house.happiness <= baselineHappy + 0.05,
+      `${role} from ${homeId} must not boost house happiness (got ${house.happiness}, baseline ${baselineHappy})`,
+    );
+    s.walkers = s.walkers.filter((w) => w.id !== `test_school_${homeId}`);
+  }
+
+  // 4. Adding a staffed Theater beside Actor Colony grants entertainmentCoverage (not grand); Colosseum grants both
+  //    ONLY after school walkers physically walk along roads and arrive at each venue
+  const isReady = (b: BuildingEntity) => Boolean(b.feederReady);
+  const theater = placeBuilding(s, 'theater', 15, rz - 3).building!;
+  recomputeCityFields(s);
+  allocateWorkforce(s);
+  theater.workers = BUILDINGS.theater.workersRequired;
+  actorColony.walkerCooldown = 0.05;
+  recomputeCityFields(s);
+  assert.equal(isReady(theater), false, 'Theater must stay unready before Actor Colony walker arrives');
+  assert.equal(ht.entertainmentCoverage, false, 'Unsupplied Theater must not grant entertainmentCoverage');
+  for (let i = 0; i < 240 && !isReady(theater); i++) {
+    stepSimulation(s, 0.05);
+  }
+  assert.equal(isReady(theater), true, 'Theater must become feederReady after Actor Colony walker arrives');
+  assert.equal(ht.entertainmentCoverage, true, 'Supplied Theater must cover nearby house');
+  assert.equal(ht.grandEntertainmentCoverage, false, 'Theater alone must not grant grandEntertainmentCoverage');
+
+  const colosseum = placeBuilding(s, 'colosseum', 28, rz - 5).building!;
+  const colHouse = placeBuilding(s, 'house', 33, rz - 1).building!;
+  colHouse.houseTier = 5;
+  colHouse.residents = 24;
+  recomputeCityFields(s);
+  allocateWorkforce(s);
+  colosseum.workers = BUILDINGS.colosseum.workersRequired;
+  gladSchool.walkerCooldown = 0.05;
+  lionHouse.walkerCooldown = 0.05;
+  recomputeCityFields(s);
+  assert.equal(isReady(colosseum), false, 'Colosseum must stay unready before Gladiator & Lion walkers arrive');
+  for (let i = 0; i < 320 && !isReady(colosseum); i++) {
+    stepSimulation(s, 0.05);
+  }
+  assert.equal(isReady(colosseum), true, 'Colosseum must become feederReady after Gladiator School + Lion House walkers arrive');
+  const ct = s.tiles[tileIndex(colHouse.x, colHouse.z, s.gridSize)];
+  assert.equal(ct.entertainmentCoverage, true, 'Staffed Colosseum must grant entertainmentCoverage');
+  assert.equal(ct.grandEntertainmentCoverage, true, 'Staffed Colosseum must grant grandEntertainmentCoverage');
+});
+
+test('Maritime ships follow water-only routes along rivers and coasts, skip landlocked lakes, and clean up stranded legacy ships', () => {
+  const assertRouteAndVoyageOnWater = (
+    state: GameState,
+    label: string,
+    shipKind: 'galley' | 'pirate_galley',
+    harborX: number,
+    harborZ: number,
+    expectedRoute: { x: number; z: number }[],
+  ) => {
+    const start = expectedRoute[0];
+    assert.ok(
+      start.x === 0 || start.x === state.gridSize - 1 || start.z === 0 || start.z === state.gridSize - 1,
+      `${label}: route must start at a map edge water tile (got ${start.x},${start.z})`,
+    );
+    const end = expectedRoute[expectedRoute.length - 1];
+    assert.ok(isNavigableWaterTile(state, end.x, end.z), `${label}: dock waypoint must be navigable water`);
+    const dxFoot = Math.max(0, harborX - end.x, end.x - (harborX + 1));
+    const dzFoot = Math.max(0, harborZ - end.z, end.z - (harborZ + 1));
+    assert.ok(Math.max(dxFoot, dzFoot) <= 3, `${label}: dock waypoint must be within 3 tiles of harbor`);
+
+    const ship = state.maritime.find((m) => m.kind === shipKind);
+    assert.ok(ship, `${label}: expected spawned ${shipKind}`);
+    let sawDocked = false;
+    let sawReturning = false;
+    for (let step = 0; step < 2500; step++) {
+      const rx = Math.round(ship.x);
+      const rz = Math.round(ship.z);
+      assert.equal(
+        isNavigableWaterTile(state, rx, rz),
+        true,
+        `${label}: ${shipKind} drifted onto non-water tile (${rx},${rz}) at (${ship.x.toFixed(2)},${ship.z.toFixed(2)}) during ${ship.phase}`,
+      );
+      if (ship.phase === 'docked') sawDocked = true;
+      if (ship.phase === 'returning') sawReturning = true;
+      stepMaritime(state, 0.2);
+      if (!state.maritime.includes(ship)) break;
+    }
+    assert.equal(sawDocked, true, `${label}: ${shipKind} must dock at harbor`);
+    assert.equal(sawReturning, true, `${label}: ${shipKind} must return along waterway`);
+    assert.equal(state.maritime.includes(ship), false, `${label}: ${shipKind} must despawn at map edge`);
+  };
+
+  // 1. Tarraco riverbank harbor (trade galley navigates strictly along the river, including under the highway bridge)
+  const tarraco = createInitialGameState('tarraco');
+  tarraco.screen = 'playing';
+  tarraco.denarii = 50000;
+  const riverSpot = tarraco.tiles.find(
+    (t) =>
+      t.z >= tarraco.entryPoint.z + 1 &&
+      t.z < tarraco.gridSize * 0.6 &&
+      t.x < tarraco.gridSize * 0.45 &&
+      canPlaceBuilding(tarraco, 'harbor', t.x, t.z).ok,
+  );
+  assert.ok(riverSpot, 'Expected valid river harbor spot on tarraco south of bridge');
+  const tHarbor = placeBuilding(tarraco, 'harbor', riverSpot.x, riverSpot.z).building!;
+  tHarbor.workers = BUILDINGS.harbor.workersRequired;
+  const tRoute = findHarborWaterRoute(tarraco, tHarbor, false);
+  assert.ok(tRoute && tRoute.length >= 2, 'River harbor on tarraco must resolve a water route to a map edge');
+  tarraco.maritime.push({
+    id: 'test_tarraco_galley',
+    kind: 'galley',
+    x: tRoute[0].x,
+    z: tRoute[0].z,
+    homeX: tRoute[0].x,
+    homeZ: tRoute[0].z,
+    targetX: tRoute[tRoute.length - 1].x,
+    targetZ: tRoute[tRoute.length - 1].z,
+    route: tRoute,
+    routeIndex: tRoute.length > 1 ? 1 : 0,
+    heading: 0,
+    phase: 'outbound',
+    timer: 3.5,
+    label: 'Test Galley',
+  });
+  assertRouteAndVoyageOnWater(tarraco, 'tarraco-river', 'galley', tHarbor.x, tHarbor.z, tRoute);
+
+  // 2. Londinium diagonal Thames harbor
+  const londinium = createInitialGameState('londinium');
+  londinium.screen = 'playing';
+  londinium.denarii = 50000;
+  const thamesSpot = londinium.tiles.find(
+    (t) =>
+      t.z >= 15 &&
+      t.z <= londinium.gridSize - 20 &&
+      t.x >= 20 &&
+      t.x <= londinium.gridSize - 20 &&
+      canPlaceBuilding(londinium, 'harbor', t.x, t.z).ok,
+  );
+  assert.ok(thamesSpot, 'Expected valid Thames harbor spot on londinium');
+  const lHarbor = placeBuilding(londinium, 'harbor', thamesSpot.x, thamesSpot.z).building!;
+  const lRoute = findHarborWaterRoute(londinium, lHarbor, false);
+  assert.ok(lRoute && lRoute.length >= 2, 'Thames harbor must resolve a water route to W/E edge');
+  londinium.maritime.push({
+    id: 'test_londinium_galley',
+    kind: 'galley',
+    x: lRoute[0].x,
+    z: lRoute[0].z,
+    homeX: lRoute[0].x,
+    homeZ: lRoute[0].z,
+    targetX: lRoute[lRoute.length - 1].x,
+    targetZ: lRoute[lRoute.length - 1].z,
+    route: lRoute,
+    routeIndex: lRoute.length > 1 ? 1 : 0,
+    heading: 0,
+    phase: 'outbound',
+    timer: 3.5,
+    label: 'Thames Galley',
+  });
+  assertRouteAndVoyageOnWater(londinium, 'londinium-thames', 'galley', lHarbor.x, lHarbor.z, lRoute);
+
+  // 3. Massilia coastal cove harbor (both trade galley via stepTradeRoutes-style route and pirate galley via triggerNavalPirateRaid)
+  const massilia = createInitialGameState('massilia');
+  massilia.screen = 'playing';
+  massilia.denarii = 50000;
+  const coveSpot = massilia.tiles.find(
+    (t) =>
+      t.terrain === 'coast' &&
+      t.x >= Math.round(massilia.gridSize * 0.18) &&
+      t.x <= Math.round(massilia.gridSize * 0.34) &&
+      canPlaceBuilding(massilia, 'harbor', t.x, t.z).ok,
+  );
+  assert.ok(coveSpot, 'Expected valid coastal cove harbor spot on massilia');
+  const mHarbor = placeBuilding(massilia, 'harbor', coveSpot.x, coveSpot.z).building!;
+  mHarbor.workers = BUILDINGS.harbor.workersRequired;
+  const mRoute = findHarborWaterRoute(massilia, mHarbor, false);
+  assert.ok(mRoute && mRoute.length >= 2, 'Massilia cove harbor must resolve a water route even from upper coast tiles');
+  massilia.maritime.push({
+    id: 'test_massilia_galley',
+    kind: 'galley',
+    x: mRoute[0].x,
+    z: mRoute[0].z,
+    homeX: mRoute[0].x,
+    homeZ: mRoute[0].z,
+    targetX: mRoute[mRoute.length - 1].x,
+    targetZ: mRoute[mRoute.length - 1].z,
+    route: mRoute,
+    routeIndex: mRoute.length > 1 ? 1 : 0,
+    heading: 0,
+    phase: 'outbound',
+    timer: 3.5,
+    label: 'Cove Galley',
+  });
+  assertRouteAndVoyageOnWater(massilia, 'massilia-galley', 'galley', mHarbor.x, mHarbor.z, mRoute);
+
+  triggerNavalPirateRaid(massilia);
+  const pirate = massilia.maritime.find((m) => m.kind === 'pirate_galley');
+  assert.ok(pirate && pirate.route && pirate.route.length >= 2, 'Pirate galley must spawn with a water route');
+  assertRouteAndVoyageOnWater(massilia, 'massilia-pirate', 'pirate_galley', mHarbor.x, mHarbor.z, pirate.route);
+
+  // 4. Fishing wharves on north, south, east, and west banks stay strictly on water across multiple trips
+  const pondState = createInitialGameState('tarraco');
+  pondState.screen = 'playing';
+  pondState.denarii = 50000;
+  const px = 34;
+  const pz = 20;
+  clearGrassPatch(pondState, px - 4, pz - 4, 14, 14);
+  for (let dz = 0; dz < 6; dz++) {
+    for (let dx = 0; dx < 6; dx++) {
+      const wt = pondState.tiles[tileIndex(px + dx, pz + dz, pondState.gridSize)];
+      wt.terrain = 'water';
+      wt.elevation = -0.25;
+      wt.buildingId = null;
+    }
+  }
+  const wharfPlacements: [string, number, number][] = [
+    ['north', px + 2, pz - 2],
+    ['south', px + 2, pz + 6],
+    ['west', px - 2, pz + 2],
+    ['east', px + 6, pz + 2],
+  ];
+  for (const [bank, wx, wz] of wharfPlacements) {
+    const res = placeBuilding(pondState, 'fishing_wharf', wx, wz);
+    assert.equal(res.ok, true, `${bank} bank wharf must place cleanly: ${res.reason}`);
+    const wharf = res.building!;
+    wharf.workers = BUILDINGS.fishing_wharf.workersRequired;
+    const boat = pondState.maritime.find((m) => m.homeBuildingId === wharf.id);
+    assert.ok(boat && boat.route && boat.route.length >= 2, `${bank} bank boat must spawn with a water route`);
+    let trips = 0;
+    let prevPhase = boat.phase;
+    for (let i = 0; i < 600; i++) {
+      const rx = Math.round(boat.x);
+      const rz = Math.round(boat.z);
+      assert.equal(
+        isNavigableWaterTile(pondState, rx, rz),
+        true,
+        `${bank} bank fishing boat left water at (${rx},${rz})`,
+      );
+      stepMaritime(pondState, 0.2);
+      if (prevPhase === 'returning' && boat.phase === 'outbound') trips++;
+      prevPhase = boat.phase;
+      if (trips >= 2) break;
+    }
+    assert.ok(trips >= 2, `${bank} bank fishing boat must complete at least 2 water-only trips`);
+  }
+
+  // 5. Harbor on an isolated inland lake returns null and spawns NO land-flying galleys or pirates
+  const lakeState = createInitialGameState('tarraco');
+  lakeState.screen = 'playing';
+  lakeState.denarii = 50000;
+  clearGrassPatch(lakeState, 36, 16, 10, 10);
+  for (let dz = 0; dz < 4; dz++) {
+    for (let dx = 0; dx < 4; dx++) {
+      const wt = lakeState.tiles[tileIndex(39 + dx, 19 + dz, lakeState.gridSize)];
+      wt.terrain = 'water';
+      wt.elevation = -0.25;
+      wt.buildingId = null;
+    }
+  }
+  const lakeHarbor = placeBuilding(lakeState, 'harbor', 37, 19).building!;
+  lakeHarbor.workers = BUILDINGS.harbor.workersRequired;
+  assert.equal(findHarborWaterRoute(lakeState, lakeHarbor, false), null, 'Landlocked lake harbor must have no sea route');
+  for (const city of lakeState.tradeCities) {
+    if (city.routeType === 'sea') {
+      city.isOpen = true;
+      city.nextCaravanTimer = 0.01;
+    }
+  }
+  lakeState.stockpile.pottery = 100;
+  lakeState.tradePolicies.pottery = { mode: 'export', threshold: 0 };
+  stepSimulation(lakeState, 0.05);
+  assert.equal(lakeState.maritime.filter((m) => m.kind === 'galley').length, 0, 'Landlocked harbor must not spawn land-flying galleys');
+  triggerNavalPirateRaid(lakeState);
+  assert.equal(lakeState.maritime.filter((m) => m.kind === 'pirate_galley').length, 0, 'Landlocked harbor must not spawn land-flying pirates');
+
+  // 6. Save-load cleanup drops unrouted land galleys and re-anchors stranded fishing boats onto water
+  const legacySave = createInitialGameState('tarraco');
+  legacySave.screen = 'playing';
+  legacySave.denarii = 50000;
+  clearGrassPatch(legacySave, 34, 16, 10, 10);
+  for (let dz = 0; dz < 4; dz++) {
+    for (let dx = 0; dx < 4; dx++) {
+      const wt = legacySave.tiles[tileIndex(36 + dx, 18 + dz, legacySave.gridSize)];
+      wt.terrain = 'water';
+      wt.elevation = -0.25;
+      wt.buildingId = null;
+    }
+  }
+  const lWharf = placeBuilding(legacySave, 'fishing_wharf', 34, 18).building!;
+  legacySave.maritime = [
+    {
+      id: 'stranded_galley',
+      kind: 'galley',
+      x: 48,
+      z: 10,
+      homeX: 48,
+      homeZ: 10,
+      targetX: 20,
+      targetZ: 10,
+      heading: 0,
+      phase: 'outbound',
+      timer: 2,
+      label: 'Stranded Galley',
+    },
+    {
+      id: 'stranded_boat',
+      kind: 'fishing_boat',
+      x: 48,
+      z: 12,
+      homeX: 34,
+      homeZ: 18,
+      homeBuildingId: lWharf.id,
+      targetX: 50,
+      targetZ: 12,
+      heading: 0,
+      phase: 'outbound',
+      timer: 0,
+      label: 'Stranded Boat',
+    },
+  ];
+  const { json } = exportSaveFileJson(legacySave, 'stranded-maritime');
+  const loaded = importSaveFileJson(json)!;
+  assert.ok(!loaded.maritime.some((m) => m.id === 'stranded_galley'), 'Legacy land-stranded galley must be removed on load');
+  const fixedBoat = loaded.maritime.find((m) => m.id === 'stranded_boat');
+  assert.ok(fixedBoat && fixedBoat.route && fixedBoat.route.length >= 2, 'Legacy stranded fishing boat must re-anchor onto water route');
+  assert.equal(isNavigableWaterTile(loaded, Math.round(fixedBoat.x), Math.round(fixedBoat.z)), true);
+});
+
+test('Maritime route variation produces distinct paths and ships avoid noclipping head-on and at docks', () => {
+  // 1. Per-voyage route uniqueness across seeds on Massilia coastal cove harbor
+  const massilia = createInitialGameState('massilia');
+  massilia.screen = 'playing';
+  massilia.denarii = 50000;
+  const coveSpot = massilia.tiles.find(
+    (t) =>
+      t.terrain === 'coast' &&
+      t.x >= Math.round(massilia.gridSize * 0.18) &&
+      t.x <= Math.round(massilia.gridSize * 0.34) &&
+      canPlaceBuilding(massilia, 'harbor', t.x, t.z).ok,
+  );
+  assert.ok(coveSpot, 'Expected valid coastal cove harbor spot on massilia');
+  const mHarbor = placeBuilding(massilia, 'harbor', coveSpot.x, coveSpot.z).building!;
+  const routeSigs = new Set<string>();
+  for (const seed of [1, 7, 13, 29, 41, 67]) {
+    const r = findHarborWaterRoute(massilia, mHarbor, false, seed);
+    assert.ok(r && r.length >= 2, `Expected route for seed ${seed}`);
+    for (const wp of r) {
+      assert.equal(
+        isNavigableWaterTile(massilia, Math.round(wp.x), Math.round(wp.z)),
+        true,
+        `Seed ${seed} waypoint (${wp.x.toFixed(2)},${wp.z.toFixed(2)}) must stay on navigable water`,
+      );
+    }
+    routeSigs.add(r.map((p) => `${p.x.toFixed(2)},${p.z.toFixed(2)}`).join('|'));
+  }
+  assert.ok(routeSigs.size >= 2, `Expected distinct routes across seeds, got ${routeSigs.size}`);
+
+  // 2. Head-on river passing along a 3-tile Tarraco river channel with zero noclipping
+  const river = createInitialGameState('tarraco');
+  river.screen = 'playing';
+  river.denarii = 50000;
+  const rx0 = 32;
+  const rz0 = 8;
+  clearGrassPatch(river, rx0 - 2, rz0, 7, 20);
+  for (let z = rz0; z < rz0 + 20; z++) {
+    for (let x = rx0; x < rx0 + 3; x++) {
+      const wt = river.tiles[tileIndex(x, z, river.gridSize)];
+      wt.terrain = 'water';
+      wt.elevation = -0.25;
+      wt.buildingId = null;
+    }
+  }
+  const routeA = [
+    { x: rx0 + 1, z: rz0 + 1 },
+    { x: rx0 + 1, z: rz0 + 6 },
+    { x: rx0 + 1, z: rz0 + 12 },
+    { x: rx0 + 1, z: rz0 + 18 },
+  ];
+  river.maritime = [
+    {
+      id: 'pass_out',
+      kind: 'galley',
+      x: rx0 + 1,
+      z: rz0 + 1,
+      homeX: rx0 + 1,
+      homeZ: rz0 + 1,
+      targetX: rx0 + 1,
+      targetZ: rz0 + 18,
+      route: routeA,
+      routeIndex: 1,
+      heading: 0,
+      phase: 'outbound',
+      timer: 3.5,
+      label: 'Outbound Galley',
+    },
+    {
+      id: 'pass_ret',
+      kind: 'galley',
+      x: rx0 + 1,
+      z: rz0 + 18,
+      homeX: rx0 + 1,
+      homeZ: rz0 + 1,
+      targetX: rx0 + 1,
+      targetZ: rz0 + 18,
+      route: routeA,
+      routeIndex: 2,
+      heading: Math.PI,
+      phase: 'returning',
+      timer: 3.5,
+      label: 'Returning Galley',
+    },
+  ];
+  const shipOut = river.maritime[0];
+  const shipRet = river.maritime[1];
+  const initialOutHeading = shipOut.heading;
+  let minPairDist = Infinity;
+  let sawHeadingChange = false;
+  for (let i = 0; i < 300; i++) {
+    stepMaritime(river, 0.2);
+    if (river.maritime.includes(shipOut)) {
+      assert.equal(
+        isNavigableWaterTile(river, Math.round(shipOut.x), Math.round(shipOut.z)),
+        true,
+        `Outbound galley left water at (${shipOut.x.toFixed(2)},${shipOut.z.toFixed(2)})`,
+      );
+      if (Math.abs(Math.sin(shipOut.heading - initialOutHeading)) > 0.08) {
+        sawHeadingChange = true;
+      }
+    }
+    if (river.maritime.includes(shipRet)) {
+      assert.equal(
+        isNavigableWaterTile(river, Math.round(shipRet.x), Math.round(shipRet.z)),
+        true,
+        `Returning galley left water at (${shipRet.x.toFixed(2)},${shipRet.z.toFixed(2)})`,
+      );
+    }
+    if (river.maritime.includes(shipOut) && river.maritime.includes(shipRet)) {
+      const d = Math.hypot(shipOut.x - shipRet.x, shipOut.z - shipRet.z);
+      if (d < minPairDist) minPairDist = d;
+      assert.ok(d >= 0.56, `Oncoming galleys noclipped too close (dist=${d.toFixed(3)})`);
+    }
+    if (shipOut.phase === 'docked' && !river.maritime.includes(shipRet)) break;
+  }
+  assert.equal(sawHeadingChange, true, 'Galleys should smoothly steer/change heading when avoiding each other');
+  assert.equal(shipOut.phase, 'docked', 'Outbound galley must pass and reach its dock');
+  assert.equal(river.maritime.includes(shipRet), false, 'Returning galley must pass and exit cleanly');
+
+  // 3. Simultaneous harbor arrival: second galley docks without clipping onto docked first galley
+  const dock = createInitialGameState('tarraco');
+  dock.screen = 'playing';
+  dock.denarii = 50000;
+  clearGrassPatch(dock, rx0 - 2, rz0, 7, 16);
+  for (let z = rz0; z < rz0 + 16; z++) {
+    for (let x = rx0; x < rx0 + 3; x++) {
+      const wt = dock.tiles[tileIndex(x, z, dock.gridSize)];
+      wt.terrain = 'water';
+      wt.elevation = -0.25;
+      wt.buildingId = null;
+    }
+  }
+  const dRoute = [
+    { x: rx0 + 1, z: rz0 + 1 },
+    { x: rx0 + 1, z: rz0 + 7 },
+    { x: rx0 + 1, z: rz0 + 13 },
+  ];
+  dock.maritime = [
+    {
+      id: 'docked_1',
+      kind: 'galley',
+      x: rx0 + 1,
+      z: rz0 + 13,
+      homeX: rx0 + 1,
+      homeZ: rz0 + 1,
+      targetX: rx0 + 1,
+      targetZ: rz0 + 13,
+      route: dRoute,
+      routeIndex: 2,
+      heading: 0,
+      phase: 'docked',
+      timer: 12.0,
+      label: 'Docked Galley',
+    },
+    {
+      id: 'arriving_2',
+      kind: 'galley',
+      x: rx0 + 1,
+      z: rz0 + 6,
+      homeX: rx0 + 1,
+      homeZ: rz0 + 1,
+      targetX: rx0 + 1,
+      targetZ: rz0 + 13,
+      route: dRoute,
+      routeIndex: 1,
+      heading: 0,
+      phase: 'outbound',
+      timer: 3.5,
+      label: 'Arriving Galley',
+    },
+  ];
+  const g1 = dock.maritime[0];
+  const g2 = dock.maritime[1];
+  let g2Docked = false;
+  for (let i = 0; i < 300; i++) {
+    stepMaritime(dock, 0.2);
+    if (dock.maritime.includes(g2)) {
+      assert.equal(isNavigableWaterTile(dock, Math.round(g2.x), Math.round(g2.z)), true);
+      if (dock.maritime.includes(g1)) {
+        const d = Math.hypot(g1.x - g2.x, g1.z - g2.z);
+        assert.ok(d >= 0.55, `Arriving galley clipped into docked galley (dist=${d.toFixed(3)})`);
+      }
+      if (g2.phase === 'docked') g2Docked = true;
+    } else {
+      break;
+    }
+  }
+  assert.equal(g2Docked, true, 'Second galley must dock cleanly near first docked galley');
+  assert.equal(dock.maritime.includes(g2), false, 'Second galley must depart and despawn cleanly');
+});
+
+test('entertainment school walkers physically deliver supply via connected roads, pass roadblocks, and expire cleanly', () => {
+  const isReady = (b: BuildingEntity) => Boolean(b.feederReady);
+
+  // 1. Disconnected school on a separate road segment cannot supply a Theater
+  const disc = createInitialGameState('tarraco');
+  disc.screen = 'playing';
+  disc.denarii = 40000;
+  const drz = disc.entryPoint.z;
+  const dy0 = drz - 16;
+  clearGrassPatch(disc, 10, dy0, 24, 14);
+  for (let x = 12; x <= 14; x++) assert.equal(placeBuilding(disc, 'road', x, dy0 + 5).ok, true);
+  for (let x = 16; x <= 18; x++) assert.equal(placeBuilding(disc, 'road', x, dy0 + 6).ok, true);
+  const discWorkers = placeBuilding(disc, 'house', 13, dy0 + 4).building!;
+  discWorkers.houseTier = 9;
+  discWorkers.residents = 56;
+  const discColony = placeBuilding(disc, 'actor_colony', 12, dy0 + 4).building!;
+  const discTheater = placeBuilding(disc, 'theater', 16, dy0 + 3).building!;
+  discColony.walkerCooldown = 0.05;
+  recomputeCityFields(disc);
+  allocateWorkforce(disc);
+  assert.ok(discColony.workers >= 2, 'Disconnected Actor Colony should be staffed');
+  for (let i = 0; i < 80; i++) stepSimulation(disc, 0.05);
+  assert.equal(
+    disc.walkers.some((w) => w.feederType === 'actor'),
+    false,
+    'Disconnected Actor Colony must not spawn a feeder walker',
+  );
+  assert.equal(isReady(discTheater), false, 'Disconnected Theater must remain unready');
+
+  // 2. Winding maze road with a roadblock: walker passes roadblock, gives zero en-route coverage, activates Theater on arrival
+  const maze = createInitialGameState('tarraco');
+  maze.screen = 'playing';
+  maze.denarii = 40000;
+  const mrz = maze.entryPoint.z;
+  const my0 = mrz - 16;
+  clearGrassPatch(maze, 10, my0, 24, 15);
+  for (let x = 12; x <= 18; x++) assert.equal(placeBuilding(maze, 'road', x, my0 + 2).ok, true);
+  for (let z = my0 + 3; z <= my0 + 7; z++) assert.equal(placeBuilding(maze, 'road', 18, z).ok, true);
+  for (let x = 12; x <= 17; x++) assert.equal(placeBuilding(maze, 'road', x, my0 + 7).ok, true);
+  assert.equal(placeBuilding(maze, 'roadblock', 15, my0 + 2).ok, true, 'Roadblock should place on maze road');
+
+  const enRouteHouse = placeBuilding(maze, 'house', 16, my0 + 1).building!;
+  enRouteHouse.houseTier = 9;
+  enRouteHouse.residents = 56;
+  const mazeColony = placeBuilding(maze, 'actor_colony', 12, my0 + 1).building!;
+  const mazeTheater = placeBuilding(maze, 'theater', 12, my0 + 8).building!;
+  mazeColony.walkerCooldown = 0.05;
+  recomputeCityFields(maze);
+  allocateWorkforce(maze);
+  assert.ok(mazeColony.workers >= 2, 'Maze Actor Colony should be staffed');
+  const enRouteTile = maze.tiles[tileIndex(enRouteHouse.x, enRouteHouse.z, maze.gridSize)];
+  let sawFeederWalker = false;
+  let maxFeederX = -1;
+  for (let i = 0; i < 600 && !isReady(mazeTheater); i++) {
+    stepSimulation(maze, 0.05);
+    const fw = maze.walkers.find((w) => w.feederType === 'actor' && w.homeBuildingId === mazeColony.id);
+    if (fw) {
+      sawFeederWalker = true;
+      assert.equal(fw.destBuildingId, mazeTheater.id);
+      if (fw.x > maxFeederX) maxFeederX = fw.x;
+    }
+    if (!isReady(mazeTheater)) {
+      assert.equal(
+        enRouteTile.entertainmentCoverage,
+        false,
+        'En-route school walker must not grant entertainmentCoverage to houses it passes',
+      );
+    }
+  }
+  assert.equal(sawFeederWalker, true, 'Actor Colony must dispatch a feeder walker along the maze road');
+  assert.ok(maxFeederX >= 17, `Feeder walker must walk past roadblock around maze bend (maxX=${maxFeederX})`);
+  assert.equal(isReady(mazeTheater), true, 'Theater must become ready once walker navigates maze road and arrives');
+
+  // 3. Colosseum requires BOTH Gladiator School AND Lion House walkers to arrive
+  const col = createInitialGameState('tarraco');
+  col.screen = 'playing';
+  col.denarii = 50000;
+  const crz = col.entryPoint.z;
+  const cy0 = crz - 16;
+  clearGrassPatch(col, 10, cy0, 26, 14);
+  for (let x = 12; x <= 30; x++) assert.equal(placeBuilding(col, 'road', x, cy0 + 8).ok, true);
+  for (let wx = 12; wx <= 13; wx++) {
+    const wh = placeBuilding(col, 'house', wx, cy0 + 7).building!;
+    wh.houseTier = 9;
+    wh.residents = 56;
+  }
+  const colosseum = placeBuilding(col, 'colosseum', 22, cy0 + 3).building!;
+  const gladSchool = placeBuilding(col, 'gladiator_school', 15, cy0 + 6).building!;
+  gladSchool.walkerCooldown = 0.05;
+  recomputeCityFields(col);
+  allocateWorkforce(col);
+  assert.ok(gladSchool.workers >= 2);
+  for (let i = 0; i < 320 && (colosseum.venueSupplyTimers?.gladiator ?? 0) <= 0; i++) {
+    stepSimulation(col, 0.05);
+  }
+  assert.ok((colosseum.venueSupplyTimers?.gladiator ?? 0) > 0, 'Gladiator walker must fill gladiator supply timer');
+  assert.equal(isReady(colosseum), false, 'Colosseum must stay unready with only gladiators (missing lions)');
+
+  const lionHouse = placeBuilding(col, 'lion_house', 18, cy0 + 6).building!;
+  lionHouse.walkerCooldown = 0.05;
+  recomputeCityFields(col);
+  allocateWorkforce(col);
+  assert.ok(lionHouse.workers >= 2);
+  for (let i = 0; i < 320 && !isReady(colosseum); i++) {
+    stepSimulation(col, 0.05);
+  }
+  assert.ok((colosseum.venueSupplyTimers?.lion ?? 0) > 0, 'Lion tamer walker must fill lion supply timer');
+  assert.equal(isReady(colosseum), true, 'Colosseum must become ready once both gladiator and lion walkers arrive');
+
+  // 4. Multi-venue fairness: one Actor Colony connected to two Theaters supplies both
+  const multi = createInitialGameState('tarraco');
+  multi.screen = 'playing';
+  multi.denarii = 50000;
+  const frz = multi.entryPoint.z;
+  const fy0 = frz - 16;
+  clearGrassPatch(multi, 10, fy0, 28, 14);
+  for (let x = 12; x <= 34; x++) assert.equal(placeBuilding(multi, 'road', x, fy0 + 8).ok, true);
+  for (let wx = 12; wx <= 13; wx++) {
+    const wh = placeBuilding(multi, 'house', wx, fy0 + 7).building!;
+    wh.houseTier = 9;
+    wh.residents = 56;
+  }
+  const colonyF = placeBuilding(multi, 'actor_colony', 15, fy0 + 7).building!;
+  const theater1 = placeBuilding(multi, 'theater', 18, fy0 + 5).building!;
+  const theater2 = placeBuilding(multi, 'theater', 26, fy0 + 5).building!;
+  const t1House = placeBuilding(multi, 'house', 21, fy0 + 7).building!;
+  t1House.houseTier = 3;
+  t1House.residents = 14;
+  colonyF.walkerCooldown = 0.05;
+  recomputeCityFields(multi);
+  allocateWorkforce(multi);
+  theater1.workers = BUILDINGS.theater.workersRequired;
+  theater2.workers = BUILDINGS.theater.workersRequired;
+  for (let i = 0; i < 600 && !(isReady(theater1) && isReady(theater2)); i++) {
+    stepSimulation(multi, 0.05);
+  }
+  assert.equal(isReady(theater1), true, 'Actor Colony must supply nearer Theater');
+  assert.equal(isReady(theater2), true, 'Actor Colony must also supply farther Theater once first is stocked');
+
+  // 5. Legacy save hydration preserves feederReady: true by seeding venueSupplyTimers
+  const legacyClone = JSON.parse(JSON.stringify(multi)) as GameState;
+  const legT1 = legacyClone.buildings.find((b) => b.id === theater1.id)!;
+  legT1.feederReady = true;
+  delete legT1.venueSupplyTimers;
+  const { json } = exportSaveFileJson(legacyClone, 'legacy-venue-supply');
+  const loaded = importSaveFileJson(json)!;
+  const loadedT1 = loaded.buildings.find((b) => b.id === theater1.id)!;
+  assert.equal(loadedT1.feederReady, true, 'Legacy ready venue must stay feederReady after hydration');
+  assert.ok((loadedT1.venueSupplyTimers?.actor ?? 0) > 0, 'Legacy ready venue must receive seeded supply timer');
+
+  // 6. Supply expiry clears feederReady and doorstep entertainmentCoverage
+  const t1Tile = multi.tiles[tileIndex(t1House.x, t1House.z, multi.gridSize)];
+  recomputeCityFields(multi);
+  assert.equal(t1Tile.entertainmentCoverage, true, 'Supplied Theater must grant doorstep entertainmentCoverage');
+  demolishTile(multi, colonyF.x, colonyF.z);
+  multi.walkers = [];
+  t1Tile.serviceTimers = undefined;
+  multi.speed = 4;
+  for (let i = 0; i < 1050; i++) {
+    theater1.fireRisk = 0;
+    theater1.collapseRisk = 0;
+    stepSimulation(multi, 0.05);
+  }
+  assert.equal(isReady(theater1), false, 'Theater feederReady must expire once supply timer runs out');
+  assert.equal(theater1.venueSupplyTimers, undefined, 'Expired venueSupplyTimers should be cleared');
+  // Clear residual patrol walkers/timers spawned while the Theater was still supplied to verify doorstep expiry
+  multi.walkers = [];
+  t1Tile.serviceTimers = undefined;
+  recomputeCityFields(multi);
+  assert.equal(t1Tile.entertainmentCoverage, false, 'Doorstep entertainmentCoverage must clear after supply expires');
+  for (let i = 0; i < 200; i++) {
+    theater1.fireRisk = 0;
+    theater1.collapseRisk = 0;
+    stepSimulation(multi, 0.05);
+  }
+  assert.equal(
+    t1Tile.entertainmentCoverage,
+    false,
+    'Expired Theater must not spawn new performers or restore entertainmentCoverage',
+  );
+});
+
+test('hydrateLoadedState repairs unbuilt blocked river mouths on legacy saves without overwriting buildings', () => {
+  const isNorthRiverConnectedToSea = (st: GameState) => {
+    const n = st.gridSize;
+    const visited = new Uint8Array(n * n);
+    const q: number[] = [];
+    for (let x = 0; x < n; x++) {
+      const idx = tileIndex(x, 0, n);
+      if (st.tiles[idx].terrain === 'water') {
+        visited[idx] = 1;
+        q.push(idx);
+      }
+    }
+    let head = 0;
+    while (head < q.length) {
+      const cur = q[head++];
+      const cx = cur % n;
+      const cz = (cur - cx) / n;
+      if (cz === n - 1) return true;
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cx + dx;
+        const nz = cz + dz;
+        if (nx < 0 || nz < 0 || nx >= n || nz >= n) continue;
+        const ni = tileIndex(nx, nz, n);
+        if (!visited[ni] && st.tiles[ni].terrain === 'water') {
+          visited[ni] = 1;
+          q.push(ni);
+        }
+      }
+    }
+    return false;
+  };
+
+  const st = createInitialGameState('tarraco');
+  st.screen = 'playing';
+  st.denarii = 50000;
+  const n = st.gridSize;
+  assert.equal(isNorthRiverConnectedToSea(st), true, 'Fresh Tarraco river must already connect to sea');
+
+  // Simulate an older save by restoring the 2-tile sandy coast bar across the Tarraco river mouth
+  // (find every z-row in the southern third that already contains coast tiles, and plug river gaps in x=8..28)
+  const blockedTiles: { x: number; z: number }[] = [];
+  for (let x = 8; x < 28; x++) {
+    for (let z = Math.floor(n * 0.75); z < n - 3; z++) {
+      const t = st.tiles[tileIndex(x, z, n)];
+      if (t.terrain !== 'water' || t.buildingId) continue;
+      // Only restore tiles inside the coastal beach band (coast exists to the left or right on the same row)
+      let nearCoast = false;
+      for (let dx = -4; dx <= 4; dx++) {
+        const nx = x + dx;
+        if (nx >= 0 && nx < n && st.tiles[tileIndex(nx, z, n)].terrain === 'coast') {
+          nearCoast = true;
+          break;
+        }
+      }
+      if (!nearCoast) continue;
+      t.terrain = 'coast';
+      t.elevation = 0.02;
+      blockedTiles.push({ x, z });
+    }
+  }
+  assert.ok(blockedTiles.length >= 2, 'Expected to block at least 2 river-mouth tiles to simulate legacy bar');
+  assert.equal(isNorthRiverConnectedToSea(st), false, 'Simulated legacy save must have severed river mouth');
+
+  // Variant A: unbuilt blocked bar is repaired automatically on load
+  const { json: jsonA } = exportSaveFileJson(st, 'legacy-blocked-river');
+  const loadedA = importSaveFileJson(jsonA)!;
+  assert.equal(isNorthRiverConnectedToSea(loadedA), true, 'Unbuilt legacy coast bar must be reopened on load');
+
+  // Variant B: a tile carrying a building/road on the coast bar is NEVER overwritten
+  const kept = blockedTiles[0];
+  const roadRes = placeBuilding(st, 'road', kept.x, kept.z);
+  assert.equal(roadRes.ok, true, 'Should be able to place a road on simulated coast tile');
+  const roadBuildingId = roadRes.building!.id;
+  const { json: jsonB } = exportSaveFileJson(st, 'legacy-built-river-bar');
+  const loadedB = importSaveFileJson(jsonB)!;
+  const loadedKept = loadedB.tiles[tileIndex(kept.x, kept.z, loadedB.gridSize)];
+  assert.equal(loadedKept.terrain, 'coast', 'Coast tile with a building must never be turned into water');
+  assert.equal(loadedKept.buildingId, roadBuildingId, 'Building on coast tile must remain intact');
+  assert.equal(isNorthRiverConnectedToSea(loadedB), true, 'Adjacent unbuilt bar tiles must still reopen the river mouth');
+});
+
+
+
+
 
 
 

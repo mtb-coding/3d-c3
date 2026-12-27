@@ -121,6 +121,17 @@ describe('Procedural Roman 3D building meshes', () => {
       const estate = createBuildingMesh('house', mat, tier, undefined, 0, 0, 2);
       assert.ok(countMeshes(estate) >= 35, `Merged 2x2 estate tier ${tier} should have >=35 meshes`);
     }
+    const villa10Count = countMeshes(createBuildingMesh('house', mat, 10, undefined, 0, 0, 2));
+    const villa11Count = countMeshes(createBuildingMesh('house', mat, 11, undefined, 0, 0, 2));
+    const palace12Count = countMeshes(createBuildingMesh('house', mat, 12, undefined, 0, 0, 2));
+    assert.ok(
+      villa11Count > villa10Count && palace12Count > villa11Count,
+      `2x2 Villa/Palace meshes should grow in complexity (got T10=${villa10Count}, T11=${villa11Count}, T12=${palace12Count})`,
+    );
+    const tier9As1x1 = countMeshes(createBuildingMesh('house', mat, 9, undefined, 0, 0, 1));
+    const tier9As2x2 = countMeshes(createBuildingMesh('house', mat, 9, undefined, 0, 0, 2));
+    assert.equal(tier9As2x2, tier9As1x1, 'Tier 9 with size=2 must not render as a 2x2 Small Villa');
+    assert.ok(tier9As2x2 < villa10Count, 'Tier 9 fallback must be distinct from 2x2 Small Villa');
   });
 
   it('builds 2×2 merged gardens & plazas, 12-bit reservoir sluices, and venueShow interior groups', () => {

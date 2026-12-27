@@ -289,16 +289,20 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                 building.type === 'hippodrome') && (
                 <div className="flex items-center justify-between font-mono-num">
                   <span className="text-[#b7aa94]">Performers</span>
-                  <span className={building.feederReady !== false ? 'text-[#7ac479] font-medium' : 'text-[#e0665e]'}>
-                    {building.feederReady !== false
+                  <span className={building.feederReady ? 'text-[#7ac479] font-medium' : 'text-[#e0665e]'}>
+                    {building.feederReady
                       ? 'Staging Shows'
                       : building.type === 'theater'
-                        ? 'Needs Actor Colony'
+                        ? 'Awaiting Actors (road)'
                         : building.type === 'amphitheater'
-                          ? 'Needs Actors/Gladiators'
+                          ? 'Awaiting Actors/Gladiators'
                           : building.type === 'colosseum'
-                            ? 'Needs Gladiators/Lions'
-                            : 'Needs Chariot Maker'}
+                            ? (building.venueSupplyTimers?.gladiator ?? 0) > 0
+                              ? 'Awaiting Lions (road)'
+                              : (building.venueSupplyTimers?.lion ?? 0) > 0
+                                ? 'Awaiting Gladiators (road)'
+                                : 'Needs Gladiators & Lions'
+                            : 'Awaiting Charioteers (road)'}
                   </span>
                 </div>
               )}

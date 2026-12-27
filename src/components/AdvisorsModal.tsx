@@ -256,7 +256,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
           (v) => v.workers > 0 && !v.feederReady,
         );
         if (unready.length > 0) {
-          return `${BUILDINGS[unready[0].type].name} awaits a staffed troupe feeder to stage shows.`;
+          return `${BUILDINGS[unready[0].type].name} awaits performers via road from a staffed training school.`;
         }
         if (theaters.length + amphitheaters.length + colosseums.length + hippodromes.length === 0) {
           return 'The people have no amusements. Build a Theater and Actor Colony.';
@@ -1317,7 +1317,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                   <span className="font-display font-bold uppercase text-[#e4bc69]">
                     Venues &amp; Performer Troupe Feeders
                   </span>
-                  <span className="text-[11px] text-[#b7aa94]">Venues require staffed feeders to stage shows</span>
+                  <span className="text-[11px] text-[#b7aa94]">Venues require performers delivered via road from staffed schools</span>
                 </div>
                 <div className="divide-y divide-[#4a3c2a] text-xs font-mono-num">
                   {[

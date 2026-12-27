@@ -392,6 +392,13 @@ export class RomanSceneController {
       rightArm: THREE.Object3D | null;
       cartWheelL: THREE.Object3D | null;
       cartWheelR: THREE.Object3D | null;
+      lionCompanion: THREE.Object3D | null;
+      lionLegFL: THREE.Object3D | null;
+      lionLegFR: THREE.Object3D | null;
+      lionLegBL: THREE.Object3D | null;
+      lionLegBR: THREE.Object3D | null;
+      lionHead: THREE.Object3D | null;
+      lionTail: THREE.Object3D | null;
     }
   >();
   private animalMeshes = new Map<
@@ -2638,9 +2645,21 @@ export class RomanSceneController {
       }
       const pos = gridToWorld(ship.x, ship.z, state.gridSize);
       const bob = Math.sin(elapsed * 2.1 + ship.x * 1.4) * 0.045;
+      let visualHeading =
+        typeof mesh.userData.visualHeading === 'number' ? mesh.userData.visualHeading : ship.heading;
+      const diff = Math.atan2(
+        Math.sin(ship.heading - visualHeading),
+        Math.cos(ship.heading - visualHeading),
+      );
+      visualHeading += diff * 0.18;
+      let bankRoll = typeof mesh.userData.bankRoll === 'number' ? mesh.userData.bankRoll : 0;
+      const targetBank = THREE.MathUtils.clamp(-diff * 0.55, -0.14, 0.14);
+      bankRoll += (targetBank - bankRoll) * 0.14;
+      mesh.userData.visualHeading = visualHeading;
+      mesh.userData.bankRoll = bankRoll;
       mesh.position.set(pos.x, -0.05 + bob, pos.z);
-      mesh.rotation.y = ship.heading;
-      mesh.rotation.z = Math.sin(elapsed * 1.8 + ship.z) * 0.05;
+      mesh.rotation.y = visualHeading;
+      mesh.rotation.z = Math.sin(elapsed * 1.8 + ship.z) * 0.05 + bankRoll;
     }
     for (const [id, mesh] of this.shipMeshes.entries()) {
       if (!seen.has(id)) {
@@ -2732,6 +2751,13 @@ export class RomanSceneController {
           rightArm: body?.getObjectByName('rightArm') ?? null,
           cartWheelL: body?.getObjectByName('cartWheelL') ?? null,
           cartWheelR: body?.getObjectByName('cartWheelR') ?? null,
+          lionCompanion: group.getObjectByName('lionCompanion') ?? null,
+          lionLegFL: group.getObjectByName('lionLegFL') ?? null,
+          lionLegFR: group.getObjectByName('lionLegFR') ?? null,
+          lionLegBL: group.getObjectByName('lionLegBL') ?? null,
+          lionLegBR: group.getObjectByName('lionLegBR') ?? null,
+          lionHead: group.getObjectByName('lionHead') ?? null,
+          lionTail: group.getObjectByName('lionTail') ?? null,
         };
         this.walkerDetailGroup.add(group);
         this.walkerMeshes.set(w.id, rec);
@@ -2771,6 +2797,25 @@ export class RomanSceneController {
           } else if (moving) {
             if (rec.cartWheelL) rec.cartWheelL.rotation.x = elapsed * 6;
             if (rec.cartWheelR) rec.cartWheelR.rotation.x = elapsed * 6;
+          }
+
+          if (rec.lionCompanion) {
+            const lionPhase = phase * 1.05 + 0.6;
+            const lionStride = moving ? Math.sin(lionPhase) * 0.52 : 0;
+            if (rec.lionLegFL) rec.lionLegFL.rotation.x = lionStride;
+            if (rec.lionLegBR) rec.lionLegBR.rotation.x = lionStride;
+            if (rec.lionLegFR) rec.lionLegFR.rotation.x = -lionStride;
+            if (rec.lionLegBL) rec.lionLegBL.rotation.x = -lionStride;
+            rec.lionCompanion.position.y = moving ? Math.abs(Math.sin(lionPhase)) * 0.032 : 0;
+            rec.lionCompanion.rotation.x = moving ? Math.sin(lionPhase * 2) * 0.04 : 0;
+            if (rec.lionHead) {
+              rec.lionHead.rotation.y = Math.sin(elapsed * 2.2 + w.x) * (moving ? 0.14 : 0.22);
+              rec.lionHead.rotation.x = moving ? Math.sin(lionPhase) * 0.06 : Math.sin(elapsed * 1.8) * 0.05;
+            }
+            if (rec.lionTail) {
+              rec.lionTail.rotation.y = Math.sin(elapsed * (moving ? 6.5 : 3.2) + w.z * 2.1) * 0.36;
+              rec.lionTail.rotation.x = Math.sin(elapsed * 3.0 + w.x) * 0.12;
+            }
           }
         }
       }

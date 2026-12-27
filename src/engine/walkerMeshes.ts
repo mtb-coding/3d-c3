@@ -44,7 +44,10 @@ const sharedGeos = {
   wreath: new THREE.TorusGeometry(0.105, 0.024, 6, 12),
   lionBody: new THREE.BoxGeometry(0.2, 0.16, 0.34),
   lionMane: new THREE.SphereGeometry(0.11, 8, 8),
+  lionSnout: new THREE.BoxGeometry(0.08, 0.065, 0.07),
   lionLeg: new THREE.CylinderGeometry(0.025, 0.022, 0.14, 6),
+  lionTail: new THREE.CylinderGeometry(0.012, 0.016, 0.2, 5),
+  lionTailTuft: new THREE.SphereGeometry(0.028, 6, 5),
 };
 
 sharedGeos.shadowDisc.rotateX(-Math.PI / 2);
@@ -156,6 +159,10 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
   shadow.position.y = 0.03;
   if (role === 'siege_ram') shadow.scale.set(2.3, 1, 2.7);
   else if (role === 'cart_pusher' || role === 'merchant') shadow.scale.set(1.3, 1, 1.85);
+  else if (role === 'lion_tamer') {
+    shadow.scale.set(1.0, 1, 1.55);
+    shadow.position.z = -0.2;
+  }
   root.add(shadow);
 
   const bodyGroup = new THREE.Group();
@@ -455,21 +462,55 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
     whip.rotation.x = 0.45;
     rightArm.add(whip);
 
-    // Articulated mini golden lion companion
+    // Articulated mini golden lion companion (attached to root so gait bobs independently of tamer)
     const lion = new THREE.Group();
+    lion.name = 'lionCompanion';
     lion.position.set(0, 0.0, -0.44);
     const lBody = new THREE.Mesh(sharedGeos.lionBody, mat.gold);
     lBody.position.y = 0.19;
     lBody.castShadow = true;
+    lion.add(lBody);
+
+    const lionHead = new THREE.Group();
+    lionHead.name = 'lionHead';
+    lionHead.position.set(0, 0.24, 0.16);
     const lMane = new THREE.Mesh(sharedGeos.lionMane, mat.terracotta);
-    lMane.position.set(0, 0.24, 0.16);
-    lion.add(lBody, lMane);
-    for (const [lx, lz] of [[-0.07, 0.11], [0.07, 0.11], [-0.07, -0.11], [0.07, -0.11]]) {
+    lMane.castShadow = true;
+    const lSnout = new THREE.Mesh(sharedGeos.lionSnout, mat.gold);
+    lSnout.position.set(0, -0.02, 0.085);
+    lSnout.castShadow = true;
+    lionHead.add(lMane, lSnout);
+    lion.add(lionHead);
+
+    const legSpecs: [string, number, number][] = [
+      ['lionLegFL', -0.07, 0.11],
+      ['lionLegFR', 0.07, 0.11],
+      ['lionLegBL', -0.07, -0.11],
+      ['lionLegBR', 0.07, -0.11],
+    ];
+    for (const [legName, lx, lz] of legSpecs) {
+      const legPivot = new THREE.Group();
+      legPivot.name = legName;
+      legPivot.position.set(lx, 0.15, lz);
       const lLeg = new THREE.Mesh(sharedGeos.lionLeg, mat.gold);
-      lLeg.position.set(lx, 0.08, lz);
-      lion.add(lLeg);
+      lLeg.position.y = -0.07;
+      lLeg.castShadow = true;
+      legPivot.add(lLeg);
+      lion.add(legPivot);
     }
-    bodyGroup.add(lion);
+
+    const lionTail = new THREE.Group();
+    lionTail.name = 'lionTail';
+    lionTail.position.set(0, 0.22, -0.16);
+    const tailShaft = new THREE.Mesh(sharedGeos.lionTail, mat.gold);
+    tailShaft.position.set(0, 0.04, -0.08);
+    tailShaft.rotation.x = -0.65;
+    const tailTuft = new THREE.Mesh(sharedGeos.lionTailTuft, mat.terracotta);
+    tailTuft.position.set(0, 0.11, -0.16);
+    lionTail.add(tailShaft, tailTuft);
+    lion.add(lionTail);
+
+    root.add(lion);
   } else if (role === 'festival_dancer') {
     const hair = new THREE.Mesh(sharedGeos.hairCap, hairDarkMat);
     hair.position.y = 0.74;

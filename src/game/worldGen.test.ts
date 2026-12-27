@@ -87,4 +87,96 @@ describe('World generation & coordinate helpers', () => {
       assert.equal(sb.tiles.length, mapSize * mapSize);
     }
   });
+
+  it('connects all rivers continuously through the coastal band into the sea', () => {
+    const getWaterComponents = (st: ReturnType<typeof createInitialGameState>) => {
+      const n = st.gridSize;
+      const visited = new Uint8Array(n * n);
+      const comps: { touchesN: boolean; touchesS: boolean; touchesW: boolean; touchesE: boolean; size: number }[] = [];
+      for (let z = 0; z < n; z++) {
+        for (let x = 0; x < n; x++) {
+          const idx = tileIndex(x, z, n);
+          if (visited[idx] || st.tiles[idx].terrain !== 'water') continue;
+          const q = [idx];
+          visited[idx] = 1;
+          let head = 0;
+          let touchesN = false;
+          let touchesS = false;
+          let touchesW = false;
+          let touchesE = false;
+          while (head < q.length) {
+            const cur = q[head++];
+            const cx = cur % n;
+            const cz = (cur - cx) / n;
+            if (cz === 0) touchesN = true;
+            if (cz === n - 1) touchesS = true;
+            if (cx === 0) touchesW = true;
+            if (cx === n - 1) touchesE = true;
+            for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+              const nx = cx + dx;
+              const nz = cz + dz;
+              if (nx < 0 || nz < 0 || nx >= n || nz >= n) continue;
+              const ni = tileIndex(nx, nz, n);
+              if (!visited[ni] && st.tiles[ni].terrain === 'water') {
+                visited[ni] = 1;
+                q.push(ni);
+              }
+            }
+          }
+          comps.push({ touchesN, touchesS, touchesW, touchesE, size: q.length });
+        }
+      }
+      return comps;
+    };
+
+    for (const scenId of ['tarraco', 'massilia', 'lutetia', 'alexandria_nova'] as const) {
+      const st = createInitialGameState(scenId);
+      const comps = getWaterComponents(st);
+      const northComps = comps.filter((c) => c.touchesN);
+      assert.ok(northComps.length >= 1, `${scenId} must have at least one river touching the north edge`);
+      for (const c of northComps) {
+        assert.equal(c.touchesS, true, `${scenId}: north river component (size=${c.size}) must reach the southern sea`);
+      }
+      if (scenId === 'tarraco' || scenId === 'lutetia') {
+        const inlandLakes = comps.filter((c) => !c.touchesN && !c.touchesS && !c.touchesW && !c.touchesE);
+        assert.ok(inlandLakes.length >= 1, `${scenId} inland lake must remain separate from the sea`);
+      }
+    }
+
+    const londinium = createInitialGameState('londinium');
+    const lComps = getWaterComponents(londinium);
+    assert.ok(
+      lComps.some((c) => c.touchesW && c.touchesE && !c.touchesS),
+      'londinium Thames must connect West edge to East edge independently of the southern coast',
+    );
+
+    const sandboxConfigs = [
+      { biome: 'mediterranean' as const, mapSize: 64 as const, seed: 7741 },
+      { biome: 'northern' as const, mapSize: 80 as const, seed: 99 },
+      { biome: 'arid' as const, mapSize: 96 as const, seed: 1234 },
+      { biome: 'mediterranean' as const, mapSize: 96 as const, seed: 54321 },
+    ];
+    for (const cfg of sandboxConfigs) {
+      const sb = createInitialGameState('sandbox', {
+        ...cfg,
+        startingDenarii: 10000,
+        threatLevel: 'peaceful',
+        disasters: 'off',
+      });
+      const comps = getWaterComponents(sb);
+      const northComps = comps.filter((c) => c.touchesN);
+      assert.ok(northComps.length >= 1, `sandbox-${cfg.mapSize}-${cfg.seed} must have a north river`);
+      for (const c of northComps) {
+        assert.equal(
+          c.touchesS,
+          true,
+          `sandbox-${cfg.mapSize}-${cfg.seed} river must connect 4-directionally to the southern sea`,
+        );
+      }
+      assert.ok(
+        comps.some((c) => !c.touchesN && !c.touchesS && !c.touchesW && !c.touchesE),
+        `sandbox-${cfg.mapSize}-${cfg.seed} inland lake must remain isolated`,
+      );
+    }
+  });
 });
