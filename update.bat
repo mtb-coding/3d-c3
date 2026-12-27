@@ -84,7 +84,7 @@ if !ERRORLEVEL! NEQ 0 (
 )
 
 set "META_CMD=%TEMP%\3d-c3-meta-%RANDOM%.cmd"
-node -e "const fs=require('fs'),c=require('crypto');const r=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const tag=String(r.tag_name||'').trim();if(!tag)process.exit(2);const lat=tag.replace(/^v/i,'');let cur='0.0.0',hash='';try{const raw=fs.readFileSync('package.json','utf8');cur=String(JSON.parse(raw).version||'0.0.0');hash=c.createHash('sha256').update(raw).digest('hex');}catch{}const cmp=(a,b)=>{const pa=a.split('.').map(n=>parseInt(n,10)||0),pb=b.split('.').map(n=>parseInt(n,10)||0);for(let i=0;i<Math.max(pa.length,pb.length);i++){if((pa[i]||0)!==(pb[i]||0))return (pa[i]||0)>(pb[i]||0)?1:-1;}return 0;};const newer=cmp(lat,cur)>0?'1':'0';fs.writeFileSync(process.argv[2],['set \"CURRENT_VER='+cur+'\"','set \"LATEST_TAG='+tag+'\"','set \"LATEST_VER='+lat+'\"','set \"IS_NEWER='+newer+'\"','set \"PKG_HASH_BEFORE='+hash+'\"'].join('\r\n')+'\r\n','utf8');" "!REL_JSON!" "!META_CMD!"
+node -e "const fs=require('fs'),c=require('crypto');const r=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const tag=String(r.tag_name||'').trim();if(tag==='')process.exit(2);const lat=tag.replace(/^v/i,'');let cur='0.0.0',hash='';try{const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));cur=String(pkg.version||'0.0.0');hash=c.createHash('sha256').update(JSON.stringify({d:pkg.dependencies||{},dd:pkg.devDependencies||{}})).digest('hex');}catch{}const cmp=(a,b)=>{const pa=a.split('.').map(n=>parseInt(n,10)||0),pb=b.split('.').map(n=>parseInt(n,10)||0);for(let i=0;i<Math.max(pa.length,pb.length);i++){const d=(pa[i]||0)-(pb[i]||0);if(d)return d>0?1:-1;}return 0;};const newer=cmp(lat,cur)>0?'1':'0';fs.writeFileSync(process.argv[2],['set \"CURRENT_VER='+cur+'\"','set \"LATEST_TAG='+tag+'\"','set \"LATEST_VER='+lat+'\"','set \"IS_NEWER='+newer+'\"','set \"PKG_HASH_BEFORE='+hash+'\"'].join('\r\n')+'\r\n','utf8');" "!REL_JSON!" "!META_CMD!"
 set "META_RC=!ERRORLEVEL!"
 del /f /q "!REL_JSON!" >nul 2>nul
 if !META_RC! NEQ 0 (
@@ -159,7 +159,7 @@ if !RC_CODE! GEQ 8 (
 set "NEED_INSTALL=0"
 if not exist "node_modules\.bin\vite.cmd" if not exist "node_modules\vite\bin\vite.js" set "NEED_INSTALL=1"
 if "!NEED_INSTALL!"=="0" (
-    for /f "delims=" %%H in ('node -e "const fs=require('fs'),c=require('crypto');console.log(c.createHash('sha256').update(fs.readFileSync('package.json','utf8')).digest('hex'));"') do set "PKG_HASH_AFTER=%%H"
+    for /f "delims=" %%H in ('node -e "const fs=require('fs'),c=require('crypto');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));console.log(c.createHash('sha256').update(JSON.stringify({d:pkg.dependencies||{},dd:pkg.devDependencies||{}})).digest('hex'));"') do set "PKG_HASH_AFTER=%%H"
     if not "!PKG_HASH_AFTER!"=="!PKG_HASH_BEFORE!" set "NEED_INSTALL=1"
 )
 
