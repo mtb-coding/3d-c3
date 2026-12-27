@@ -339,4 +339,71 @@ describe('Procedural Roman 3D building meshes', () => {
     assert.ok(cornerBox.min.x >= -0.721, `SE corner closed west curb must not protrude: ${cornerBox.min.x}`);
     assert.ok(cornerBox.min.z >= -0.721, `SE corner closed north curb must not protrude: ${cornerBox.min.z}`);
   });
+
+  it('connects gladiator_school front arch gate flush to both the west barracks wing and east compound wall', () => {
+    const g = createBuildingMesh('gladiator_school', mat, 1, undefined, 0, 0, 2);
+    g.updateMatrixWorld(true);
+    const meshes: { mesh: THREE.Mesh; box: THREE.Box3; size: THREE.Vector3 }[] = [];
+    g.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const box = new THREE.Box3().setFromObject(obj);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        meshes.push({ mesh: obj, box, size });
+      }
+    });
+
+    const archWall = meshes.find((m) => m.mesh.geometry instanceof THREE.ExtrudeGeometry);
+    assert.ok(archWall, 'Expected ExtrudeGeometry front arch gate wall on gladiator_school');
+
+    // West barracks wing: travertine box on the left side (min.x < -1.8, size.z > 2.5)
+    const westWing = meshes.find(
+      (m) =>
+        m.mesh.material === mat.travertine &&
+        m.box.min.x < -1.8 &&
+        m.size.z > 2.5 &&
+        m.size.y > 1.0,
+    );
+    assert.ok(westWing, 'Expected travertine west barracks wing');
+
+    // SE corner pier: travertine pier near (1.96, *, 1.90) connecting front arch wall and east wall
+    const sePier = meshes.find(
+      (m) =>
+        m.mesh.material === mat.travertine &&
+        m.box.min.x > 1.7 &&
+        m.box.max.x > 2.05 &&
+        m.box.max.z > 2.0 &&
+        m.size.x < 0.5 &&
+        m.size.z < 0.5,
+    );
+    assert.ok(sePier, 'Expected SE corner pier anchoring the front arch gate to the east compound wall');
+
+    // East perimeter wall: travertine wall running along the right side (min.x > 1.7, size.z > 2.0)
+    const eastWall = meshes.find(
+      (m) =>
+        m.mesh.material === mat.travertine &&
+        m.box.min.x > 1.7 &&
+        m.size.z > 2.0 &&
+        m.size.y > 0.9,
+    );
+    assert.ok(eastWall, 'Expected east compound wall');
+
+    // Verify zero gaps: arch wall overlaps west wing on the left and SE pier on the right, and east wall overlaps SE pier
+    assert.ok(
+      archWall.box.min.x < westWing.box.max.x,
+      `Front arch gate left edge (${archWall.box.min.x.toFixed(3)}) must embed into west wing (${westWing.box.max.x.toFixed(3)})`,
+    );
+    assert.ok(
+      archWall.box.max.z <= westWing.box.max.z + 0.03,
+      `Front arch gate Z (${archWall.box.max.z.toFixed(3)}) must sit flush with west wing front (${westWing.box.max.z.toFixed(3)})`,
+    );
+    assert.ok(
+      archWall.box.max.x > sePier.box.min.x,
+      `Front arch gate right edge (${archWall.box.max.x.toFixed(3)}) must embed into SE corner pier (${sePier.box.min.x.toFixed(3)})`,
+    );
+    assert.ok(
+      eastWall.box.max.z > sePier.box.min.z,
+      `East compound wall front (${eastWall.box.max.z.toFixed(3)}) must embed into SE corner pier (${sePier.box.min.z.toFixed(3)})`,
+    );
+  });
 });

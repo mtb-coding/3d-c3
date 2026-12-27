@@ -399,7 +399,14 @@ export default function App() {
       const snap = captureUndoSnapshot(st, 'Clear Area');
       let cleared = 0;
       let totalRefund = 0;
-      for (const pt of tiles) {
+      const isRoadTile = (pt: { x: number; z: number }): boolean => {
+        const bid = st.tiles[pt.z * st.gridSize + pt.x]?.buildingId;
+        if (!bid) return false;
+        const b = st.buildings.find((item) => item.id === bid);
+        return Boolean(b && (b.type === 'road' || b.type === 'plaza' || b.type === 'bridge' || b.type === 'roadblock'));
+      };
+      const orderedTiles = [...tiles].sort((a, b) => Number(isRoadTile(a)) - Number(isRoadTile(b)));
+      for (const pt of orderedTiles) {
         const res = demolishTile(st, pt.x, pt.z);
         if (res.ok) {
           cleared += 1;

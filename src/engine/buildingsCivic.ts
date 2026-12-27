@@ -2029,17 +2029,22 @@ export function buildCivicBuildingMesh(
       g.add(box(span - 0.3, 1.38, 1.18, mat.brickRed, 0, 0.87, -1.46));
       g.add(pitchedRoof(span - 0.14, 0.48, 1.34, mat.terracottaDark, 1.56, 0, -1.46, 0, mat.stoneDark));
       addWindowRow(g, mat, 4, 2.8, 1.12, -0.87, 'z+', 0.24, 0.3);
-      g.add(box(1.12, 1.24, 2.74, mat.travertine, -1.52, 0.8, 0.44));
-      g.add(pitchedRoof(1.28, 0.42, 2.88, mat.terracottaDark, 1.42, -1.52, 0.44, 0, mat.stoneDark));
-      // Perimeter compound wall + arched entrance gate
-      g.add(romanArchWall(2.6, 1.06, 0.28, 0.96, 0.8, mat.travertine, 0.42, 0.18, 1.98, 0));
-      g.add(box(0.28, 1.02, 2.88, mat.travertine, 1.96, 0.69, 0.56));
-      // Crimson gladiator shield rack & banners
+      g.add(box(1.12, 1.24, 2.96, mat.travertine, -1.52, 0.8, 0.55));
+      g.add(pitchedRoof(1.28, 0.42, 3.08, mat.terracottaDark, 1.42, -1.52, 0.55, 0, mat.stoneDark));
+      // Perimeter compound wall + arched entrance gate anchored cleanly into West wing and SE corner pier
+      g.add(romanArchWall(2.9, 1.06, 0.28, 0.96, 0.8, mat.travertine, 0.41, 0.18, 1.9, 0));
+      g.add(box(2.76, 0.06, 0.32, mat.stoneDark, 0.41, 1.27, 1.9));
+      g.add(box(0.28, 1.06, 2.72, mat.travertine, 1.96, 0.71, 0.46));
+      g.add(box(0.32, 0.06, 2.62, mat.stoneDark, 1.96, 1.27, 0.43));
+      // SE compound corner pier joining front gate wall and east perimeter wall seamlessly
+      g.add(box(0.34, 1.12, 0.34, mat.travertine, 1.96, 0.74, 1.9));
+      g.add(box(0.4, 0.08, 0.4, mat.stoneDark, 1.96, 1.34, 1.9));
+      // Crimson gladiator shield rack & banners flanking the arched gate
       for (let i = 0; i < 3; i++) {
         g.add(cyl(0.2, 0.2, 0.06, 8, mat.crimson, -0.84, 0.58, -0.24 + i * 0.56));
       }
-      addBanner(g, mat, -0.24, 0.18, 2.08, 1.62, mat.crimson);
-      addBanner(g, mat, 1.08, 0.18, 2.08, 1.62, mat.crimson);
+      addBanner(g, mat, -0.27, 0.18, 2.08, 1.62, mat.crimson);
+      addBanner(g, mat, 1.09, 0.18, 2.08, 1.62, mat.crimson);
       return g;
     }
 

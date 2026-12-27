@@ -559,6 +559,51 @@ export function withdrawFromStorage(state: GameState, res: ResourceId, amount: n
   return taken;
 }
 
+export const MARKET_GOOD_RESOURCES: ResourceId[] = ['pottery', 'furniture', 'olive_oil', 'wine'];
+export const MARKET_ALL_RESOURCES: ResourceId[] = [...FOOD_RESOURCES, ...MARKET_GOOD_RESOURCES];
+
+export function getMarketFoodTotal(b: BuildingEntity): number {
+  if (b.type !== 'market' || !b.localInventory) return 0;
+  let total = 0;
+  for (const r of FOOD_RESOURCES) total += b.localInventory[r] ?? 0;
+  return total;
+}
+
+export function getMarketGoodsTotal(b: BuildingEntity): number {
+  if (b.type !== 'market' || !b.localInventory) return 0;
+  let total = 0;
+  for (const r of MARKET_GOOD_RESOURCES) total += b.localInventory[r] ?? 0;
+  return total;
+}
+
+export function hasMarketStock(b: BuildingEntity): boolean {
+  if (b.type !== 'market' || b.onFire || !b.localInventory) return false;
+  return MARKET_ALL_RESOURCES.some((r) => (b.localInventory?.[r] ?? 0) >= 1);
+}
+
+/** Withdraw strictly from a specific Granary, Warehouse, or Harbor's localInventory without touching remote storage. */
+export function withdrawFromSpecificStorage(
+  state: GameState,
+  storageBuilding: BuildingEntity,
+  res: ResourceId,
+  amount: number,
+): number {
+  if (
+    storageBuilding.onFire ||
+    (storageBuilding.type !== 'granary' && storageBuilding.type !== 'warehouse' && storageBuilding.type !== 'harbor')
+  ) {
+    return 0;
+  }
+  const avail = storageBuilding.localInventory?.[res] ?? 0;
+  const taken = Math.min(avail, state.stockpile[res] ?? 0, Math.max(0, amount));
+  if (taken <= 0) return 0;
+  if (storageBuilding.localInventory) {
+    storageBuilding.localInventory[res] = Math.max(0, avail - taken);
+  }
+  state.stockpile[res] = Math.max(0, (state.stockpile[res] ?? 0) - taken);
+  return taken;
+}
+
 export function isBuildingAdjacentToWater(state: GameState, b: BuildingEntity): boolean {
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
   const n = state.gridSize;
@@ -962,7 +1007,9 @@ export function recomputeCityFields(state: GameState): void {
               if (b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') {
                 tile.grandEntertainmentCoverage = true;
               }
-            } else if (b.type === 'market') tile.marketCoverage = true;
+            } else if (b.type === 'market') {
+              if (hasMarketStock(b)) tile.marketCoverage = true;
+            }
           }
         }
       }
@@ -1929,7 +1976,7 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
   }
   const b = state.buildings[idx];
   if (b.type === 'house' && b.residents > 0) {
-    spawnEmigrantsFromBuilding(state, b, b.residents);
+    spawnEmigrantsFromBuilding(state, b, b.residents, 40);
   }
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
   const refundMult = b.type === 'garden' || b.type === 'plaza' ? sz * sz : 1;
@@ -1985,8 +2032,8 @@ export const MAX_LABOR_WALK_STEPS = 44;
 export const HOUSE_DOWNGRADE_GRACE_SEC = 12;
 export const HOUSE_DOWNGRADE_CASCADE_SEC = 6;
 
-export function getMaxLaborWalkSteps(gridSize: number): number {
-  return gridSize >= 96 ? 66 : gridSize >= 80 ? 55 : MAX_LABOR_WALK_STEPS;
+export function getMaxLaborWalkSteps(_gridSize?: number): number {
+  return MAX_LABOR_WALK_STEPS;
 }
 
 /**
@@ -2446,11 +2493,38 @@ function findReachableOpenHouse(
   return { target: firstVacant ?? firstOpen, hasVacant: firstVacant !== null, openSlots };
 }
 
-function spawnEmigrantsFromBuilding(state: GameState, b: BuildingEntity, count: number): void {
+function findNearestRoadForHouse(state: GameState, b: BuildingEntity, maxRadius = 2): { x: number; z: number } | null {
+  const direct = getAdjacentRoadsForBuilding(state, b, false);
+  if (direct.length > 0) return direct[0];
+  const sz = b.size ?? 1;
+  const cx = b.x + (sz - 1) * 0.5;
+  const cz = b.z + (sz - 1) * 0.5;
+  const byId = new Map<string, BuildingEntity>();
+  for (const item of state.buildings) byId.set(item.id, item);
+  let best: { x: number; z: number } | null = null;
+  let bestDist = Infinity;
+  for (let gz = b.z - maxRadius; gz <= b.z + sz - 1 + maxRadius; gz++) {
+    for (let gx = b.x - maxRadius; gx <= b.x + sz - 1 + maxRadius; gx++) {
+      if (!inBounds(gx, gz, state.gridSize)) continue;
+      const bid = state.tiles[tileIndex(gx, gz, state.gridSize)].buildingId;
+      if (!bid) continue;
+      const nb = byId.get(bid);
+      if (!nb || !isWalkableRoadType(nb.type)) continue;
+      const d = Math.hypot(gx - cx, gz - cz);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: gx, z: gz };
+      }
+    }
+  }
+  return best;
+}
+
+function spawnEmigrantsFromBuilding(state: GameState, b: BuildingEntity, count: number, maxActive = 16): void {
   if (count <= 0) return;
   const activeEmigrants = state.walkers.filter((w) => w.role === 'emigrant' && !w.koTimer).length;
-  if (activeEmigrants >= 16) return;
-  const road = getAdjacentRoadsForBuilding(state, b, false)[0] ?? { x: b.x, z: b.z };
+  if (activeEmigrants >= maxActive) return;
+  const road = findNearestRoadForHouse(state, b, 2) ?? { x: b.x, z: b.z };
   const xp = state.exitPoint ?? { x: state.gridSize - 1, z: Math.round(state.gridSize * 0.48) };
   spawnWalker(state, 'emigrant', road.x, road.z, null, {
     speed: 2.6,
@@ -2466,6 +2540,53 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
   const gz = Math.round(w.z);
   const respectBlocks = !w.feederType && ROADBLOCK_FILTERED_ROLES.includes(w.role);
   const adj = getAdjacentRoads(state, gx, gz, respectBlocks);
+
+  // Emigrants follow connected roads via BFS toward exitPoint, and walk overland toward the exit
+  // if spawned off-road (e.g. demolished back-row/isolated house) or on a disconnected road stub.
+  if (w.role === 'emigrant') {
+    const xp = state.exitPoint ?? { x: state.gridSize - 1, z: Math.round(state.gridSize * 0.48) };
+    if (Math.hypot(gx - xp.x, gz - xp.z) <= 2.2) return null;
+    const byId = new Map<string, BuildingEntity>();
+    for (const b of state.buildings) byId.set(b.id, b);
+    if (adj.length > 0) {
+      const roadStep = findNextRoadStepBfs(
+        state,
+        gx,
+        gz,
+        (rx, rz) => Math.max(Math.abs(rx - xp.x), Math.abs(rz - xp.z)) <= 2,
+        state.gridSize * 3,
+        byId,
+      );
+      if (roadStep) return roadStep;
+    }
+    const dirs = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    let bestStep: { x: number; z: number } | null = null;
+    let bestScore = Infinity;
+    for (const [dx, dz] of dirs) {
+      const nx = gx + dx;
+      const nz = gz + dz;
+      if (!inBounds(nx, nz, state.gridSize)) continue;
+      const t = state.tiles[tileIndex(nx, nz, state.gridSize)];
+      const nb = t.buildingId ? byId.get(t.buildingId) : undefined;
+      const isRoad = Boolean(nb && isWalkableRoadType(nb.type));
+      const blockedTerrain = !isRoad && (t.terrain === 'water' || t.terrain === 'rock' || t.terrain === 'cliff');
+      const backtrackPenalty = nx === w.prevX && nz === w.prevZ ? 1.5 : 0;
+      const terrainPenalty = blockedTerrain ? 12 : 0;
+      const roadBonus = isRoad ? -0.35 : 0;
+      const score = Math.hypot(nx - xp.x, nz - xp.z) + backtrackPenalty + terrainPenalty + roadBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        bestStep = { x: nx, z: nz };
+      }
+    }
+    return bestStep;
+  }
+
   if (adj.length === 0) return null;
   const nonBacktrack = adj.filter((r) => !(r.x === w.prevX && r.z === w.prevZ));
   const pool = nonBacktrack.length > 0 ? nonBacktrack : adj;
@@ -2524,8 +2645,8 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
     );
   }
 
-  // True road-graph BFS steering for Immigrants & fleeing Emigrants (ignores roadblocks)
-  if (w.role === 'immigrant' || w.role === 'emigrant') {
+  // True road-graph BFS steering for Immigrants (ignores roadblocks)
+  if (w.role === 'immigrant') {
     const byId = new Map<string, BuildingEntity>();
     for (const b of state.buildings) byId.set(b.id, b);
     const maxSteps = state.gridSize * 3;
@@ -2533,18 +2654,7 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
       Math.max(0, hx - rx, rx - (hx + sz - 1)) <= 2 &&
       Math.max(0, hz - rz, rz - (hz + sz - 1)) <= 2;
 
-    if (w.role === 'emigrant') {
-      const xp = state.exitPoint ?? { x: state.gridSize - 1, z: Math.round(state.gridSize * 0.48) };
-      const step = findNextRoadStepBfs(
-        state,
-        gx,
-        gz,
-        (rx, rz) => Math.max(Math.abs(rx - xp.x), Math.abs(rz - xp.z)) <= 2,
-        maxSteps,
-        byId,
-      );
-      if (step) return step;
-    } else {
+    {
       let destHouse = w.destBuildingId ? byId.get(w.destBuildingId) : undefined;
       const destStillOpen =
         destHouse &&
@@ -2950,42 +3060,81 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
     }
   }
 
-  // Complete Market Buyer pickup from Granary/Warehouse into the home Market's local stall inventory
-  if (w.role === 'market_buyer' && w.destX !== undefined && w.destZ !== undefined) {
-    const destB = w.destBuildingId
-      ? state.buildings.find((tb) => tb.id === w.destBuildingId && !tb.onFire)
-      : null;
-    const arrived = destB
-      ? isRoadTileAdjacentToBuilding(gx, gz, destB)
-      : Math.hypot(gx - w.destX, gz - w.destZ) <= 2.2;
-    if (arrived) {
-      const homeMarket = w.homeBuildingId
-        ? state.buildings.find((mb) => mb.id === w.homeBuildingId && mb.type === 'market')
+  // Authentic Market Buyer round-trip: walk to target Granary/Warehouse, withdraw strictly from its stock,
+  // carry provisions back along the road to homeMarket, and deposit only on physical return!
+  if (w.role === 'market_buyer') {
+    if (w.destX !== undefined && w.destZ !== undefined) {
+      const destB = w.destBuildingId
+        ? state.buildings.find((tb) => tb.id === w.destBuildingId && !tb.onFire)
         : null;
-      if (homeMarket) {
-        homeMarket.localInventory ??= {};
-        for (const fRes of FOOD_RESOURCES) {
-          const cur = homeMarket.localInventory[fRes] ?? 0;
-          if (cur < 10) {
-            const pulled = withdrawFromStorage(state, fRes, Math.min(10, 16 - cur));
-            if (pulled > 0) {
-              homeMarket.localInventory[fRes] = cur + pulled;
+      const arrived = destB
+        ? isRoadTileAdjacentToBuilding(gx, gz, destB)
+        : Math.hypot(gx - w.destX, gz - w.destZ) <= 2.2;
+      if (arrived) {
+        const homeMarket = w.homeBuildingId
+          ? state.buildings.find((mb) => mb.id === w.homeBuildingId && mb.type === 'market' && !mb.onFire)
+          : null;
+        if (w.state === 'returning') {
+          if (homeMarket && w.carryingBundle) {
+            const wasStocked = hasMarketStock(homeMarket);
+            homeMarket.localInventory ??= {};
+            for (const [resKey, qty] of Object.entries(w.carryingBundle) as [ResourceId, number][]) {
+              if (qty > 0) {
+                homeMarket.localInventory[resKey] = (homeMarket.localInventory[resKey] ?? 0) + qty;
+              }
+            }
+            if (!wasStocked && hasMarketStock(homeMarket)) {
+              recomputeCityFields(state);
+              homeMarket.walkerCooldown = Math.min(homeMarket.walkerCooldown, 0.5);
             }
           }
+          w.carryingBundle = undefined;
+          w.carryingAmount = 0;
+          w.stepsRemaining = 0;
+          return;
         }
-        for (const gRes of ['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]) {
-          const cur = homeMarket.localInventory[gRes] ?? 0;
-          if (cur < 6) {
-            const pulled = withdrawFromStorage(state, gRes, Math.min(6, 12 - cur));
-            if (pulled > 0) {
-              homeMarket.localInventory[gRes] = cur + pulled;
+        // Outbound arrival at target Granary/Warehouse: pull ONLY from destB.localInventory and return to homeMarket
+        if (homeMarket && destB && (destB.type === 'granary' || destB.type === 'warehouse')) {
+          const bundle: Partial<Record<ResourceId, number>> = {};
+          let totalPicked = 0;
+          for (const fRes of FOOD_RESOURCES) {
+            const cur = homeMarket.localInventory?.[fRes] ?? 0;
+            if (cur < 10) {
+              const pulled = withdrawFromSpecificStorage(state, destB, fRes, Math.min(10, 16 - cur));
+              if (pulled > 0) {
+                bundle[fRes] = pulled;
+                totalPicked += pulled;
+              }
             }
           }
+          for (const gRes of MARKET_GOOD_RESOURCES) {
+            const cur = homeMarket.localInventory?.[gRes] ?? 0;
+            if (cur < 6) {
+              const pulled = withdrawFromSpecificStorage(state, destB, gRes, Math.min(6, 12 - cur));
+              if (pulled > 0) {
+                bundle[gRes] = pulled;
+                totalPicked += pulled;
+              }
+            }
+          }
+          if (totalPicked > 0) {
+            const mOff = ((homeMarket.size ?? BUILDINGS.market.footprint ?? 2) - 1) * 0.5;
+            w.state = 'returning';
+            w.carryingBundle = bundle;
+            w.carryingAmount = totalPicked;
+            w.destBuildingId = homeMarket.id;
+            w.destX = homeMarket.x + mOff;
+            w.destZ = homeMarket.z + mOff;
+            w.stepsRemaining = Math.max(24, MAX_LOGISTICS_WALK_STEPS + 20);
+            w.thought = 'Carrying fresh provisions back to the Market stall.';
+            return;
+          }
         }
+        w.stepsRemaining = 0;
+        return;
       }
-      w.stepsRemaining = 0;
-      return;
     }
+    return;
   }
 
   // School-to-venue performer delivery: refill venue supply timer on arrival and never grant en-route coverage
@@ -3027,8 +3176,11 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
     (homeBuilding
       ? GRAND_ENTERTAINMENT_VENUE_TYPES.has(homeBuilding.type)
       : w.role === 'gladiator' || w.role === 'lion_tamer');
-  if (w.role === 'market_trader') refreshTileServiceTimer(state, gx, gz, 'market', 220);
-  else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', 190);
+  if (w.role === 'market_trader') {
+    if (homeBuilding && hasMarketStock(homeBuilding)) {
+      refreshTileServiceTimer(state, gx, gz, 'market', 220);
+    }
+  } else if (w.role === 'priest') refreshTileServiceTimer(state, gx, gz, 'religion', 190);
   else if (w.role === 'bath_attendant') refreshTileServiceTimer(state, gx, gz, 'bath', 190);
   else if (w.role === 'doctor') {
     if (homeBuilding?.type === 'barber') refreshTileServiceTimer(state, gx, gz, 'barber', 190);
@@ -3173,17 +3325,18 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
           state.ledger.taxIncome += collected;
         }
       } else if (w.role === 'market_trader' && b.type === 'house' && b.houseTier >= 1) {
-        // Pull from home Market's local stall inventory first (falling back to global storage)
-        const takeFromMarketOrStorage = (res: ResourceId): boolean => {
+        // Strictly distribute only what the trader's own home Market actually holds in localInventory
+        const takeFromHomeMarket = (res: ResourceId): boolean => {
           if (homeBuilding?.localInventory && (homeBuilding.localInventory[res] ?? 0) >= 1) {
             homeBuilding.localInventory[res] = (homeBuilding.localInventory[res] ?? 0) - 1;
             return true;
           }
-          return withdrawFromStorage(state, res, 1) >= 1;
+          return false;
         };
+        const wasStocked = homeBuilding ? hasMarketStock(homeBuilding) : false;
         for (const fRes of FOOD_RESOURCES) {
           if (b.foodStock < 78 || (!b.foodTypes.includes(fRes) && b.foodStock < 94)) {
-            if (takeFromMarketOrStorage(fRes)) {
+            if (takeFromHomeMarket(fRes)) {
               b.foodStock = Math.min(100, b.foodStock + (fRes === 'bread' || fRes === 'meat' ? 42 : 34));
               if (!b.foodTypes.includes(fRes)) {
                 b.foodTypes.push(fRes);
@@ -3192,17 +3345,20 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
             }
           }
         }
-        if (b.potteryStock < 78 && takeFromMarketOrStorage('pottery')) {
+        if (b.potteryStock < 78 && takeFromHomeMarket('pottery')) {
           b.potteryStock = Math.min(100, b.potteryStock + 60);
         }
-        if (b.houseTier >= 6 && (b.furnitureStock ?? 0) < 78 && takeFromMarketOrStorage('furniture')) {
+        if (b.houseTier >= 6 && (b.furnitureStock ?? 0) < 78 && takeFromHomeMarket('furniture')) {
           b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 60);
         }
-        if (b.houseTier >= 7 && b.oilStock < 78 && takeFromMarketOrStorage('olive_oil')) {
+        if (b.houseTier >= 7 && b.oilStock < 78 && takeFromHomeMarket('olive_oil')) {
           b.oilStock = Math.min(100, b.oilStock + 60);
         }
-        if (b.houseTier >= 8 && b.wineStock < 78 && takeFromMarketOrStorage('wine')) {
+        if (b.houseTier >= 8 && b.wineStock < 78 && takeFromHomeMarket('wine')) {
           b.wineStock = Math.min(100, b.wineStock + 60);
+        }
+        if (wasStocked && homeBuilding && !hasMarketStock(homeBuilding)) {
+          recomputeCityFields(state);
         }
       }
   }
@@ -3327,10 +3483,11 @@ function stepWalkers(state: GameState, dt: number): void {
       let role: WalkerRole | null = null;
       let walkStepsOverride: number | undefined;
       if (b.type === 'market') {
-        // Authentic Caesar III: Market Buyer AND Market Trader operate concurrently — Buyer never starves Trader!
+        // Authentic Caesar III: Market Buyer fetches stock from a road-reachable Granary/Warehouse first;
+        // Market Trader only patrols once the Market stall actually holds provisions to distribute!
         if (b.workers > 0) {
           const inv = b.localInventory ?? {};
-          const neededGoods = (['pottery', 'furniture', 'olive_oil', 'wine'] as ResourceId[]).filter(
+          const neededGoods = MARKET_GOOD_RESOURCES.filter(
             (g) => (inv[g] ?? 0) < 3 && state.stockpile[g] >= 1,
           );
           const neededFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 4 && state.stockpile[f] >= 1);
@@ -3339,29 +3496,19 @@ function stepWalkers(state: GameState, dt: number): void {
             (w) => w.homeBuildingId === b.id && w.role === 'market_buyer' && !w.koTimer,
           );
           if (needsPickup && !buyerOut) {
-            const reachableMatch =
-              findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (sb) => {
-                if ((sb.type !== 'granary' && sb.type !== 'warehouse') || sb.onFire) return false;
-                const sInv = sb.localInventory;
-                if (!sInv) return getWarehouseTotalUnits(sb) > 0;
-                return (
-                  neededFoods.some((f) => (sInv[f] ?? 0) > 0) ||
-                  neededGoods.some((g) => (sInv[g] ?? 0) > 0)
-                );
-              }) ??
-              findRoadReachableBuilding(
-                state,
-                b,
-                MAX_LOGISTICS_WALK_STEPS,
-                byId,
-                (sb) =>
-                  (sb.type === 'granary' || sb.type === 'warehouse') &&
-                  !sb.onFire &&
-                  getWarehouseTotalUnits(sb) > 0,
+            const reachableMatch = findRoadReachableBuilding(state, b, MAX_LOGISTICS_WALK_STEPS, byId, (sb) => {
+              if ((sb.type !== 'granary' && sb.type !== 'warehouse') || sb.onFire) return false;
+              const sInv = sb.localInventory;
+              if (!sInv) return false;
+              return (
+                neededFoods.some((f) => (sInv[f] ?? 0) >= 1) ||
+                neededGoods.some((g) => (sInv[g] ?? 0) >= 1)
               );
+            });
             if (reachableMatch) {
               const dOff = ((reachableMatch.building.size ?? 1) - 1) * 0.5;
               spawnWalker(state, 'market_buyer', reachableMatch.startRoad.x, reachableMatch.startRoad.z, b.id, {
+                state: 'delivering',
                 destX: reachableMatch.building.x + dOff,
                 destZ: reachableMatch.building.z + dOff,
                 destBuildingId: reachableMatch.building.id,
@@ -3370,6 +3517,10 @@ function stepWalkers(state: GameState, dt: number): void {
               });
             }
           }
+        }
+        if (!hasMarketStock(b)) {
+          b.walkerCooldown = 3.5;
+          continue;
         }
         role = 'market_trader';
       } else if (b.type === 'prefecture') role = 'prefect';
@@ -3553,7 +3704,6 @@ function stepWalkers(state: GameState, dt: number): void {
         }
         const spawnStart = startRoadOverride ?? start;
         b.patrolSeq = ((b.patrolSeq ?? 0) + 1) % 1000;
-        const mapBonus = state.gridSize >= 96 ? 12 : state.gridSize >= 80 ? 6 : 0;
         const spawned = spawnWalker(state, role, spawnStart.x, spawnStart.z, b.id, {
           carryingResource: carryingRes,
           carryingAmount: cargoAmt,
@@ -3566,15 +3716,13 @@ function stepWalkers(state: GameState, dt: number): void {
           ...(customThought ? { thought: customThought } : {}),
           stepsRemaining:
             walkStepsOverride ??
-            (role === 'cart_pusher'
-              ? 76 + mapBonus
-              : role === 'prefect' || role === 'engineer'
-                ? 28
-                : role === 'market_trader'
-                  ? 48
-                  : role === 'schoolchild'
-                    ? 36
-                    : 40),
+            (role === 'prefect' || role === 'engineer'
+              ? 28
+              : role === 'market_trader'
+                ? 48
+                : role === 'schoolchild'
+                  ? 36
+                  : 40),
           ...(role === 'prefect' ? { hp: 45, maxHp: 45, attack: 8 } : {}),
         });
         if (role === 'market_trader') {
@@ -4287,9 +4435,9 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
     for (const b of state.buildings) {
       if (b.onFire) continue;
       const def = BUILDINGS[b.type];
-      if (!def.serviceRadius) continue;
+      if (!def.serviceRadius && b.type !== 'market') continue;
       const matches =
-        (key === 'market' && b.type === 'market') ||
+        (key === 'market' && b.type === 'market' && hasMarketStock(b)) ||
         (key === 'religion' && (b.type === 'temple' || b.type === 'oracle')) ||
         (key === 'bath' && b.type === 'bathhouse' && b.watered !== false) ||
         (key === 'barber' && b.type === 'barber') ||
@@ -4373,6 +4521,7 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
   }
 
   let houseChanged = false;
+  let marketStockDepleted = false;
   let laborAccessExpired = false;
   const destroyedQueue: { building: BuildingEntity; reason: 'fire' | 'collapse' }[] = [];
 
@@ -4516,48 +4665,59 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
         }
       }
 
-      // Market proximity trickle backup: checks nearby staffed Market localInventory FIRST, then city storage!
+      // Doorstep market supply: pulls strictly from an adjacent staffed Market's own localInventory (within 3 tiles),
+      // never teleporting food or goods from remote markets or global storage!
       const currTierDef = HOUSING_TIERS[b.houseTier - 1];
       const nextTierPreview = HOUSING_TIERS[b.houseTier];
       const requiredFoodTypes = Math.max(currTierDef?.minFoodTypes ?? 1, nextTierPreview?.minFoodTypes ?? 1);
       const wantsVariety = b.foodTypes.length < requiredFoodTypes;
       if (cov.marketCoverage) {
-        const takeMarketSupply = (res: ResourceId): boolean => {
+        const hSz = b.size ?? 1;
+        const takeNearbyMarketSupply = (res: ResourceId): boolean => {
           for (const mk of state.buildings) {
             if (
               mk.type === 'market' &&
               !mk.onFire &&
               mk.workers > 0 &&
+              mk.roadConnected &&
               mk.localInventory &&
               (mk.localInventory[res] ?? 0) >= 1
             ) {
+              const mSz = mk.size ?? BUILDINGS.market.footprint ?? 2;
+              const inDoorstep =
+                b.x + hSz - 1 >= mk.x - 3 &&
+                b.x <= mk.x + mSz - 1 + 3 &&
+                b.z + hSz - 1 >= mk.z - 3 &&
+                b.z <= mk.z + mSz - 1 + 3;
+              if (!inDoorstep) continue;
               mk.localInventory[res] = (mk.localInventory[res] ?? 0) - 1;
+              if (!hasMarketStock(mk)) marketStockDepleted = true;
               return true;
             }
           }
-          return withdrawFromStorage(state, res, 1) >= 1;
+          return false;
         };
         if (b.foodStock < 42 || wantsVariety) {
           const missingFoods = FOOD_RESOURCES.filter((f) => !b.foodTypes.includes(f));
           const order = [...missingFoods, ...FOOD_RESOURCES];
           for (const f of order) {
-            if (takeMarketSupply(f)) {
+            if (takeNearbyMarketSupply(f)) {
               b.foodStock = Math.min(100, b.foodStock + (f === 'bread' || f === 'meat' ? 30 : 24));
               if (!b.foodTypes.includes(f)) b.foodTypes.push(f);
               break;
             }
           }
         }
-        if (b.houseTier >= 4 && b.potteryStock < 28 && takeMarketSupply('pottery')) {
+        if (b.houseTier >= 4 && b.potteryStock < 28 && takeNearbyMarketSupply('pottery')) {
           b.potteryStock = Math.min(100, b.potteryStock + 48);
         }
-        if (b.houseTier >= 7 && (b.furnitureStock ?? 0) < 28 && takeMarketSupply('furniture')) {
+        if (b.houseTier >= 7 && (b.furnitureStock ?? 0) < 28 && takeNearbyMarketSupply('furniture')) {
           b.furnitureStock = Math.min(100, (b.furnitureStock ?? 0) + 48);
         }
-        if (b.houseTier >= 8 && b.oilStock < 28 && takeMarketSupply('olive_oil')) {
+        if (b.houseTier >= 8 && b.oilStock < 28 && takeNearbyMarketSupply('olive_oil')) {
           b.oilStock = Math.min(100, b.oilStock + 48);
         }
-        if (b.houseTier >= 9 && b.wineStock < 28 && takeMarketSupply('wine')) {
+        if (b.houseTier >= 9 && b.wineStock < 28 && takeNearbyMarketSupply('wine')) {
           b.wineStock = Math.min(100, b.wineStock + 48);
         }
       }
@@ -4726,8 +4886,10 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
   const splitAny = splitDevolvedPatricianEstates(state, true);
   if (houseChanged || destroyedQueue.length > 0 || splitAny) {
     tryMergePatricianEstates(state);
-    if (destroyedQueue.length > 0 || splitAny) recomputeCityFields(state);
+    if (destroyedQueue.length > 0 || splitAny || marketStockDepleted) recomputeCityFields(state);
     allocateWorkforce(state);
+  } else if (marketStockDepleted) {
+    recomputeCityFields(state);
   } else if (laborAccessExpired) {
     allocateWorkforce(state);
   }

@@ -299,6 +299,7 @@ export interface WalkerEntity {
   partySize?: number;
   carryingResource?: ResourceId;
   carryingAmount?: number;
+  carryingBundle?: Partial<Record<ResourceId, number>>;
   cartTask?: 'deliver_output' | 'fetch_input' | 'transfer_visual';
   destX?: number;
   destZ?: number;

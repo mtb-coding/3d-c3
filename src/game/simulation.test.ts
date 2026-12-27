@@ -26,9 +26,11 @@ import {
   getHouseCoverage,
   getHouseDowngradeRisks,
   getHouseMaxResidents,
+  getMarketFoodTotal,
   getMaxLaborWalkSteps,
   getNextCareerScenarioId,
   getNextHouseRequirements,
+  hasMarketStock,
   ULTRA_LOW_HOUSING_MAX_TIER,
   holdFestival,
   HOUSE_DOWNGRADE_CASCADE_SEC,
@@ -2944,12 +2946,12 @@ test('Core mechanics: alert priority, defeat conditions, testudo damage reductio
   assert.equal(bankState.screen, 'defeat', 'Deep bankruptcy must trigger defeat');
 });
 
-test('Part C: criteria-driven gradual downgrade cascade, goods/service risks, scaled labor walk steps, and Patrician deficit alert', () => {
-  // 1. Map-scaled labor walk steps
+test('Part C: criteria-driven gradual downgrade cascade, goods/service risks, fixed labor walk steps, and Patrician deficit alert', () => {
+  // 1. Fixed labor walk steps across all map sizes (no map-size scaling)
   assert.equal(getMaxLaborWalkSteps(48), 44);
   assert.equal(getMaxLaborWalkSteps(64), 44);
-  assert.equal(getMaxLaborWalkSteps(80), 55);
-  assert.equal(getMaxLaborWalkSteps(96), 66);
+  assert.equal(getMaxLaborWalkSteps(80), 44);
+  assert.equal(getMaxLaborWalkSteps(96), 44);
   assert.equal(HOUSE_DOWNGRADE_GRACE_SEC, 12);
   assert.equal(HOUSE_DOWNGRADE_CASCADE_SEC, 6);
 
@@ -4883,12 +4885,162 @@ test('Ultra-low-tier housing applies relative negative desirability impact on di
   assert.equal(appealCheck!.met, false, 'Adjacent Small Tent must block Small Casa Appeal 6+ requirement');
 });
 
+test('Empty markets cannot teleport food from distant granaries or remote markets; buyer must complete round-trip resupply first', () => {
+  // Build an 83-step winding road inside lugdunum (80x80) so farGranary is road-connected
+  // yet strictly beyond MAX_LOGISTICS_WALK_STEPS (68 tiles).
+  const s = createInitialGameState('lugdunum');
+  s.screen = 'playing';
+  s.denarii = 80000;
+  clearGrassPatch(s, 4, 4, 54, 26);
+  const placeRoadTile = (x: number, z: number) => {
+    const t = s.tiles[tileIndex(x, z, s.gridSize)];
+    if (!t.buildingId) assert.equal(placeBuilding(s, 'road', x, z).ok, true, `road at (${x},${z})`);
+  };
+  for (let x = 6; x <= 48; x++) placeRoadTile(x, 10); // 42 steps east
+  for (let z = 10; z <= 22; z++) placeRoadTile(48, z); // 12 steps south
+  for (let x = 48; x >= 14; x--) placeRoadTile(x, 22); // 34 steps west (total ~85 steps from x=9,z=10 to x=15,z=22)
 
+  // North-west outpost (z = 10 road): house + empty Market + Well
+  const house = placeBuilding(s, 'house', 8, 9).building!;
+  house.houseTier = 2; // Large Tent (needs Market Food for Small Shack)
+  house.residents = 10;
+  house.foodStock = 0;
+  house.foodTypes = [];
+  const market = placeBuilding(s, 'market', 9, 8).building!;
+  market.localInventory = {};
+  placeBuilding(s, 'well', 7, 9);
 
+  // Far end of the winding road (z = 22 road, > 80 road steps away): stocked Granary + stocked remote Market
+  const farGranary = placeBuilding(s, 'granary', 14, 23).building!;
+  farGranary.localInventory = { wheat: 30, bread: 20 };
+  const farMarket = placeBuilding(s, 'market', 18, 23).building!;
+  farMarket.localInventory = { wheat: 12, bread: 10 };
+  s.stockpile.wheat = 30;
+  s.stockpile.bread = 20;
 
+  recomputeCityFields(s);
+  grantLaborAccessForTest(s);
+  market.workers = BUILDINGS.market.workersRequired;
+  market.walkerCooldown = 0;
 
+  // Step simulation: far Granary is beyond buyer range -> empty Market must NOT spawn market_trader or feed house!
+  for (let i = 0; i < 60; i++) {
+    stepSimulation(s, 0.1);
+  }
+  assert.equal(hasMarketStock(market), false, 'Market beyond Granary road range must stay empty');
+  assert.equal(
+    s.walkers.some((w) => w.role === 'market_trader' && w.homeBuildingId === market.id),
+    false,
+    'Empty market must NOT spawn a market_trader',
+  );
+  assert.equal(
+    s.tiles[tileIndex(house.x, house.z, s.gridSize)].marketCoverage,
+    false,
+    'Houses next to an empty market must NOT receive marketCoverage',
+  );
+  assert.equal(house.foodStock, 0, 'Houses next to an empty market must NOT receive teleported food from distant Granary or remote Market');
+  const reqsEmpty = getNextHouseRequirements(s, house);
+  const foodCheckEmpty = reqsEmpty.checks.find((c) => c.label === 'Market Food');
+  assert.equal(foodCheckEmpty?.met, false, 'Market Food requirement must stay unmet while local Market is empty');
 
+  // Now place a reachable stocked Granary nearby along the north road (x = 18, z = 7)
+  // and verify buyer must walk there AND return before Market stocks!
+  const nearGranary = placeBuilding(s, 'granary', 18, 7).building!;
+  nearGranary.localInventory = { wheat: 12 };
+  s.stockpile.wheat = 42;
+  recomputeCityFields(s);
+  market.walkerCooldown = 0;
 
+  let sawOutboundBuyer = false;
+  let sawReturningBuyer = false;
+  for (let i = 0; i < 160; i++) {
+    stepSimulation(s, 0.1);
+    const buyer = s.walkers.find((w) => w.role === 'market_buyer' && w.homeBuildingId === market.id);
+    if (buyer && buyer.state !== 'returning') {
+      sawOutboundBuyer = true;
+      assert.equal(getMarketFoodTotal(market), 0, 'Market must stay empty while buyer is still walking outbound');
+      assert.equal(house.foodStock, 0, 'House must not get food before buyer returns to Market');
+    }
+    if (buyer && buyer.state === 'returning') {
+      sawReturningBuyer = true;
+      assert.equal(getMarketFoodTotal(market), 0, 'Market must stay empty until returning buyer arrives back at Market');
+      assert.equal(farGranary.localInventory.wheat, 30, 'Buyer must pull strictly from the Granary it visited, not farGranary');
+      assert.ok((nearGranary.localInventory.wheat ?? 0) < 12, 'Visited nearGranary must have its wheat withdrawn');
+    }
+    if (hasMarketStock(market)) break;
+  }
 
+  assert.equal(sawOutboundBuyer, true, 'Empty market must dispatch a market_buyer to reachable nearGranary');
+  assert.equal(sawReturningBuyer, true, 'Market buyer must physically carry goods back to the Market');
+  assert.ok(getMarketFoodTotal(market) > 0, 'Market must hold food once returning buyer arrives');
 
+  // Now that Market is stocked, trader spawns and feeds the adjacent house!
+  for (let i = 0; i < 60 && house.foodStock < 20; i++) {
+    stepSimulation(s, 0.1);
+  }
+  assert.equal(
+    s.tiles[tileIndex(house.x, house.z, s.gridSize)].marketCoverage,
+    true,
+    'Stocked market must grant marketCoverage to adjacent house',
+  );
+  assert.ok(house.foodStock >= 20, `House next to newly stocked market must receive food (got ${house.foodStock})`);
+  const reqsStocked = getNextHouseRequirements(s, house);
+  const foodCheckStocked = reqsStocked.checks.find((c) => c.label === 'Market Food');
+  assert.equal(foodCheckStocked?.met, true, 'Market Food requirement must be met once stocked market feeds the house');
+});
 
+test('Clearing back-row or off-road populated houses spawns surviving emigrants that march out of the city', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 20000;
+  const ez = s.entryPoint.z;
+  clearGrassPatch(s, 14, ez - 7, 14, 7);
+
+  // 1. Back-row house (2 tiles north of highway at ez - 2, behind front-row house at ez - 1)
+  const frontHouse = placeBuilding(s, 'house', 20, ez - 1).building!;
+  frontHouse.houseTier = 2;
+  frontHouse.residents = 8;
+  const backHouse = placeBuilding(s, 'house', 20, ez - 2).building!;
+  backHouse.houseTier = 2;
+  backHouse.residents = 9;
+
+  // 2. Off-road isolated house (road was cleared before the house was cleared)
+  assert.equal(placeBuilding(s, 'road', 18, ez - 4).ok, true);
+  const isolatedHouse = placeBuilding(s, 'house', 18, ez - 5).building!;
+  isolatedHouse.houseTier = 1;
+  isolatedHouse.residents = 6;
+  assert.equal(demolishTile(s, 18, ez - 4).ok, true);
+
+  // 3. Vacant lot (0 residents)
+  const vacant = placeBuilding(s, 'house', 22, ez - 1).building!;
+  vacant.houseTier = 0;
+  vacant.residents = 0;
+
+  assert.equal(demolishTile(s, vacant.x, vacant.z).ok, true);
+  assert.equal(
+    s.walkers.filter((w) => w.role === 'emigrant').length,
+    0,
+    'Clearing a vacant lot with 0 residents must not spawn emigrants',
+  );
+
+  // Clear back-row house: must spawn an emigrant snapped onto the nearby highway and keep marching
+  assert.equal(demolishTile(s, backHouse.x, backHouse.z).ok, true);
+  const backEmigrant = s.walkers.find((w) => w.role === 'emigrant' && w.partySize === 9);
+  assert.ok(backEmigrant, 'Clearing a back-row populated house must spawn an emigrant');
+  assert.equal(backEmigrant.z, ez, 'Back-row emigrant should snap onto the nearby road within 2 tiles');
+  const startBackX = backEmigrant.x;
+
+  // Clear isolated off-road house: must spawn an emigrant on-site and march overland instead of despawning
+  assert.equal(demolishTile(s, isolatedHouse.x, isolatedHouse.z).ok, true);
+  const isoEmigrant = s.walkers.find((w) => w.role === 'emigrant' && w.partySize === 6);
+  assert.ok(isoEmigrant, 'Clearing an off-road populated house must still spawn an emigrant');
+  const startIsoDist = Math.hypot(isoEmigrant.x - s.exitPoint.x, isoEmigrant.z - s.exitPoint.z);
+
+  // Advance simulation several ticks — neither emigrant should vanish immediately and both must move toward exitPoint
+  for (let i = 0; i < 40; i++) stepSimulation(s, 0.05);
+  assert.ok(s.walkers.includes(backEmigrant), 'Back-row emigrant must survive past initial ticks');
+  assert.ok(backEmigrant.x > startBackX, 'Back-row emigrant must march along highway toward exitPoint');
+  assert.ok(s.walkers.includes(isoEmigrant), 'Off-road emigrant must survive past initial ticks instead of vanishing');
+  const afterIsoDist = Math.hypot(isoEmigrant.x - s.exitPoint.x, isoEmigrant.z - s.exitPoint.z);
+  assert.ok(afterIsoDist < startIsoDist, 'Off-road emigrant must march overland closer to exitPoint');
+});

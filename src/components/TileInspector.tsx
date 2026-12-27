@@ -7,8 +7,11 @@ import {
   getHouseCoverage,
   getHouseDowngradeRisks,
   getHouseMaxResidents,
+  getMarketFoodTotal,
+  getMarketGoodsTotal,
   getNextHouseRequirements,
   getWarehouseTotalUnits,
+  hasMarketStock,
   HOUSE_DOWNGRADE_GRACE_SEC,
   ROAD_OPTIONAL_WORKPLACES,
 } from '../game/simulation';
@@ -380,6 +383,37 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                   )}
                 </>
               )}
+
+              {building.type === 'market' && (() => {
+                const foodUnits = Math.floor(getMarketFoodTotal(building));
+                const goodUnits = Math.floor(getMarketGoodsTotal(building));
+                const stocked = hasMarketStock(building);
+                const activeBuyer = state.walkers.find(
+                  (w) => w.role === 'market_buyer' && w.homeBuildingId === building.id && !w.koTimer,
+                );
+                return (
+                  <div
+                    className="bg-[#16120e] border border-[#c89d4a]/22 rounded-sm px-2.5 py-1.5 flex flex-col gap-1 font-mono-num text-[11px]"
+                    data-testid="market-stock-panel"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#b7aa94]">Stall Stock</span>
+                      <span className={stocked ? 'text-[#7ac479] font-medium' : 'text-[#e0665e] font-medium'}>
+                        {foodUnits} Food · {goodUnits} Goods
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-[#a89a82] leading-snug">
+                      {activeBuyer
+                        ? activeBuyer.state === 'returning'
+                          ? 'Buyer returning with provisions.'
+                          : 'Buyer walking to Granary / Warehouse.'
+                        : stocked
+                          ? 'Stall stocked — trader distributing to homes.'
+                          : 'Empty — needs a stocked Granary or Warehouse within road range.'}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {(building.type === 'granary' || building.type === 'warehouse') && (
                 <div className="pt-1.5 border-t border-[#c89d4a]/18 flex flex-col gap-1.5">
