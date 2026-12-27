@@ -49,6 +49,16 @@ if not exist "dist\index.html" (
 if not defined HOST set "HOST=127.0.0.1"
 if not defined PORT set "PORT=4173"
 
+set "STOPPED_PID="
+for /f "tokens=5" %%P in ('netstat -ano -p tcp 2^>nul ^| findstr /R /C:":%PORT% .*LISTENING"') do (
+    if not "%%P"=="0" if not "!STOPPED_PID!"=="%%P" (
+        echo Stopping existing server on port %PORT% ^(PID %%P^)...
+        taskkill /F /PID %%P >nul 2>&1
+        set "STOPPED_PID=%%P"
+    )
+)
+if defined STOPPED_PID timeout /t 1 /nobreak >nul
+
 echo [3/3] Starting AURELIA on http://!HOST!:!PORT! ...
 echo Close this window or press Ctrl+C to stop.
 echo.
