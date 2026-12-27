@@ -263,6 +263,7 @@ export type WalkerRole =
   | 'engineer'
   | 'doctor'
   | 'scholar'
+  | 'schoolchild'
   | 'actor'
   | 'gladiator'
   | 'lion_tamer'

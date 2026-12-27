@@ -249,8 +249,8 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
         if (schools.length === 0 && academies.length === 0) {
           return 'No Schools or Academies yet. Citizens long for Roman learning.';
         }
-        if (staffedSchools + staffedAcademies === 0) return 'Schools exist but lack workers to send scholars onto the streets.';
-        return `${houses.length > 0 ? Math.round((educatedHouses / houses.length) * 100) : 0}% of homes receive scholar patrols.`;
+        if (staffedSchools + staffedAcademies === 0) return 'Schools exist but lack workers to send schoolchildren and scholars onto the streets.';
+        return `${houses.length > 0 ? Math.round((educatedHouses / houses.length) * 100) : 0}% of homes see schoolchildren and scholars.`;
       case 'entertainment': {
         const unready = [...theaters, ...amphitheaters, ...colosseums, ...hippodromes].filter(
           (v) => v.workers > 0 && !v.feederReady,
@@ -1273,9 +1273,10 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                     </span>
                   </div>
                   <div className="px-3.5 py-2.5 flex items-center justify-between">
-                    <span className="font-sans font-semibold text-[#f5ebd6]">Active Scholar Walkers</span>
+                    <span className="font-sans font-semibold text-[#f5ebd6]">Active Education Walkers</span>
                     <span className="text-[#e4bc69]">
-                      {state.walkers.filter((w) => w.role === 'scholar').length} patrolling roads
+                      {state.walkers.filter((w) => w.role === 'schoolchild' && !w.koTimer).length} schoolchildren ·{' '}
+                      {state.walkers.filter((w) => w.role === 'scholar' && !w.koTimer).length} scholars
                     </span>
                   </div>
                 </div>

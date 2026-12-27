@@ -48,6 +48,9 @@ const sharedGeos = {
   lionLeg: new THREE.CylinderGeometry(0.025, 0.022, 0.14, 6),
   lionTail: new THREE.CylinderGeometry(0.012, 0.016, 0.2, 5),
   lionTailTuft: new THREE.SphereGeometry(0.028, 6, 5),
+  waxTablet: new THREE.BoxGeometry(0.085, 0.115, 0.022),
+  waxTabletFace: new THREE.BoxGeometry(0.068, 0.095, 0.025),
+  basketProduce: new THREE.SphereGeometry(0.052, 7, 6),
 };
 
 sharedGeos.shadowDisc.rotateX(-Math.PI / 2);
@@ -70,6 +73,7 @@ const tunicColors: Record<WalkerRole, number> = {
   engineer: 0xc98a2b,
   doctor: 0x26828a,
   scholar: 0x334d85,
+  schoolchild: 0xd99f4c,
   actor: 0xd49635,
   gladiator: 0x8f2e20,
   lion_tamer: 0xc47922,
@@ -92,6 +96,8 @@ const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b28d, roughness: 0.7
 const hairDarkMat = new THREE.MeshStandardMaterial({ color: 0x38281d, roughness: 0.88 });
 const hairGreyMat = new THREE.MeshStandardMaterial({ color: 0xbcb6ad, roughness: 0.85 });
 const leatherMat = new THREE.MeshStandardMaterial({ color: 0x57371f, roughness: 0.84 });
+const helperTunicLightMat = new THREE.MeshStandardMaterial({ color: 0xdcb782, roughness: 0.8, metalness: 0.03 });
+const helperTunicWarmMat = new THREE.MeshStandardMaterial({ color: 0xc77d58, roughness: 0.8, metalness: 0.03 });
 const tunicMats: Partial<Record<WalkerRole, THREE.MeshStandardMaterial>> = {};
 
 function getTunicMat(role: WalkerRole): THREE.MeshStandardMaterial {
@@ -150,6 +156,105 @@ function buildLimbArm(sleeveMat: THREE.Material, side: -1 | 1): THREE.Group {
   return arm;
 }
 
+function buildFilledBasket(
+  mat: MaterialPalette,
+  goodsMats: THREE.Material[],
+  scale = 1,
+): THREE.Group {
+  const group = new THREE.Group();
+  group.scale.setScalar(scale);
+
+  const basket = new THREE.Mesh(sharedGeos.basket, mat.timberPlank);
+  basket.castShadow = true;
+  group.add(basket);
+
+  const moundPositions: [number, number, number][] = [
+    [-0.045, 0.068, 0.02],
+    [0.045, 0.072, 0.015],
+    [0, 0.076, -0.04],
+  ];
+  for (let i = 0; i < moundPositions.length; i++) {
+    const [mx, my, mz] = moundPositions[i];
+    const mound = new THREE.Mesh(sharedGeos.basketProduce, goodsMats[i % goodsMats.length]);
+    mound.position.set(mx, my, mz);
+    mound.castShadow = true;
+    group.add(mound);
+  }
+
+  return group;
+}
+
+function buildMarketHelperChild(
+  prefix: 'marketHelper1' | 'marketHelper2',
+  tunicMat: THREE.Material,
+  mat: MaterialPalette,
+  carryMode: 'arms' | 'head',
+  goodsMats: THREE.Material[],
+): THREE.Group {
+  const helper = new THREE.Group();
+  helper.name = prefix;
+  helper.userData.carryMode = carryMode;
+
+  const legL = buildLimbLeg(tunicMat, -1);
+  legL.name = `${prefix}LegL`;
+  const legR = buildLimbLeg(tunicMat, 1);
+  legR.name = `${prefix}LegR`;
+  helper.add(legL, legR);
+
+  const skirt = new THREE.Mesh(sharedGeos.tunicSkirt, tunicMat);
+  skirt.position.y = 0.31;
+  skirt.castShadow = true;
+  helper.add(skirt);
+
+  const torso = new THREE.Mesh(sharedGeos.torsoCore, tunicMat);
+  torso.position.y = 0.48;
+  torso.castShadow = true;
+  helper.add(torso);
+
+  const belt = new THREE.Mesh(sharedGeos.belt, leatherMat);
+  belt.position.y = 0.38;
+  helper.add(belt);
+
+  const armL = buildLimbArm(tunicMat, -1);
+  armL.name = `${prefix}ArmL`;
+  const armR = buildLimbArm(tunicMat, 1);
+  armR.name = `${prefix}ArmR`;
+  helper.add(armL, armR);
+
+  const neck = new THREE.Mesh(sharedGeos.neck, skinMat);
+  neck.position.y = 0.64;
+  helper.add(neck);
+
+  const head = new THREE.Mesh(sharedGeos.head, skinMat);
+  head.position.y = 0.725;
+  head.scale.setScalar(1.16);
+  head.castShadow = true;
+  helper.add(head);
+
+  const nose = new THREE.Mesh(sharedGeos.nose, skinMat);
+  nose.position.set(0, 0.715, 0.092);
+  helper.add(nose);
+
+  const hair = new THREE.Mesh(sharedGeos.hairCap, hairDarkMat);
+  hair.position.y = 0.745;
+  hair.scale.setScalar(1.16);
+  helper.add(hair);
+
+  const basket = buildFilledBasket(mat, goodsMats, carryMode === 'arms' ? 0.96 : 0.92);
+  basket.name = `${prefix}Basket`;
+  if (carryMode === 'arms') {
+    basket.position.set(0, 0.47, 0.21);
+    armL.rotation.set(-0.95, 0.18, 0);
+    armR.rotation.set(-0.95, -0.18, 0);
+  } else {
+    basket.position.set(0, 0.905, 0);
+    armR.rotation.set(-2.85, 0, 0.15);
+  }
+  helper.add(basket);
+
+  return helper;
+}
+
 export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.Group {
   const root = new THREE.Group();
   root.userData.role = role;
@@ -159,14 +264,22 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
   shadow.position.y = 0.03;
   if (role === 'siege_ram') shadow.scale.set(2.3, 1, 2.7);
   else if (role === 'cart_pusher' || role === 'merchant') shadow.scale.set(1.3, 1, 1.85);
-  else if (role === 'lion_tamer') {
+  else if (role === 'market_trader' || role === 'market_buyer') {
+    shadow.scale.set(1.25, 1, 1.95);
+    shadow.position.z = -0.28;
+  } else if (role === 'lion_tamer') {
     shadow.scale.set(1.0, 1, 1.55);
     shadow.position.z = -0.2;
+  } else if (role === 'schoolchild') {
+    shadow.scale.set(0.68, 1, 0.68);
   }
   root.add(shadow);
 
   const bodyGroup = new THREE.Group();
   bodyGroup.name = 'body';
+  if (role === 'schoolchild') {
+    bodyGroup.scale.set(0.68, 0.64, 0.68);
+  }
   root.add(bodyGroup);
 
   // Heavy Timber Battering Ram (siege engine)
@@ -243,6 +356,9 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
 
   const head = new THREE.Mesh(sharedGeos.head, skinMat);
   head.position.y = 0.725;
+  if (role === 'schoolchild') {
+    head.scale.setScalar(1.16);
+  }
   head.castShadow = true;
   bodyGroup.add(head);
 
@@ -428,16 +544,47 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
     sash.rotation.z = 0.32;
     bodyGroup.add(sash);
 
-    const basket = new THREE.Mesh(sharedGeos.basket, mat.wheatGold);
+    const basket = buildFilledBasket(
+      mat,
+      role === 'market_buyer'
+        ? [mat.wheatGold, mat.clothCream, mat.terracotta]
+        : [mat.wheatGold, mat.terracotta, mat.foliageOlive],
+      1,
+    );
     if (role === 'market_buyer') {
       basket.position.set(0, 0.44, 0.22);
-      leftArm.rotation.x = -0.6;
-      rightArm.rotation.x = -0.6;
+      leftArm.rotation.x = -0.65;
+      rightArm.rotation.x = -0.65;
     } else {
       basket.position.set(0, 0.87, 0);
     }
-    basket.castShadow = true;
     bodyGroup.add(basket);
+
+    const helper1 = buildMarketHelperChild(
+      'marketHelper1',
+      helperTunicLightMat,
+      mat,
+      'arms',
+      role === 'market_trader'
+        ? [mat.wheatGold, mat.terracotta, mat.foliageOlive]
+        : [mat.wheatGold, mat.clothCream, mat.clayEarth],
+    );
+    helper1.position.set(-0.19, 0, -0.44);
+    helper1.scale.set(0.64, 0.6, 0.64);
+
+    const helper2 = buildMarketHelperChild(
+      'marketHelper2',
+      helperTunicWarmMat,
+      mat,
+      'head',
+      role === 'market_trader'
+        ? [mat.vinePurple, mat.wheatGold, mat.terracotta]
+        : [mat.terracotta, mat.wheatGold, mat.clothCream],
+    );
+    helper2.position.set(0.18, 0, -0.62);
+    helper2.scale.set(0.58, 0.55, 0.58);
+
+    root.add(helper1, helper2);
   } else if (role === 'bath_attendant') {
     const hair = new THREE.Mesh(sharedGeos.hairCap, hairDarkMat);
     hair.position.y = 0.74;
@@ -559,6 +706,22 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
       staff.position.set(0.02, -0.05, 0.06);
       rightArm.add(staff);
     }
+  } else if (role === 'schoolchild') {
+    const hair = new THREE.Mesh(sharedGeos.hairCap, hairDarkMat);
+    hair.position.y = 0.745;
+    hair.scale.setScalar(1.16);
+    bodyGroup.add(hair);
+
+    const tablet = new THREE.Group();
+    tablet.name = 'waxTablet';
+    tablet.position.set(0.025, -0.18, 0.065);
+    tablet.rotation.set(0.35, -0.2, 0.15);
+    const frame = new THREE.Mesh(sharedGeos.waxTablet, mat.timber);
+    frame.castShadow = true;
+    const wax = new THREE.Mesh(sharedGeos.waxTabletFace, mat.clothCream);
+    wax.position.z = 0.002;
+    tablet.add(frame, wax);
+    rightArm.add(tablet);
   } else if (role === 'actor') {
     const hair = new THREE.Mesh(sharedGeos.hairCap, hairDarkMat);
     hair.position.y = 0.74;

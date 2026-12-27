@@ -4150,6 +4150,117 @@ test('hydrateLoadedState repairs unbuilt blocked river mouths on legacy saves wi
   assert.equal(isNorthRiverConnectedToSea(loadedB), true, 'Adjacent unbuilt bar tiles must still reopen the river mouth');
 });
 
+test('Grammar Schools spawn up to 2 running schoolchild walkers, Academies spawn scholars, and schoolchildren respect roadblocks', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 40000;
+  const rz = s.entryPoint.z;
+  const y0 = rz - 14;
+  clearGrassPatch(s, 10, y0, 28, 12);
+
+  // Isolated straight road with a roadblock at x=22
+  for (let x = 12; x <= 30; x++) {
+    assert.equal(placeBuilding(s, 'road', x, y0 + 6).ok, true);
+  }
+  assert.equal(placeBuilding(s, 'roadblock', 22, y0 + 6).ok, true);
+
+  // Staffed plebeian houses (outside school doorstep radius 3 from school at 14..15)
+  const wHouse = placeBuilding(s, 'house', 19, y0 + 5).building!;
+  wHouse.houseTier = 9;
+  wHouse.residents = 56;
+  wHouse.happiness = 55;
+  wHouse.foodStock = 40;
+  wHouse.foodTypes = ['bread'];
+
+  const school = placeBuilding(s, 'school', 14, y0 + 4).building!;
+  school.walkerCooldown = 0.05;
+  const academy = placeBuilding(s, 'academy', 25, y0 + 3).building!;
+  academy.walkerCooldown = 0.05;
+  recomputeCityFields(s);
+  allocateWorkforce(s);
+  assert.ok(school.workers > 0, 'Grammar School should be staffed');
+  assert.ok(academy.workers > 0, 'Academy should be staffed');
+
+  // Clear initial doorstep timers on wHouse tile and test walker-driven coverage after stepping
+  const whTile = s.tiles[tileIndex(wHouse.x, wHouse.z, s.gridSize)];
+  whTile.serviceTimers = undefined;
+  whTile.schoolCoverage = false;
+  whTile.educationCoverage = false;
+
+  // Step enough for both staggered schoolchildren (1st at ~0.05s, 2nd at ~1.65s) and scholar to spawn
+  for (let i = 0; i < 160; i++) {
+    stepSimulation(s, 0.05);
+  }
+
+  const children = s.walkers.filter((w) => w.homeBuildingId === school.id && w.role === 'schoolchild' && !w.koTimer);
+  const schoolScholars = s.walkers.filter((w) => w.homeBuildingId === school.id && w.role === 'scholar' && !w.koTimer);
+  const acadScholars = s.walkers.filter((w) => w.homeBuildingId === academy.id && w.role === 'scholar' && !w.koTimer);
+  const acadChildren = s.walkers.filter((w) => w.homeBuildingId === academy.id && w.role === 'schoolchild' && !w.koTimer);
+
+  assert.equal(children.length, 2, 'Staffed Grammar School should dispatch 2 concurrent schoolchild walkers');
+  assert.equal(schoolScholars.length, 0, 'Grammar School must not spawn adult scholar walkers');
+  assert.equal(acadScholars.length, 1, 'Academy must continue spawning adult scholar walkers');
+  assert.equal(acadChildren.length, 0, 'Academy must not spawn schoolchild walkers');
+  assert.ok(children[0].speed > 2.4 && children[0].speed > acadScholars[0].speed, 'Schoolchildren must run faster than scholars');
+
+  // Verify schoolchildren refresh schoolCoverage (not educationCoverage) and boost house happiness
+  const hTest = placeBuilding(s, 'house', 19, y0 + 7).building!;
+  hTest.houseTier = 2;
+  hTest.residents = 12;
+  hTest.happiness = 50;
+  hTest.foodStock = 40;
+  hTest.foodTypes = ['bread'];
+  const ht = s.tiles[tileIndex(hTest.x, hTest.z, s.gridSize)];
+  ht.serviceTimers = undefined;
+  ht.schoolCoverage = false;
+  ht.educationCoverage = false;
+  s.walkers = [
+    {
+      id: 'test_child_runner',
+      role: 'schoolchild',
+      x: hTest.x,
+      z: y0 + 6,
+      targetX: hTest.x,
+      targetZ: y0 + 6,
+      prevX: hTest.x - 1,
+      prevZ: y0 + 6,
+      homeBuildingId: school.id,
+      speed: 2.85,
+      stepsRemaining: 20,
+      state: 'roaming',
+      hp: 40,
+      maxHp: 40,
+      attack: 0,
+      attackCooldown: 0,
+    },
+  ];
+  stepSimulation(s, 0.05);
+  assert.equal(ht.schoolCoverage, true, 'Schoolchild runner must refresh schoolCoverage');
+  assert.equal(ht.educationCoverage, false, 'Schoolchild must not grant Academy educationCoverage');
+  assert.ok(hTest.happiness >= 53, `Schoolchild must boost house happiness (got ${hTest.happiness})`);
+
+  // Verify roadblock filtering: child at x=21 facing roadblock at x=22 must NOT step onto x=22
+  const nextTile = chooseNextRoadTile(s, {
+    id: 'test_child_block',
+    role: 'schoolchild',
+    x: 21,
+    z: y0 + 6,
+    targetX: 21,
+    targetZ: y0 + 6,
+    prevX: 20,
+    prevZ: y0 + 6,
+    homeBuildingId: school.id,
+    speed: 2.85,
+    stepsRemaining: 20,
+    state: 'roaming',
+    hp: 40,
+    maxHp: 40,
+    attack: 0,
+    attackCooldown: 0,
+  });
+  assert.ok(nextTile && nextTile.x === 20, `Schoolchild must bounce back from roadblock at x=22, got (${nextTile?.x},${nextTile?.z})`);
+});
+
 
 
 

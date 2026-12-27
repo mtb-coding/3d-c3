@@ -41,6 +41,7 @@ const WALKER_ROLE_LABELS: Record<WalkerRole, { title: string; latin: string }> =
   priest: { title: 'Priest', latin: 'Sacerdos' },
   doctor: { title: 'Doctor', latin: 'Medicus' },
   scholar: { title: 'Teacher', latin: 'Rhetor' },
+  schoolchild: { title: 'Schoolchild', latin: 'Discipulus' },
   actor: { title: 'Actor', latin: 'Histrio' },
   gladiator: { title: 'Gladiator', latin: 'Gladiator' },
   lion_tamer: { title: 'Lion Tamer', latin: 'Bestiarius' },

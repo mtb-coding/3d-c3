@@ -1,6 +1,37 @@
 // Procedural Web Audio engine (zero external audio dependencies)
 // Includes seamless Mediterranean breeze ambience, soft Roman cithara (lyre) music,
-// speaker-audible SFX, master gain bus with limiter, and reliable autoplay unlock.
+// rate-limited viewport-aware building ambience, speaker-audible SFX, master gain bus
+// with limiter, and reliable autoplay unlock.
+
+import { BUILDINGS } from './catalog';
+import type { BuildingEntity } from './types';
+
+export type BuildingAmbienceVoice =
+  | 'theater'
+  | 'arena'
+  | 'lion'
+  | 'temple'
+  | 'forge'
+  | 'workshop'
+  | 'education'
+  | 'fort'
+  | 'market'
+  | 'water'
+  | 'harbor'
+  | 'farm'
+  | 'medical';
+
+export const CITY_AMBIENCE_MIN_DELAY_MS = 3800;
+export const CITY_AMBIENCE_VOICE_COOLDOWN_MS = 18000;
+export const CITY_AMBIENCE_SOLO_COOLDOWN_MS = 12000;
+export const FOREGROUND_SFX_QUIET_MS = 1200;
+
+export interface AmbientCityCue {
+  voice: BuildingAmbienceVoice;
+  building: BuildingEntity;
+  proximityGain: number;
+  pan: number;
+}
 
 const AUDIO_MUTED_KEY = 'aurelia_audio_muted_v1';
 const AUDIO_VOLUME_KEY = 'aurelia_audio_volume_v1';
@@ -19,9 +50,186 @@ const LYRE_MELODY: (number | null)[] = [
   349.23, null, 329.63, null, 293.66, null, null, null,
 ];
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
 function clampVolume(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_VOLUME;
-  return Math.max(0, Math.min(1, value));
+  return clamp(value, 0, 1);
+}
+
+export function getBuildingAmbienceVoice(b: BuildingEntity): BuildingAmbienceVoice | null {
+  if (b.onFire) return null;
+  const def = BUILDINGS[b.type];
+  if ((def?.workersRequired ?? 0) > 0 && b.workers <= 0) return null;
+  if ((b.type === 'bathhouse' || b.type === 'fountain') && b.watered === false) return null;
+  if (
+    (b.type === 'theater' || b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') &&
+    !b.feederReady
+  ) {
+    return null;
+  }
+
+  switch (b.type) {
+    case 'theater':
+    case 'actor_colony':
+      return 'theater';
+    case 'amphitheater':
+    case 'colosseum':
+    case 'hippodrome':
+    case 'gladiator_school':
+    case 'chariot_maker':
+      return 'arena';
+    case 'lion_house':
+      return 'lion';
+    case 'temple':
+    case 'oracle':
+      return 'temple';
+    case 'weaponsmith':
+    case 'iron_mine':
+    case 'marble_quarry':
+      return 'forge';
+    case 'pottery_workshop':
+    case 'furniture_workshop':
+    case 'timber_yard':
+    case 'clay_pit':
+    case 'bakery':
+    case 'oil_press':
+    case 'winery':
+      return 'workshop';
+    case 'school':
+    case 'academy':
+      return 'education';
+    case 'fort':
+    case 'barracks':
+    case 'prefecture':
+      return 'fort';
+    case 'market':
+    case 'forum':
+    case 'senate':
+    case 'granary':
+    case 'warehouse':
+      return 'market';
+    case 'bathhouse':
+    case 'fountain':
+      return 'water';
+    case 'harbor':
+    case 'fishing_wharf':
+      return 'harbor';
+    case 'wheat_farm':
+    case 'fruit_orchard':
+    case 'pig_farm':
+    case 'olive_grove':
+    case 'vineyard':
+      return 'farm';
+    case 'clinic':
+    case 'hospital':
+    case 'barber':
+    case 'engineer_post':
+      return 'medical';
+    default:
+      return null;
+  }
+}
+
+export function computeNextCityAmbienceDelayMs(
+  visibleEligibleCount: number,
+  rng: () => number = Math.random,
+): number {
+  if (visibleEligibleCount <= 0) return 4500;
+  if (visibleEligibleCount <= 3) return 8000 + rng() * 6000;
+  if (visibleEligibleCount <= 15) return 5500 + rng() * 5000;
+  return CITY_AMBIENCE_MIN_DELAY_MS + rng() * 3700;
+}
+
+export function pickAmbientCityCue(
+  buildings: BuildingEntity[],
+  viewport: { cx: number; cz: number; span: number } | null,
+  lastPlayedByVoice: ReadonlyMap<BuildingAmbienceVoice, number>,
+  nowMs: number,
+  rng: () => number = Math.random,
+): { cue: AmbientCityCue | null; visibleEligibleCount: number } {
+  const halfSpan = viewport ? Math.max(6, viewport.span * 0.85) : Infinity;
+  const groups = new Map<
+    BuildingAmbienceVoice,
+    { count: number; nearest: BuildingEntity; nearestDist: number }
+  >();
+  let visibleEligibleCount = 0;
+
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    const voice = getBuildingAmbienceVoice(b);
+    if (!voice) continue;
+    const halfSize = ((b.size ?? BUILDINGS[b.type]?.footprint ?? 1) - 1) * 0.5;
+    const bx = b.x + halfSize;
+    const bz = b.z + halfSize;
+    let dist = 0;
+    if (viewport) {
+      const dx = bx - viewport.cx;
+      const dz = bz - viewport.cz;
+      if (Math.max(Math.abs(dx), Math.abs(dz)) > halfSpan) continue;
+      dist = Math.hypot(dx, dz);
+    }
+    visibleEligibleCount++;
+    const existing = groups.get(voice);
+    if (!existing) {
+      groups.set(voice, { count: 1, nearest: b, nearestDist: dist });
+    } else {
+      existing.count++;
+      if (dist < existing.nearestDist) {
+        existing.nearest = b;
+        existing.nearestDist = dist;
+      }
+    }
+  }
+
+  if (visibleEligibleCount === 0) {
+    return { cue: null, visibleEligibleCount: 0 };
+  }
+
+  const cooldownMs =
+    groups.size >= 2 ? CITY_AMBIENCE_VOICE_COOLDOWN_MS : CITY_AMBIENCE_SOLO_COOLDOWN_MS;
+  const eligible: { voice: BuildingAmbienceVoice; weight: number; nearest: BuildingEntity; nearestDist: number }[] = [];
+  let totalWeight = 0;
+
+  for (const [voice, entry] of groups.entries()) {
+    const lastAt = lastPlayedByVoice.get(voice);
+    if (lastAt !== undefined && nowMs - lastAt < cooldownMs) continue;
+    const weight = Math.sqrt(entry.count);
+    totalWeight += weight;
+    eligible.push({ voice, weight, nearest: entry.nearest, nearestDist: entry.nearestDist });
+  }
+
+  if (eligible.length === 0 || totalWeight <= 0) {
+    return { cue: null, visibleEligibleCount };
+  }
+
+  let pick = rng() * totalWeight;
+  let chosen = eligible[eligible.length - 1];
+  for (let i = 0; i < eligible.length; i++) {
+    pick -= eligible[i].weight;
+    if (pick <= 0) {
+      chosen = eligible[i];
+      break;
+    }
+  }
+
+  let proximityGain = 0.75;
+  let pan = 0;
+  if (viewport) {
+    const zoomFactor = clamp(1 - Math.max(0, viewport.span - 14) / 65, 0.42, 1);
+    const distFactor = clamp(1 - (chosen.nearestDist / halfSpan) * 0.45, 0.45, 1);
+    proximityGain = zoomFactor * distFactor;
+    const halfSize = ((chosen.nearest.size ?? BUILDINGS[chosen.nearest.type]?.footprint ?? 1) - 1) * 0.5;
+    const bx = chosen.nearest.x + halfSize;
+    pan = clamp((bx - viewport.cx) / Math.max(6, viewport.span * 0.65), -0.55, 0.55);
+  }
+
+  return {
+    cue: { voice: chosen.voice, building: chosen.nearest, proximityGain, pan },
+    visibleEligibleCount,
+  };
 }
 
 function readStorage(key: string): string | null {
@@ -77,6 +285,9 @@ class RomanAudioEngine {
   private musicStep = 0;
   private cachedNoiseBuffer: AudioBuffer | null = null;
   private cachedNoiseCtx: AudioContext | null = null;
+  private cachedAmbienceNoiseBuffer: AudioBuffer | null = null;
+  private cachedAmbienceNoiseCtx: AudioContext | null = null;
+  private lastForegroundSfxMs = -Infinity;
   private resumePromise: Promise<void> | null = null;
   private resumeCtx: AudioContext | null = null;
   private pendingResumeCallbacks: (() => void)[] = [];
@@ -101,6 +312,18 @@ class RomanAudioEngine {
     return Boolean(this.ctx && this.ctx.state === 'running');
   }
 
+  canPlayCityAmbience(nowMs = Date.now()): boolean {
+    return (
+      !this.muted &&
+      this.isUnlocked() &&
+      nowMs - this.lastForegroundSfxMs >= FOREGROUND_SFX_QUIET_MS
+    );
+  }
+
+  private markForegroundSfx(): void {
+    this.lastForegroundSfxMs = Date.now();
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
@@ -109,6 +332,8 @@ class RomanAudioEngine {
       this.compressor = null;
       this.cachedNoiseBuffer = null;
       this.cachedNoiseCtx = null;
+      this.cachedAmbienceNoiseBuffer = null;
+      this.cachedAmbienceNoiseCtx = null;
       this.resumePromise = null;
       this.resumeCtx = null;
       this.pendingResumeCallbacks = [];
@@ -456,8 +681,251 @@ class RomanAudioEngine {
     this.stopAmbientNodes();
   }
 
+  private getAmbienceNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
+    if (this.cachedAmbienceNoiseBuffer && this.cachedAmbienceNoiseCtx === ctx) {
+      return this.cachedAmbienceNoiseBuffer;
+    }
+    if (typeof ctx.createBuffer !== 'function') return null;
+    try {
+      const len = Math.max(1024, Math.floor(ctx.sampleRate * 0.6));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.08 * white) / 1.08;
+        data[i] = Math.max(-0.98, Math.min(0.98, last * 2.4));
+      }
+      this.cachedAmbienceNoiseBuffer = buf;
+      this.cachedAmbienceNoiseCtx = ctx;
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+
+  playBuildingAmbience(
+    voice: BuildingAmbienceVoice,
+    opts?: { intensity?: number; pan?: number },
+  ): void {
+    if (this.muted) return;
+    this.runWithContext((ctx, out) => {
+      const now = ctx.currentTime;
+      const intensity = clamp(opts?.intensity ?? 0.8, 0.15, 1.0);
+      const pan = clamp(opts?.pan ?? 0, -0.55, 0.55);
+
+      const cueGain = ctx.createGain();
+      cueGain.gain.setValueAtTime(0.45 * intensity, now);
+      let panner: StereoPannerNode | null = null;
+      if (typeof ctx.createStereoPanner === 'function' && Math.abs(pan) > 0.02) {
+        try {
+          panner = ctx.createStereoPanner();
+          panner.pan.setValueAtTime(pan, now);
+          cueGain.connect(panner);
+          panner.connect(out);
+        } catch {
+          panner = null;
+          cueGain.connect(out);
+        }
+      } else {
+        cueGain.connect(out);
+      }
+
+      const busCleanupNodes: { disconnect?: () => void }[] = [cueGain];
+      if (panner) busCleanupNodes.push(panner);
+      let cleanupAttached = false;
+      const attachBusCleanup = (node: { onended: ((ev: Event) => unknown) | null }, extra: { disconnect?: () => void }[]) => {
+        const isLast = !cleanupAttached;
+        if (isLast) cleanupAttached = true;
+        node.onended = () => {
+          for (const n of extra) safeDisconnect(n);
+          if (isLast) {
+            for (const bn of busCleanupNodes) safeDisconnect(bn);
+          }
+        };
+      };
+
+      const scheduleTone = (
+        type: OscillatorType,
+        freqStart: number,
+        freqEnd: number | null,
+        offset: number,
+        dur: number,
+        peak: number,
+        attack = 0.012,
+        lpfHz?: number,
+        isBusOwner = false,
+      ) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const st = now + offset;
+        osc.type = type;
+        osc.frequency.setValueAtTime(freqStart, st);
+        if (freqEnd !== null) {
+          osc.frequency.exponentialRampToValueAtTime(freqEnd, st + dur);
+        }
+        gain.gain.setValueAtTime(0.0001, st);
+        gain.gain.linearRampToValueAtTime(peak, st + attack);
+        gain.gain.exponentialRampToValueAtTime(0.0001, st + dur);
+
+        const cleanup: { disconnect?: () => void }[] = [osc, gain];
+        if (lpfHz !== undefined) {
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(lpfHz, st);
+          osc.connect(filter);
+          filter.connect(gain);
+          cleanup.push(filter);
+        } else {
+          osc.connect(gain);
+        }
+        gain.connect(cueGain);
+        if (isBusOwner) attachBusCleanup(osc, cleanup);
+        else {
+          osc.onended = () => {
+            for (const n of cleanup) safeDisconnect(n);
+          };
+        }
+        osc.start(st);
+        osc.stop(st + dur + 0.03);
+      };
+
+      const scheduleNoiseSwell = (
+        offset: number,
+        dur: number,
+        bandHz: number,
+        peak: number,
+        attack = 0.08,
+        isBusOwner = false,
+      ) => {
+        const buf = this.getAmbienceNoiseBuffer(ctx);
+        if (!buf) return false;
+        const src = ctx.createBufferSource();
+        const bp = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        const st = now + offset;
+        src.buffer = buf;
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(bandHz, st);
+        gain.gain.setValueAtTime(0.0001, st);
+        gain.gain.linearRampToValueAtTime(peak, st + attack);
+        gain.gain.exponentialRampToValueAtTime(0.0001, st + dur);
+        src.connect(bp);
+        bp.connect(gain);
+        gain.connect(cueGain);
+        const cleanup = [src, bp, gain];
+        if (isBusOwner) attachBusCleanup(src, cleanup);
+        else {
+          src.onended = () => {
+            for (const n of cleanup) safeDisconnect(n);
+          };
+        }
+        src.start(st);
+        src.stop(st + Math.min(dur + 0.03, 0.59));
+        return true;
+      };
+
+      switch (voice) {
+        case 'theater': {
+          // 3 soft plucked harp notes + brief distant applause hush
+          const notes = Math.random() < 0.5 ? [293.66, 349.23, 440.0] : [440.0, 349.23, 293.66];
+          notes.forEach((f, i) => {
+            scheduleTone('triangle', f, null, i * 0.19, 0.52, 0.18, 0.012, 1800, i === notes.length - 1);
+          });
+          scheduleNoiseSwell(0.28, 0.42, 700, 0.11, 0.08);
+          break;
+        }
+        case 'arena': {
+          // Distant stadium crowd swell + muted low brass horn fifth
+          scheduleNoiseSwell(0, 0.55, 480, 0.18, 0.12);
+          scheduleTone('sawtooth', 196.0, null, 0.08, 0.65, 0.11, 0.1, 560, false);
+          scheduleTone('sawtooth', 293.66, null, 0.08, 0.72, 0.09, 0.1, 560, true);
+          break;
+        }
+        case 'lion': {
+          // Distant resonant feline growl
+          scheduleTone('sawtooth', 98, 66, 0, 0.48, 0.18, 0.08, 240, true);
+          break;
+        }
+        case 'temple': {
+          // Serene bronze chime with soft harmonic shimmer
+          scheduleTone('triangle', 783.99, null, 0, 0.95, 0.08, 0.015, 2200, false);
+          scheduleTone('sine', 523.25, null, 0, 1.25, 0.18, 0.015, 2200, true);
+          break;
+        }
+        case 'forge': {
+          // 2-3 rhythmic anvil/chisel strikes
+          const hits = Math.random() < 0.5 ? 2 : 3;
+          for (let i = 0; i < hits; i++) {
+            const off = i * 0.26;
+            scheduleTone('sine', 2040 + (i % 2) * 80, 1980, off, 0.13, 0.09, 0.005);
+            scheduleTone('triangle', 1260 + (i % 2) * 45, 1210, off, 0.15, 0.16, 0.005, undefined, i === hits - 1);
+          }
+          break;
+        }
+        case 'workshop': {
+          // 3 soft woody mallet/craft knocks
+          for (let i = 0; i < 3; i++) {
+            scheduleTone('triangle', 340 + (i % 2) * 28, 190, i * 0.19, 0.085, 0.2, 0.006, 900, i === 2);
+          }
+          break;
+        }
+        case 'education': {
+          // Gentle two-note academic bell
+          scheduleTone('sine', 659.25, null, 0, 0.55, 0.15, 0.012);
+          scheduleTone('sine', 493.88, null, 0.24, 0.75, 0.16, 0.012, undefined, true);
+          break;
+        }
+        case 'fort': {
+          // Soft tympanum double drum tap + quiet distant brass note
+          scheduleTone('sine', 118, 64, 0, 0.18, 0.22, 0.008);
+          scheduleTone('sine', 112, 62, 0.22, 0.2, 0.24, 0.008);
+          scheduleTone('sawtooth', 293.66, null, 0.26, 0.52, 0.09, 0.07, 620, true);
+          break;
+        }
+        case 'market': {
+          // Airy bazaar bustle + delicate coin/bell ping
+          scheduleNoiseSwell(0, 0.38, 650, 0.12, 0.09);
+          scheduleTone('sine', 1180, null, 0.12, 0.16, 0.11, 0.006);
+          scheduleTone('sine', 1560, null, 0.19, 0.22, 0.1, 0.006, undefined, true);
+          break;
+        }
+        case 'water': {
+          // 3 sparkling water droplets + soft trickle
+          scheduleNoiseSwell(0, 0.45, 1400, 0.09, 0.08);
+          scheduleTone('sine', 820, 1180, 0, 0.085, 0.11, 0.008);
+          scheduleTone('sine', 1020, 1420, 0.14, 0.08, 0.1, 0.008);
+          scheduleTone('sine', 760, 1060, 0.28, 0.09, 0.11, 0.008, undefined, true);
+          break;
+        }
+        case 'harbor': {
+          // Resonant bronze ship's bell + whisper-quiet gull glide
+          scheduleTone('sine', 880, null, 0, 0.72, 0.06, 0.012);
+          scheduleTone('sine', 1620, 1180, 0.35, 0.32, 0.045, 0.04);
+          scheduleTone('sine', 440, null, 0, 1.1, 0.18, 0.014, undefined, true);
+          break;
+        }
+        case 'farm': {
+          // Delicate countryside 2-chirp birdsong
+          scheduleTone('sine', 2150, 2620, 0, 0.075, 0.085, 0.01);
+          scheduleTone('sine', 2620, 2080, 0.075, 0.085, 0.075, 0.008);
+          scheduleTone('sine', 2180, 2580, 0.23, 0.075, 0.08, 0.01);
+          scheduleTone('sine', 2580, 2120, 0.305, 0.09, 0.07, 0.008, undefined, true);
+          break;
+        }
+        case 'medical': {
+          // Subtle double ceramic/bronze ping
+          scheduleTone('sine', 1380, null, 0, 0.24, 0.1, 0.008);
+          scheduleTone('sine', 1680, null, 0.16, 0.28, 0.11, 0.008, undefined, true);
+          break;
+        }
+      }
+    });
+  }
+
   playBuild(): void {
     if (this.muted) return;
+    this.markForegroundSfx();
     this.startAmbient();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
@@ -499,6 +967,7 @@ class RomanAudioEngine {
   }
 
   playDemolish(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
@@ -568,6 +1037,7 @@ class RomanAudioEngine {
   }
 
   playUndo(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
@@ -589,6 +1059,7 @@ class RomanAudioEngine {
   }
 
   playPipette(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
@@ -610,6 +1081,7 @@ class RomanAudioEngine {
   }
 
   playClash(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       const osc = ctx.createOscillator();
@@ -648,6 +1120,7 @@ class RomanAudioEngine {
   }
 
   playAlarm(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       [440, 349.23].forEach((freq, idx) => {
@@ -671,6 +1144,7 @@ class RomanAudioEngine {
   }
 
   playCoin(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       [1046.5, 1396.9].forEach((freq, idx) => {
@@ -694,6 +1168,7 @@ class RomanAudioEngine {
   }
 
   playHorn(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       [220, 330].forEach((freq) => {
@@ -722,6 +1197,7 @@ class RomanAudioEngine {
   }
 
   playFanfare(): void {
+    this.markForegroundSfx();
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
       const notes = [392, 523.25, 659.25, 783.99];

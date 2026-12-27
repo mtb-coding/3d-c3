@@ -399,6 +399,16 @@ export class RomanSceneController {
       lionLegBR: THREE.Object3D | null;
       lionHead: THREE.Object3D | null;
       lionTail: THREE.Object3D | null;
+      marketHelpers: {
+        root: THREE.Object3D;
+        leftLeg: THREE.Object3D | null;
+        rightLeg: THREE.Object3D | null;
+        leftArm: THREE.Object3D | null;
+        rightArm: THREE.Object3D | null;
+        basket: THREE.Object3D | null;
+        carryMode: 'arms' | 'head';
+        phaseOffset: number;
+      }[];
     }
   >();
   private animalMeshes = new Map<
@@ -2691,7 +2701,9 @@ export class RomanSceneController {
         const w = state.walkers[i];
         const pos = gridToWorld(w.x, w.z, state.gridSize);
         const wy = sampleWalkableElevation(state, w.x, w.z, byId);
-        const scale = w.koTimer !== undefined ? 0.5 + Math.max(0, w.koTimer / 0.45) * 0.5 : 1;
+        const scale =
+          (w.koTimer !== undefined ? 0.5 + Math.max(0, w.koTimer / 0.45) * 0.5 : 1) *
+          (w.role === 'schoolchild' ? 0.68 : 1);
 
         _dummy.position.set(pos.x, wy + 0.28 * scale, pos.z);
         _dummy.rotation.set(0, 0, 0);
@@ -2742,6 +2754,31 @@ export class RomanSceneController {
       if (!rec) {
         const group = createWalkerMesh(w.role, this.palette);
         const body = group.getObjectByName('body') ?? null;
+        const marketHelpers: {
+          root: THREE.Object3D;
+          leftLeg: THREE.Object3D | null;
+          rightLeg: THREE.Object3D | null;
+          leftArm: THREE.Object3D | null;
+          rightArm: THREE.Object3D | null;
+          basket: THREE.Object3D | null;
+          carryMode: 'arms' | 'head';
+          phaseOffset: number;
+        }[] = [];
+        for (const prefix of ['marketHelper1', 'marketHelper2'] as const) {
+          const helperRoot = group.getObjectByName(prefix);
+          if (helperRoot) {
+            marketHelpers.push({
+              root: helperRoot,
+              leftLeg: helperRoot.getObjectByName(`${prefix}LegL`) ?? null,
+              rightLeg: helperRoot.getObjectByName(`${prefix}LegR`) ?? null,
+              leftArm: helperRoot.getObjectByName(`${prefix}ArmL`) ?? null,
+              rightArm: helperRoot.getObjectByName(`${prefix}ArmR`) ?? null,
+              basket: helperRoot.getObjectByName(`${prefix}Basket`) ?? null,
+              carryMode: prefix === 'marketHelper1' ? 'arms' : 'head',
+              phaseOffset: prefix === 'marketHelper1' ? 0.7 : 2.1,
+            });
+          }
+        }
         rec = {
           group,
           body,
@@ -2758,6 +2795,7 @@ export class RomanSceneController {
           lionLegBR: group.getObjectByName('lionLegBR') ?? null,
           lionHead: group.getObjectByName('lionHead') ?? null,
           lionTail: group.getObjectByName('lionTail') ?? null,
+          marketHelpers,
         };
         this.walkerDetailGroup.add(group);
         this.walkerMeshes.set(w.id, rec);
@@ -2779,20 +2817,29 @@ export class RomanSceneController {
           rec.body.rotation.x = (1 - ratio) * (Math.PI * 0.48);
           rec.group.scale.setScalar(0.5 + ratio * 0.5);
         } else {
-          rec.body.rotation.x = 0;
+          const isChild = w.role === 'schoolchild';
+          rec.body.rotation.x = isChild && moving ? 0.16 : 0;
           rec.group.scale.setScalar(1);
-          const phase = elapsed * (w.state === 'fighting' ? 14 : 9.5) + w.x * 2.6 + w.z * 1.9;
-          const swing = moving ? Math.sin(phase) * 0.58 : 0;
-          rec.body.position.y = moving ? Math.abs(Math.sin(phase)) * 0.045 : 0;
+          const phase =
+            elapsed * (w.state === 'fighting' ? 14 : isChild ? 16.5 : 9.5) +
+            w.x * 2.6 +
+            w.z * 1.9;
+          const swing = moving ? Math.sin(phase) * (isChild ? 0.88 : 0.58) : 0;
+          rec.body.position.y = moving ? Math.abs(Math.sin(phase)) * (isChild ? 0.075 : 0.045) : 0;
 
           if (rec.leftLeg) rec.leftLeg.rotation.x = swing;
           if (rec.rightLeg) rec.rightLeg.rotation.x = -swing;
 
-          if (w.role !== 'cart_pusher' && w.role !== 'merchant') {
-            if (rec.leftArm) rec.leftArm.rotation.x = w.state === 'fighting' ? -0.6 : -swing * 0.72;
+          if (w.role === 'market_buyer') {
+            const carryBob = moving ? Math.sin(phase * 2) * 0.05 : 0;
+            if (rec.leftArm) rec.leftArm.rotation.x = -0.65 + carryBob;
+            if (rec.rightArm) rec.rightArm.rotation.x = -0.65 + carryBob;
+          } else if (w.role !== 'cart_pusher' && w.role !== 'merchant') {
+            const armFactor = isChild ? 0.95 : w.role === 'market_trader' ? 0.55 : 0.72;
+            if (rec.leftArm) rec.leftArm.rotation.x = w.state === 'fighting' ? -0.6 : -swing * armFactor;
             if (rec.rightArm) {
               rec.rightArm.rotation.x =
-                w.state === 'fighting' ? -0.9 + Math.sin(elapsed * 18) * 0.75 : swing * 0.72;
+                w.state === 'fighting' ? -0.9 + Math.sin(elapsed * 18) * 0.75 : swing * armFactor;
             }
           } else if (moving) {
             if (rec.cartWheelL) rec.cartWheelL.rotation.x = elapsed * 6;
@@ -2815,6 +2862,25 @@ export class RomanSceneController {
             if (rec.lionTail) {
               rec.lionTail.rotation.y = Math.sin(elapsed * (moving ? 6.5 : 3.2) + w.z * 2.1) * 0.36;
               rec.lionTail.rotation.x = Math.sin(elapsed * 3.0 + w.x) * 0.12;
+            }
+          }
+
+          for (const h of rec.marketHelpers) {
+            const hPhase = elapsed * 13.8 + w.x * 2.6 + w.z * 1.9 + h.phaseOffset;
+            const hSwing = moving ? Math.sin(hPhase) * 0.72 : 0;
+            h.root.position.y = moving ? Math.abs(Math.sin(hPhase)) * 0.048 : 0;
+            h.root.rotation.x = moving ? 0.08 : 0;
+            if (h.leftLeg) h.leftLeg.rotation.x = hSwing;
+            if (h.rightLeg) h.rightLeg.rotation.x = -hSwing;
+            if (h.carryMode === 'arms') {
+              const armBob = moving ? Math.sin(hPhase * 2) * 0.05 : 0;
+              if (h.leftArm) h.leftArm.rotation.x = -0.95 + armBob;
+              if (h.rightArm) h.rightArm.rotation.x = -0.95 + armBob;
+              if (h.basket) h.basket.rotation.z = moving ? Math.sin(hPhase) * 0.05 : 0;
+            } else {
+              if (h.leftArm) h.leftArm.rotation.x = -hSwing * 0.75;
+              if (h.rightArm) h.rightArm.rotation.x = -2.85 + (moving ? Math.sin(hPhase) * 0.06 : 0);
+              if (h.basket) h.basket.rotation.z = moving ? -Math.sin(hPhase) * 0.06 : 0;
             }
           }
         }

@@ -240,6 +240,7 @@ const ROADBLOCK_FILTERED_ROLES: WalkerRole[] = [
   'priest',
   'doctor',
   'scholar',
+  'schoolchild',
   'actor',
   'gladiator',
   'lion_tamer',
@@ -437,6 +438,14 @@ export function generateWalkerThought(
         : 'More clinics and baths are needed to safeguard civic health!';
     case 'scholar':
       return 'Scrolls of history and rhetoric flourish in our Bibliotheca.';
+    case 'schoolchild': {
+      const lines = [
+        'We finished our Greek verbs and Roman numerals—race you home!',
+        'Magister dismissed class early! Last one back to the insula is a Gaul!',
+        'I can recite the Aeneid by heart... well, the first three lines!',
+      ];
+      return lines[Math.abs(state.nextEntitySeq) % lines.length];
+    }
     case 'actor':
     case 'gladiator':
     case 'lion_tamer': {
@@ -2260,15 +2269,17 @@ function spawnWalker(
     prevZ: startZ,
     homeBuildingId,
     speed:
-      role === 'raider'
-        ? 1.55
-        : role === 'legionary'
-          ? 2.15
-          : role === 'market_trader' || role === 'market_buyer'
-            ? 2.25
-            : role === 'cart_pusher' || role === 'merchant'
-              ? 1.45
-              : 1.8,
+      role === 'schoolchild'
+        ? 2.85
+        : role === 'raider'
+          ? 1.55
+          : role === 'legionary'
+            ? 2.15
+            : role === 'market_trader' || role === 'market_buyer'
+              ? 2.25
+              : role === 'cart_pusher' || role === 'merchant'
+                ? 1.45
+                : 1.8,
     stepsRemaining: role === 'legionary' ? 24 : role === 'merchant' ? 22 : 18,
     hp: role === 'legionary' ? 120 : role === 'raider' ? 85 : 40,
     maxHp: role === 'legionary' ? 120 : role === 'raider' ? 85 : 40,
@@ -2754,6 +2765,8 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
   } else if (w.role === 'scholar') {
     if (homeBuilding?.type === 'school') refreshTileServiceTimer(state, gx, gz, 'school', 190);
     else refreshTileServiceTimer(state, gx, gz, 'education', 200);
+  } else if (w.role === 'schoolchild') {
+    refreshTileServiceTimer(state, gx, gz, 'school', 190);
   } else if (isVenueEntertainmentWalker) {
     refreshTileServiceTimer(state, gx, gz, 'entertainment', 200);
     if (isGrandVenueWalker) {
@@ -2828,7 +2841,11 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         if ((b.plagueSeverity ?? 0) > 0) {
           b.plagueSeverity = Math.max(0, (b.plagueSeverity ?? 0) - 45);
         }
-      } else if ((w.role === 'scholar' || isVenueEntertainmentWalker) && b.type === 'house' && b.houseTier >= 1) {
+      } else if (
+        (w.role === 'scholar' || w.role === 'schoolchild' || isVenueEntertainmentWalker) &&
+        b.type === 'house' &&
+        b.houseTier >= 1
+      ) {
         b.happiness = Math.min(100, b.happiness + (w.role === 'festival_dancer' ? 7 : w.role === 'lion_tamer' ? 5 : 4));
       } else if (w.role === 'missionary' && b.type === 'native_hut') {
         state.nativeHarmony = Math.min(100, (state.nativeHarmony ?? 55) + 8);
@@ -3081,7 +3098,8 @@ function stepWalkers(state: GameState, dt: number): void {
         }
         role = 'bath_attendant';
       } else if (b.type === 'clinic' || b.type === 'hospital' || b.type === 'barber') role = 'doctor';
-      else if (b.type === 'academy' || b.type === 'school') role = 'scholar';
+      else if (b.type === 'school') role = 'schoolchild';
+      else if (b.type === 'academy') role = 'scholar';
       else if (b.type === 'theater' || b.type === 'amphitheater' || b.type === 'colosseum' || b.type === 'hippodrome') {
         if (!b.feederReady) {
           b.walkerCooldown = 6;
@@ -3124,12 +3142,17 @@ function stepWalkers(state: GameState, dt: number): void {
       }
       const isSchool = ENTERTAINMENT_SCHOOL_TYPES.has(b.type);
       const isVenue = ENTERTAINMENT_VENUE_TYPES.has(b.type);
-      const alreadyOut = state.walkers.some((w) => {
-        if (w.homeBuildingId !== b.id || w.koTimer) return false;
-        if (isSchool) return Boolean(w.feederType) || w.role === role;
-        if (isVenue) return w.role === 'actor' || w.role === 'gladiator' || w.role === 'lion_tamer';
-        return w.role === role;
-      });
+      const alreadyOut =
+        b.type === 'school'
+          ? state.walkers.filter(
+              (w) => w.homeBuildingId === b.id && w.role === 'schoolchild' && !w.koTimer,
+            ).length >= 2
+          : state.walkers.some((w) => {
+              if (w.homeBuildingId !== b.id || w.koTimer) return false;
+              if (isSchool) return Boolean(w.feederType) || w.role === role;
+              if (isVenue) return w.role === 'actor' || w.role === 'gladiator' || w.role === 'lion_tamer';
+              return w.role === role;
+            });
       if (alreadyOut) {
         b.walkerCooldown = 4;
         continue;
@@ -3258,7 +3281,9 @@ function stepWalkers(state: GameState, dt: number): void {
               ? 76
               : role === 'market_trader'
                 ? 58
-                : 38),
+                : role === 'schoolchild'
+                  ? 42
+                  : 38),
           ...(role === 'prefect' ? { hp: 45, maxHp: 45, attack: 8 } : {}),
         });
         if (role === 'market_trader') {
@@ -3268,7 +3293,15 @@ function stepWalkers(state: GameState, dt: number): void {
           b.outputBuffer = Math.max(0, b.outputBuffer - cargoAmt);
         }
         const effDiv = Math.max(0.35, b.laborEfficiency ?? 1);
-        b.walkerCooldown = (4.5 + (b.x % 3)) / effDiv;
+        if (
+          b.type === 'school' &&
+          role === 'schoolchild' &&
+          state.walkers.filter((w) => w.homeBuildingId === b.id && w.role === 'schoolchild' && !w.koTimer).length < 2
+        ) {
+          b.walkerCooldown = 1.6 / effDiv;
+        } else {
+          b.walkerCooldown = (4.5 + (b.x % 3)) / effDiv;
+        }
       } else {
         b.walkerCooldown = 5;
       }

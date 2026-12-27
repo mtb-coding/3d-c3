@@ -63,6 +63,7 @@ const ALL_ROLES: WalkerRole[] = [
   'engineer',
   'doctor',
   'scholar',
+  'schoolchild',
   'actor',
   'gladiator',
   'lion_tamer',
@@ -95,8 +96,8 @@ function assertFinitePositions(root: THREE.Object3D, label: string) {
 describe('Procedural 3D walker meshes', () => {
   const mat = createHeadlessPalette();
 
-  it('builds valid non-NaN groups with expected limbs and shadow disc scales for all 24 WalkerRoles', () => {
-    assert.equal(ALL_ROLES.length, 24);
+  it('builds valid non-NaN groups with expected limbs and shadow disc scales for all 25 WalkerRoles', () => {
+    assert.equal(ALL_ROLES.length, 25);
 
     for (const role of ALL_ROLES) {
       const g = createWalkerMesh(role, mat);
@@ -122,7 +123,38 @@ describe('Procedural 3D walker meshes', () => {
         }
       }
 
-      if (role === 'siege_ram' || role === 'cart_pusher' || role === 'merchant' || role === 'lion_tamer') {
+      if (role === 'schoolchild') {
+        const body = g.getObjectByName('body')!;
+        assert.ok(body.scale.y < 0.75, `schoolchild body must be child stature, got ${body.scale.y}`);
+        assert.ok(g.getObjectByName('waxTablet'), 'schoolchild must carry waxTablet');
+        const shadow = g.children.find(
+          (c): c is THREE.Mesh => c instanceof THREE.Mesh && c.material === mat.contactShadow,
+        );
+        assert.ok(shadow, 'schoolchild must have contactShadow disc');
+        assert.equal(shadow!.scale.y, 1, 'schoolchild shadowDisc Y scale must stay 1');
+        assert.ok(shadow!.scale.x < 0.8, `schoolchild shadowDisc must be smaller than adult, got ${shadow!.scale.x}`);
+      }
+
+      if (role === 'market_trader' || role === 'market_buyer') {
+        for (const prefix of ['marketHelper1', 'marketHelper2'] as const) {
+          const helper = g.getObjectByName(prefix);
+          assert.ok(helper, `${role} must include ${prefix}`);
+          assert.ok(helper!.position.z < -0.3, `${role} ${prefix} must trail behind walker, got z=${helper!.position.z}`);
+          assert.ok(helper!.scale.y < 0.7, `${role} ${prefix} must be child stature, got scale.y=${helper!.scale.y}`);
+          for (const suffix of ['LegL', 'LegR', 'ArmL', 'ArmR', 'Basket']) {
+            assert.ok(g.getObjectByName(`${prefix}${suffix}`), `${role} must include ${prefix}${suffix}`);
+          }
+        }
+      }
+
+      if (
+        role === 'siege_ram' ||
+        role === 'cart_pusher' ||
+        role === 'merchant' ||
+        role === 'lion_tamer' ||
+        role === 'market_trader' ||
+        role === 'market_buyer'
+      ) {
         const shadow = g.children.find(
           (c): c is THREE.Mesh => c instanceof THREE.Mesh && c.material === mat.contactShadow,
         );

@@ -10,7 +10,12 @@ import {
   type CameraViewportInfo,
   type DragPreviewSummary,
 } from './engine/RomanScene';
-import { audioEngine } from './game/audio';
+import {
+  audioEngine,
+  computeNextCityAmbienceDelayMs,
+  pickAmbientCityCue,
+  type BuildingAmbienceVoice,
+} from './game/audio';
 import { BUILDINGS, CAESAR_GIFTS, SCENARIOS } from './game/catalog';
 import {
   allocateWorkforce,
@@ -118,6 +123,11 @@ export default function App() {
   const [muted, setMuted] = useState(() => audioEngine.muted);
   const [volume, setVolume] = useState(() => audioEngine.getVolume());
   const lastClashMsRef = useRef(0);
+  const viewportRef = useRef<CameraViewportInfo | null>(null);
+  const cityAmbienceRef = useRef<{
+    nextCueAtMs: number;
+    lastPlayedByVoice: Map<BuildingAmbienceVoice, number>;
+  }>({ nextCueAtMs: 0, lastPlayedByVoice: new Map() });
   const [toast, setToast] = useState<string | null>(null);
   const [savedSlotMessage, setSavedSlotMessage] = useState<string | null>(null);
   const [savedSlotIsError, setSavedSlotIsError] = useState(false);
@@ -411,7 +421,10 @@ export default function App() {
       onWalkerClick: handleWalkerClick,
       onRightClick: handleRightClickDeselect,
       onDragPreviewChange: setDragPreview,
-      onViewportChange: setViewport,
+      onViewportChange: (view) => {
+        viewportRef.current = view;
+        setViewport(view);
+      },
       onStep: (dt) => {
         const st = stateRef.current;
         const prevScreen = st.screen;
@@ -429,6 +442,43 @@ export default function App() {
           if (nowMs - lastClashMsRef.current >= 900) {
             lastClashMsRef.current = nowMs;
             audioEngine.playClash();
+          }
+        }
+        if (
+          st.screen === 'playing' &&
+          st.speed > 0 &&
+          !audioEngine.muted &&
+          audioEngine.isUnlocked() &&
+          !document.hidden
+        ) {
+          const wallMs = Date.now();
+          const amb = cityAmbienceRef.current;
+          if (amb.nextCueAtMs === 0) {
+            amb.nextCueAtMs = wallMs + 3500 + Math.random() * 2500;
+          } else if (wallMs >= amb.nextCueAtMs) {
+            if (!audioEngine.canPlayCityAmbience(wallMs)) {
+              amb.nextCueAtMs = wallMs + 1400;
+            } else {
+              const vp = viewportRef.current ?? {
+                cx: st.gridSize * 0.5,
+                cz: st.gridSize * 0.5,
+                span: 28,
+              };
+              const { cue, visibleEligibleCount } = pickAmbientCityCue(
+                st.buildings,
+                vp,
+                amb.lastPlayedByVoice,
+                wallMs,
+              );
+              if (cue) {
+                audioEngine.playBuildingAmbience(cue.voice, {
+                  intensity: cue.proximityGain,
+                  pan: cue.pan,
+                });
+                amb.lastPlayedByVoice.set(cue.voice, wallMs);
+              }
+              amb.nextCueAtMs = wallMs + computeNextCityAmbienceDelayMs(visibleEligibleCount);
+            }
           }
         }
         if (st.screen !== prevScreen) {
@@ -489,6 +539,8 @@ export default function App() {
       next.screen = autoPlay ? 'playing' : 'title';
       stateRef.current = next;
       clearUndo();
+      cityAmbienceRef.current.nextCueAtMs = 0;
+      cityAmbienceRef.current.lastPlayedByVoice.clear();
       setSelectedTile(null);
       setSelectedWalkerId(null);
       setAdvisorsOpen(false);
@@ -617,6 +669,8 @@ export default function App() {
       recomputeCityFields(loaded);
       stateRef.current = loaded;
       clearUndo();
+      cityAmbienceRef.current.nextCueAtMs = 0;
+      cityAmbienceRef.current.lastPlayedByVoice.clear();
       setScenarioId(loaded.scenarioId);
       selectTool('inspect');
       selectCohort(null);
