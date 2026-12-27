@@ -1288,7 +1288,7 @@ test('housing stability, market buyer luxury pickups, and zero instant crime in 
   const rz = state.entryPoint.z;
   clearGrassPatch(state, 18, rz - 6, 12, 6);
   const h = placeBuilding(state, 'house', 19, rz - 1).building!;
-  h.houseTier = 3;
+  h.houseTier = 4;
   h.residents = 30;
   h.foodStock = 80;
   h.foodTypes = ['wheat', 'bread'];
@@ -5580,6 +5580,165 @@ test('Market Buyer fetches pottery from a further Warehouse even with a closer G
     tier4Houses.length,
     `All 10 Tier 4 houses must evenly receive pottery (>= 15) instead of a few hoarding it (got ${housesWithPottery}/10: [${tier4Houses.map((h) => Math.round(h.potteryStock)).join(', ')}])`,
   );
+});
+
+test('Market with 0 Food and 12 Goods dispatches buyer immediately despite trader cooldown, wakes trader on food arrival, and rescues expired returning cargo', () => {
+  const s = createInitialGameState('latium');
+  s.screen = 'playing';
+  s.denarii = 5000;
+  s.immigrantSpawnTimer = 999;
+
+  clearGrassPatch(s, 8, 8, 22, 18);
+  for (let x = 10; x <= 20; x++) assert.equal(placeBuilding(s, 'road', x, 14).ok, true);
+  const hRes = placeBuilding(s, 'house', 11, 13);
+  assert.equal(hRes.ok, true);
+  hRes.building!.houseTier = 2;
+  hRes.building!.residents = 24;
+  hRes.building!.foodStock = 80;
+  hRes.building!.foodTypes = ['wheat'];
+  const mktRes = placeBuilding(s, 'market', 12, 12);
+  assert.equal(mktRes.ok, true);
+  const mkt = mktRes.building!;
+  const granRes = placeBuilding(s, 'granary', 16, 11);
+  assert.equal(granRes.ok, true);
+  const gran = granRes.building!;
+  gran.localInventory = { wheat: 60 };
+  s.stockpile.wheat = 60;
+
+  // Match the exact reported state: 0 Food · 12 Goods with trader still on long cooldown (10s)
+  mkt.localInventory = { pottery: 6, furniture: 6 };
+  mkt.walkerCooldown = 10;
+  mkt.buyerCooldown = 0;
+  recomputeCityFields(s);
+  grantLaborAccessForTest(s);
+  mkt.workers = BUILDINGS.market.workersRequired;
+
+  // One tiny tick (0.1s) must immediately dispatch a market_buyer to the Granary without waiting 10s
+  stepSimulation(s, 0.1);
+  const buyer = s.walkers.find((w) => w.role === 'market_buyer' && w.homeBuildingId === mkt.id);
+  assert.ok(buyer, 'Food-empty market must dispatch a market_buyer immediately despite trader walkerCooldown');
+  assert.equal(buyer.destBuildingId, gran.id, 'Buyer must prioritize the stocked Granary when totalFood < 3');
+
+  // Deliver food back to the goods-only market and verify trader cooldown wakes immediately (<= 0.5s)
+  let foodDelivered = false;
+  for (let i = 0; i < 400; i++) {
+    stepSimulation(s, 0.05);
+    if (getMarketFoodTotal(mkt) >= 1) {
+      foodDelivered = true;
+      break;
+    }
+  }
+  assert.equal(foodDelivered, true, 'Buyer must physically carry food from the Granary back into the market stall');
+  assert.ok(
+    mkt.walkerCooldown <= 0.6,
+    `Returning food to a goods-only market must wake the trader cooldown immediately (got ${mkt.walkerCooldown})`,
+  );
+
+  // Verify returning market_buyer cargo is returned to storage (not silently deleted) if steps expire
+  const wheatBefore = s.stockpile.wheat;
+  gran.localInventory = { wheat: 20 };
+  s.stockpile.wheat = 20;
+  const strandedBuyer = s.walkers.find((w) => w.role === 'market_buyer');
+  if (strandedBuyer) {
+    s.walkers = s.walkers.filter((w) => w.id !== strandedBuyer.id);
+  }
+  s.walkers.push({
+    id: 'test-stranded-buyer',
+    role: 'market_buyer',
+    state: 'returning',
+    x: 15,
+    z: 14,
+    prevX: 16,
+    prevZ: 14,
+    targetX: 14,
+    targetZ: 14,
+    homeBuildingId: mkt.id,
+    destBuildingId: mkt.id,
+    destX: 12.5,
+    destZ: 12.5,
+    speed: 10,
+    stepsRemaining: 1,
+    hp: 30,
+    maxHp: 30,
+    attack: 0,
+    attackCooldown: 0,
+    carryingAmount: 8,
+    carryingBundle: { wheat: 8 },
+    thought: 'Returning',
+  });
+  for (let i = 0; i < 6; i++) {
+    stepSimulation(s, 0.05);
+  }
+  assert.equal(
+    s.walkers.some((w) => w.id === 'test-stranded-buyer'),
+    false,
+    'Expired buyer should be removed',
+  );
+  assert.ok(
+    s.stockpile.wheat >= 28 && (gran.localInventory.wheat ?? 0) >= 28,
+    `Expired returning buyer cargo must return to storage instead of vanishing (stockpile=${s.stockpile.wheat}, granary=${gran.localInventory.wheat}, prev=${wheatBefore})`,
+  );
+});
+
+test('Market Buyer ignores unused luxury goods and fetches only goods needed by nearby house tiers', () => {
+  const s = createInitialGameState('latium');
+  s.screen = 'playing';
+  s.denarii = 10000;
+  s.immigrantSpawnTimer = 999;
+
+  clearGrassPatch(s, 8, 8, 30, 18);
+  for (let x = 10; x <= 26; x++) assert.equal(placeBuilding(s, 'road', x, 14).ok, true);
+  const h = placeBuilding(s, 'house', 11, 13).building!;
+  h.houseTier = 2; // Tent: needs NO pottery/furniture/oil/wine
+  h.residents = 24;
+  h.foodStock = 80;
+  h.foodTypes = ['wheat'];
+
+  const mkt = placeBuilding(s, 'market', 12, 12).building!;
+  const gran = placeBuilding(s, 'granary', 16, 11).building!;
+  const wh = placeBuilding(s, 'warehouse', 21, 11).building!;
+  gran.localInventory = { wheat: 40 };
+  s.stockpile.wheat = 40;
+  wh.localInventory = { pottery: 30, furniture: 30, olive_oil: 30, wine: 30 };
+  s.stockpile.pottery = 30;
+  s.stockpile.furniture = 30;
+  s.stockpile.olive_oil = 30;
+  s.stockpile.wine = 30;
+
+  // Market already has 8 wheat; with only Tier 2 tents nearby it must NOT dispatch a buyer for unused goods
+  mkt.localInventory = { wheat: 8 };
+  mkt.walkerCooldown = 0;
+  mkt.buyerCooldown = 0;
+  recomputeCityFields(s);
+  grantLaborAccessForTest(s);
+  mkt.workers = BUILDINGS.market.workersRequired;
+
+  stepSimulation(s, 0.1);
+  assert.equal(
+    s.walkers.some((w) => w.role === 'market_buyer' && w.destBuildingId === wh.id),
+    false,
+    'Market serving only Tier 1-3 tents must NOT fetch unused goods from Warehouse',
+  );
+
+  // Upgrade the house to Tier 5 (needs pottery, NOT furniture/oil/wine) and verify buyer grabs 12 pottery and 0 unused goods
+  h.houseTier = 5;
+  h.potteryStock = 0;
+  mkt.localInventory = { wheat: 10 };
+  mkt.buyerCooldown = 0;
+  let pickedBundle: Record<string, number> | null = null;
+  for (let i = 0; i < 200; i++) {
+    stepSimulation(s, 0.05);
+    const b = s.walkers.find((w) => w.role === 'market_buyer' && w.state === 'returning' && w.carryingBundle);
+    if (b?.carryingBundle) {
+      pickedBundle = { ...b.carryingBundle } as Record<string, number>;
+      break;
+    }
+  }
+  assert.ok(pickedBundle, 'Market serving Tier 5 house must fetch pottery from Warehouse');
+  assert.equal(pickedBundle.pottery, 12, `Basket must be 100% pottery when only pottery is needed (got ${JSON.stringify(pickedBundle)})`);
+  assert.equal(pickedBundle.furniture ?? 0, 0, 'Must not hoard unused furniture for Tier 5 houses');
+  assert.equal(pickedBundle.olive_oil ?? 0, 0, 'Must not hoard unused olive_oil for Tier 5 houses');
+  assert.equal(pickedBundle.wine ?? 0, 0, 'Must not hoard unused wine for Tier 5 houses');
 });
 
 

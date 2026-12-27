@@ -221,6 +221,7 @@ export interface BuildingEntity {
   hasLaborAccess?: boolean;
   laborAccessTimer?: number;
   laborSeekerCooldown?: number;
+  buyerCooldown?: number;
   laborDistance?: number; // shortest road-network steps to populated housing
   laborEfficiency?: number; // 0.35..1.00 efficiency scaled by road distance to workers
   localLaborLimited?: boolean; // true when partial staffing is bounded by nearby plebeian housing despite citywide surplus
