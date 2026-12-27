@@ -184,7 +184,6 @@ echo.
 echo Updated AURELIA from v!CURRENT_VER! to !LATEST_TAG!. Run start.bat to play.
 
 :done
-if "!NO_PAUSE!"=="0" pause
 exit /b 0
 
 :fail
