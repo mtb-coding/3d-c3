@@ -34,6 +34,8 @@ describe('Game catalog invariants', () => {
       }
     }
     assert.equal(BUILDINGS.gatehouse.fireRiskRate, 0, 'gatehouse must have fireRiskRate === 0');
+    assert.equal(BUILDINGS.granary.storageCapacity, 240, 'granary storageCapacity must be 240');
+    assert.equal(BUILDINGS.warehouse.storageCapacity, 270, 'warehouse storageCapacity must be 270');
   });
 
   it('matches FOOD_RESOURCES exactly with RESOURCES[id].isFood', () => {

@@ -27,6 +27,7 @@ interface BuildingStructuralBefore {
   size?: number;
   rotation: number;
   dedicatedGod?: GodId;
+  onPlaza?: boolean;
 }
 
 export interface UndoSnapshot {
@@ -194,7 +195,8 @@ export function finalizeUndoSnapshot(snap: UndoSnapshot, stateAfter: GameState):
       beforeB.z !== afterB.z ||
       beforeB.size !== afterB.size ||
       beforeB.rotation !== afterB.rotation ||
-      beforeB.dedicatedGod !== afterB.dedicatedGod
+      beforeB.dedicatedGod !== afterB.dedicatedGod ||
+      beforeB.onPlaza !== afterB.onPlaza
     ) {
       snap.modifiedBuildingsBefore.push({
         id: beforeB.id,
@@ -204,6 +206,7 @@ export function finalizeUndoSnapshot(snap: UndoSnapshot, stateAfter: GameState):
         size: beforeB.size,
         rotation: beforeB.rotation,
         dedicatedGod: beforeB.dedicatedGod,
+        onPlaza: beforeB.onPlaza,
       });
     }
   }
@@ -319,6 +322,7 @@ export function applyUndoSnapshot(state: GameState, snap: UndoSnapshot): void {
       live.size = prevB.size;
       live.rotation = prevB.rotation;
       live.dedicatedGod = prevB.dedicatedGod;
+      live.onPlaza = prevB.onPlaza;
     }
   }
 

@@ -930,15 +930,17 @@ export function recomputeCityFields(state: GameState): void {
       for (const g of godIds) state.gods[g].temples += 1;
     }
 
-    // Desirability propagation (merged 2x2 Grand Gardens & Grand Plazas project richer civic appeal!)
-    if (def.desirability !== 0 && def.desirabilityRadius > 0) {
+    // Desirability propagation (merged 2x2 Grand Gardens & Grand Plazas project richer civic appeal; plaza roadblocks keep plaza appeal!)
+    const effAppeal = b.type === 'roadblock' && b.onPlaza ? BUILDINGS.plaza.desirability : def.desirability;
+    const effRadius = b.type === 'roadblock' && b.onPlaza ? BUILDINGS.plaza.desirabilityRadius : def.desirabilityRadius;
+    if (effAppeal !== 0 && effRadius > 0) {
       const isMergedDecor = sz === 2 && (b.type === 'garden' || b.type === 'plaza');
-      const r = isMergedDecor ? def.desirabilityRadius + 2 : def.desirabilityRadius;
+      const r = isMergedDecor ? effRadius + 2 : effRadius;
       const baseAppeal = isMergedDecor
         ? b.type === 'garden'
           ? 14
           : 10
-        : def.desirability;
+        : effAppeal;
       for (let dz = -r; dz <= r + (sz - 1); dz++) {
         for (let dx = -r; dx <= r + (sz - 1); dx++) {
           const nx = b.x + dx;
@@ -1365,6 +1367,17 @@ export function canPlaceBuilding(
         existing &&
         existing.type === 'road' &&
         (type === 'plaza' || ((type === 'roadblock' || type === 'gatehouse') && !tile.hasAqueduct));
+      const canPlaceRoadblockOnPlaza =
+        type === 'roadblock' &&
+        existing &&
+        existing.type === 'plaza' &&
+        !tile.hasAqueduct;
+      const canPaveRoadblockWithPlaza =
+        type === 'plaza' &&
+        existing &&
+        existing.type === 'roadblock' &&
+        !existing.onPlaza &&
+        !tile.hasAqueduct;
       const canUpgradeBridge =
         footprint === 1 &&
         isBridge &&
@@ -1387,6 +1400,8 @@ export function canPlaceBuilding(
       if (
         tile.buildingId &&
         !canUpgradeRoad &&
+        !canPlaceRoadblockOnPlaza &&
+        !canPaveRoadblockWithPlaza &&
         !canUpgradeBridge &&
         !canAqueductCrossRoad &&
         !canRoadCrossAqueduct
@@ -1644,9 +1659,74 @@ export function placeBuilding(
 
   // Classic Caesar 3: Road or 1×1 Plaza crossing perpendicularly under a straight standalone Aqueduct!
   if ((type === 'road' || type === 'plaza') && tile.buildingId) {
-    const existingAq = state.buildings.find((b) => b.id === tile.buildingId);
-    if (existingAq && existingAq.type === 'aqueduct' && !tile.hasAqueduct) {
+    const existingObj = state.buildings.find((b) => b.id === tile.buildingId);
+    if (type === 'plaza' && existingObj && existingObj.type === 'roadblock' && !existingObj.onPlaza) {
+      state.denarii -= def.cost;
+      existingObj.onPlaza = true;
+      recomputeCityFields(state);
+      return { ok: true, building: existingObj };
+    }
+    if (existingObj && existingObj.type === 'aqueduct' && !tile.hasAqueduct) {
       tile.hasAqueduct = true;
+    }
+  }
+
+  // Allow placing a Roadblock over a 1×1 or 2×2 Plaza (splitting merged 2×2 into three 1×1 plazas)
+  let roadblockOnPlaza = false;
+  if (type === 'roadblock' && tile.buildingId) {
+    const existingPlaza = state.buildings.find((b) => b.id === tile.buildingId);
+    if (existingPlaza && existingPlaza.type === 'plaza') {
+      roadblockOnPlaza = true;
+      if ((existingPlaza.size ?? 1) === 2) {
+        const idx = state.buildings.findIndex((b) => b.id === existingPlaza.id);
+        if (idx !== -1) state.buildings.splice(idx, 1);
+        for (let dz = 0; dz < 2; dz++) {
+          for (let dx = 0; dx < 2; dx++) {
+            const px = existingPlaza.x + dx;
+            const pz = existingPlaza.z + dz;
+            if (!inBounds(px, pz, state.gridSize)) continue;
+            const pt = state.tiles[tileIndex(px, pz, state.gridSize)];
+            if (pt.buildingId === existingPlaza.id) pt.buildingId = null;
+            if (px === x && pz === z) continue;
+            const pDef = BUILDINGS.plaza;
+            const pMaxHp = pDef.maxHp ?? 100;
+            const subPlaza: BuildingEntity = {
+              id: `b_${state.nextEntitySeq++}`,
+              type: 'plaza',
+              x: px,
+              z: pz,
+              size: 1,
+              rotation: existingPlaza.rotation,
+              hp: pMaxHp,
+              maxHp: pMaxHp,
+              fireRisk: 0,
+              collapseRisk: 0,
+              crimeRisk: 0,
+              onFire: false,
+              workers: 0,
+              roadConnected: false,
+              hasLaborAccess: false,
+              houseTier: 1,
+              residents: 0,
+              foodStock: 0,
+              foodTypes: [],
+              potteryStock: 0,
+              furnitureStock: 0,
+              oilStock: 0,
+              wineStock: 0,
+              happiness: 75,
+              taxPaidLastCycle: 0,
+              plagueSeverity: 0,
+              productionProgress: 0,
+              inputBuffer: 0,
+              outputBuffer: 0,
+              walkerCooldown: 0,
+            };
+            pt.buildingId = subPlaza.id;
+            state.buildings.push(subPlaza);
+          }
+        }
+      }
     }
   }
 
@@ -1707,6 +1787,7 @@ export function placeBuilding(
       type === 'granary' || type === 'warehouse' || type === 'harbor' || type === 'market' ? {} : undefined,
     storageOrders: type === 'granary' || type === 'warehouse' ? {} : undefined,
     dedicatedGod: god,
+    ...(roadblockOnPlaza ? { onPlaza: true } : {}),
   };
 
   for (let dz = 0; dz < footprint; dz++) {
@@ -2043,6 +2124,47 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
         }
       }
     }
+  }
+
+  // Clearing a roadblock built on a plaza restores the underlying 1×1 plaza (and re-merges 2×2 Grand Plaza if eligible)
+  if (b.type === 'roadblock' && b.onPlaza) {
+    const pDef = BUILDINGS.plaza;
+    const pMaxHp = pDef.maxHp ?? 100;
+    const restoredPlaza: BuildingEntity = {
+      id: `b_${state.nextEntitySeq++}`,
+      type: 'plaza',
+      x: b.x,
+      z: b.z,
+      size: 1,
+      rotation: b.rotation,
+      hp: pMaxHp,
+      maxHp: pMaxHp,
+      fireRisk: 0,
+      collapseRisk: 0,
+      crimeRisk: 0,
+      onFire: false,
+      workers: 0,
+      roadConnected: false,
+      hasLaborAccess: false,
+      houseTier: 1,
+      residents: 0,
+      foodStock: 0,
+      foodTypes: [],
+      potteryStock: 0,
+      furnitureStock: 0,
+      oilStock: 0,
+      wineStock: 0,
+      happiness: 75,
+      taxPaidLastCycle: 0,
+      plagueSeverity: 0,
+      productionProgress: 0,
+      inputBuffer: 0,
+      outputBuffer: 0,
+      walkerCooldown: 0,
+    };
+    state.buildings.push(restoredPlaza);
+    state.tiles[tileIndex(b.x, b.z, state.gridSize)].buildingId = restoredPlaza.id;
+    tryMergeGardensAndPlazas(state);
   }
 
   if (b.type === 'native_hut') {

@@ -154,9 +154,11 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
           : `${building.size === 2 ? '2×2 ' : ''}${HOUSING_TIERS[Math.min(HOUSING_TIERS.length - 1, Math.max(0, building.houseTier - 1))].name}`
         : isMergedDecor
           ? `Grand ${def.name} (2×2)`
-          : building.type === 'temple'
-            ? `Temple of ${GOD_TEMPLATES[building.dedicatedGod ?? 'jupiter'].name} (${building.size ?? def.footprint ?? 2}×${building.size ?? def.footprint ?? 2})`
-            : `${def.name} (${building.size ?? def.footprint ?? 1}×${building.size ?? def.footprint ?? 1})`
+          : building.type === 'roadblock' && building.onPlaza
+            ? 'Roadblock on Plaza (1×1)'
+            : building.type === 'temple'
+              ? `Temple of ${GOD_TEMPLATES[building.dedicatedGod ?? 'jupiter'].name} (${building.size ?? def.footprint ?? 2}×${building.size ?? def.footprint ?? 2})`
+              : `${def.name} (${building.size ?? def.footprint ?? 1}×${building.size ?? def.footprint ?? 1})`
       : `Plot (${tile.x}, ${tile.z})`;
 
   return (
@@ -661,7 +663,9 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
               >
                 {tile.hasAqueduct
                   ? `Clear Aqueduct (+${Math.round(BUILDINGS.aqueduct.cost * 0.4)} Dn)`
-                  : `Clear (+${Math.round(def.cost * (isMergedDecor ? 4 : 1) * 0.4)} Dn)`}
+                  : building.type === 'roadblock' && building.onPlaza
+                    ? `Clear Roadblock (+${Math.round(def.cost * 0.4)} Dn)`
+                    : `Clear (+${Math.round(def.cost * (isMergedDecor ? 4 : 1) * 0.4)} Dn)`}
               </button>
             </div>
           </>

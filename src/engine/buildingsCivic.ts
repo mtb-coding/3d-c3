@@ -29,13 +29,21 @@ import {
   S,
 } from './archHelpers';
 
-import type { BridgeRampInfo } from './bridgeElevation';
+import {
+  RAMP_HUB_BACK_Z,
+  RAMP_HUB_FRONT_Z,
+  RAMP_HUB_HALF_X,
+  RAMP_JUNCTION_HUB_RATIO,
+  resolveRampSideConnections,
+  type BridgeRampInfo,
+} from './bridgeElevation';
 
 export interface CivicMeshExtra {
   watered?: boolean;
   hasAqueduct?: boolean;
   aqueductConnMask?: number;
   bridgeRamp?: BridgeRampInfo | null;
+  onPlaza?: boolean;
 }
 
 /** Shared vertical alignment constants so Aqueducts, Road Arches & Reservoirs join seamlessly */
@@ -180,13 +188,453 @@ function buildSlopedRampPrism(
   return mesh;
 }
 
+type Vec3 = [number, number, number];
+
+function mirrorQuadX(a: Vec3, b: Vec3, c: Vec3, d: Vec3): [Vec3, Vec3, Vec3, Vec3] {
+  return [
+    [-d[0], d[1], d[2]],
+    [-c[0], c[1], c[2]],
+    [-b[0], b[1], b[2]],
+    [-a[0], a[1], a[2]],
+  ];
+}
+
+/**
+ * Builds a watertight convex quadrilateral prism from four top corners ordered CCW
+ * when viewed from +Y, extruded vertically down to baseY.
+ */
+function buildQuadPrism(
+  a: Vec3,
+  b: Vec3,
+  c: Vec3,
+  d: Vec3,
+  baseY: number,
+  mat: THREE.Material,
+  castShadow: boolean,
+  tileUv = false,
+): THREE.Mesh {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const pushQuad = (p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, uv0: [number, number], uv1: [number, number], uv2: [number, number], uv3: [number, number]) => {
+    positions.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
+    uvs.push(...uv0, ...uv1, ...uv2, ...uv0, ...uv2, ...uv3);
+  };
+  const edgeLen = (p0: Vec3, p1: Vec3) =>
+    Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+  const pushSide = (bot0: Vec3, bot1: Vec3, top1: Vec3, top0: Vec3) => {
+    const u = edgeLen(bot0, bot1) / 2.2;
+    const v = Math.max(edgeLen(bot0, top0), edgeLen(bot1, top1)) / 2.2;
+    pushQuad(bot0, bot1, top1, top0, [0, 0], [u, 0], [u, v], [0, v]);
+  };
+
+  if (tileUv) {
+    const uv = (p: Vec3): [number, number] => [(p[0] + S / 2) / S, (p[2] + S / 2) / S];
+    pushQuad(a, b, c, d, uv(a), uv(b), uv(c), uv(d));
+  } else {
+    const u = edgeLen(a, b) / 2.2;
+    const v = Math.max(edgeLen(a, d), edgeLen(b, c)) / 2.2;
+    pushQuad(a, b, c, d, [0, 0], [u, 0], [u, v], [0, v]);
+  }
+
+  const botA: Vec3 = [a[0], baseY, a[2]];
+  const botB: Vec3 = [b[0], baseY, b[2]];
+  const botC: Vec3 = [c[0], baseY, c[2]];
+  const botD: Vec3 = [d[0], baseY, d[2]];
+  pushSide(botA, botB, b, a);
+  pushSide(botB, botC, c, b);
+  pushSide(botC, botD, d, c);
+  pushSide(botD, botA, a, d);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = castShadow;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** Builds a smooth 6-segment curved 90° L-turn bridge approach ramp (side road -> bridge end) */
+function buildCurvedTurnRamp(
+  rg: THREE.Group,
+  mat: MaterialPalette,
+  hasLeft: boolean,
+  isPlaza: boolean,
+  isWood: boolean,
+  startY: number,
+  endY: number,
+  roadW: number,
+  baseThick: number,
+  wallMat: THREE.Material,
+  roadMat: THREE.Material,
+  curbMat: THREE.Material,
+  skipBollards = false,
+): void {
+  const sx = hasLeft ? -1 : 1;
+  const halfTile = S / 2;
+  const cx = sx * halfTile;
+  const cz = -halfTile;
+  const rampHalf = roadW / 2;
+  const rampCurbW = isWood ? 0.13 : 0.19;
+  const curbStartH = isPlaza ? 0.18 : 0.15;
+  const curbEndH = endY + 0.16;
+  const SEGMENTS = 12;
+
+  const pt = (r: number, theta: number, y: number): Vec3 => [
+    cx - sx * r * Math.sin(theta),
+    y,
+    cz + r * Math.cos(theta),
+  ];
+
+  const buildRibbon = (
+    r0Fn: (t: number) => number,
+    r1Fn: (t: number) => number,
+    topFn: (t: number) => number,
+    botFn: (t: number) => number,
+    ribbonMat: THREE.Material,
+    castShadow: boolean,
+    isDeck: boolean,
+  ): THREE.Mesh => {
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const pushTri = (
+      p0: Vec3,
+      p1: Vec3,
+      p2: Vec3,
+      uv0: [number, number],
+      uv1: [number, number],
+      uv2: [number, number],
+    ) => {
+      positions.push(...p0, ...p1, ...p2);
+      uvs.push(...uv0, ...uv1, ...uv2);
+    };
+    const pushQuad = (p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, uv0: [number, number], uv1: [number, number], uv2: [number, number], uv3: [number, number]) => {
+      positions.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
+      uvs.push(...uv0, ...uv1, ...uv2, ...uv0, ...uv2, ...uv3);
+    };
+    const edgeLen = (p0: Vec3, p1: Vec3) =>
+      Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+    const pushSide = (bot0: Vec3, bot1: Vec3, top1: Vec3, top0: Vec3) => {
+      const u = edgeLen(bot0, bot1) / 2.2;
+      const v = Math.max(edgeLen(bot0, top0), edgeLen(bot1, top1)) / 2.2;
+      pushQuad(bot0, bot1, top1, top0, [0, 0], [u, 0], [u, v], [0, v]);
+    };
+
+    for (let i = 0; i < SEGMENTS; i++) {
+      const t0 = i / SEGMENTS;
+      const t1 = (i + 1) / SEGMENTS;
+      const tm = (t0 + t1) / 2;
+      const th0 = t0 * (Math.PI / 2);
+      const th1 = t1 * (Math.PI / 2);
+      const thm = tm * (Math.PI / 2);
+
+      const in0 = pt(r0Fn(t0), th0, topFn(t0));
+      const out0 = pt(r1Fn(t0), th0, topFn(t0));
+      const in1 = pt(r0Fn(t1), th1, topFn(t1));
+      const out1 = pt(r1Fn(t1), th1, topFn(t1));
+      const mid = pt((r0Fn(tm) + r1Fn(tm)) / 2, thm, topFn(tm));
+
+      const bIn0: Vec3 = [in0[0], botFn(t0), in0[2]];
+      const bOut0: Vec3 = [out0[0], botFn(t0), out0[2]];
+      const bIn1: Vec3 = [in1[0], botFn(t1), in1[2]];
+      const bOut1: Vec3 = [out1[0], botFn(t1), out1[2]];
+
+      const v0 = isDeck ? t0 * 1.1 : t0 * 0.8;
+      const v1 = isDeck ? t1 * 1.1 : t1 * 0.8;
+      const vm = isDeck ? tm * 1.1 : tm * 0.8;
+      const uMax = isDeck ? 0.65 : 0.25;
+      const uMid = uMax * 0.5;
+      const uvMid: [number, number] = [uMid, vm];
+
+      if (sx === 1) {
+        // Right turn: symmetric CCW 4-triangle fan around exact segment midpoint
+        pushTri(out0, in0, mid, [0, v0], [uMax, v0], uvMid);
+        pushTri(in0, in1, mid, [uMax, v0], [uMax, v1], uvMid);
+        pushTri(in1, out1, mid, [uMax, v1], [0, v1], uvMid);
+        pushTri(out1, out0, mid, [0, v1], [0, v0], uvMid);
+        pushSide(bIn0, bIn1, in1, in0);
+        pushSide(bOut1, bOut0, out0, out1);
+        if (i === 0) pushSide(bOut0, bIn0, in0, out0);
+        if (i === SEGMENTS - 1) pushSide(bIn1, bOut1, out1, in1);
+      } else {
+        // Left turn: symmetric CCW 4-triangle fan around exact segment midpoint
+        pushTri(in0, out0, mid, [0, v0], [uMax, v0], uvMid);
+        pushTri(out0, out1, mid, [uMax, v0], [uMax, v1], uvMid);
+        pushTri(out1, in1, mid, [uMax, v1], [0, v1], uvMid);
+        pushTri(in1, in0, mid, [0, v1], [0, v0], uvMid);
+        pushSide(bOut0, bOut1, out1, out0);
+        pushSide(bIn1, bIn0, in0, in1);
+        if (i === 0) pushSide(bIn0, bOut0, out0, in0);
+        if (i === SEGMENTS - 1) pushSide(bOut1, bIn1, in1, out1);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+
+    const mesh = new THREE.Mesh(geo, ribbonMat);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  const halfW = (t: number) => 0.59 + (rampHalf - 0.59) * t;
+  const rIn = (t: number) => halfTile - halfW(t);
+  const rOut = (t: number) => halfTile + halfW(t);
+  const curbW = (t: number) => 0.13 + (rampCurbW - 0.13) * t;
+  const deckY = (t: number) => startY + (endY - startY) * t;
+  const curbY = (t: number) => curbStartH + (curbEndH - curbStartH) * t;
+
+  rg.add(
+    buildRibbon(
+      (t) => rIn(t),
+      (t) => rOut(t),
+      (t) => Math.max(0.01, deckY(t) - baseThick),
+      () => -0.12,
+      wallMat,
+      true,
+      false,
+    ),
+  );
+  rg.add(
+    buildRibbon(
+      (t) => rIn(t),
+      (t) => rOut(t),
+      (t) => deckY(t),
+      (t) => Math.max(0.01, deckY(t) - baseThick),
+      roadMat,
+      false,
+      true,
+    ),
+  );
+  rg.add(
+    buildRibbon(
+      (t) => rOut(t) + 0.004,
+      (t) => rOut(t) + 0.004 + curbW(t),
+      (t) => curbY(t),
+      () => -0.08,
+      curbMat,
+      true,
+      false,
+    ),
+  );
+  rg.add(
+    buildRibbon(
+      (t) => rIn(t) - 0.004 - curbW(t),
+      (t) => rIn(t) - 0.004,
+      (t) => curbY(t),
+      () => -0.08,
+      curbMat,
+      true,
+      false,
+    ),
+  );
+
+  if (!skipBollards) {
+    // Entry foot bollards flanking the side road mouth
+    const bx = sx * (halfTile - 0.16);
+    for (const bz of [-(0.59 + 0.09), 0.59 + 0.09]) {
+      if (isWood) {
+        rg.add(box(0.14, 0.36, 0.14, mat.timberDark, bx, 0.24, bz));
+      } else {
+        rg.add(box(0.24, 0.34, 0.24, mat.marble, bx, 0.24, bz));
+        rg.add(box(0.28, 0.06, 0.28, mat.travertine, bx, 0.43, bz));
+      }
+    }
+  }
+}
+
+/** Builds a T-junction or 4-way crossroads bridgehead ramp matching straight and side approaches */
+function buildJunctionBridgeRamp(
+  rg: THREE.Group,
+  mat: MaterialPalette,
+  hasBack: boolean,
+  hasLeft: boolean,
+  hasRight: boolean,
+  isPlaza: boolean,
+  isWood: boolean,
+  startY: number,
+  endY: number,
+  roadW: number,
+  baseThick: number,
+  wallMat: THREE.Material,
+  roadMat: THREE.Material,
+  curbMat: THREE.Material,
+  skipBollards = false,
+): void {
+  const halfTile = S / 2;
+  const roadHalf = RAMP_HUB_HALF_X;
+  const roadCurbOuter = 0.72;
+  const hubFrontZ = RAMP_HUB_FRONT_Z;
+  const hubBackZ = RAMP_HUB_BACK_Z;
+  const rampHalf = roadW / 2;
+  const rampCurbW = isWood ? 0.13 : 0.19;
+  const rampOuter = rampHalf + 0.004 + rampCurbW;
+  const hubY = startY + (endY - startY) * RAMP_JUNCTION_HUB_RATIO;
+  const curbStartH = isPlaza ? 0.18 : 0.14;
+  const hubCurbH = hubY + (isWood ? 0.08 : 0.09);
+  const curbEndH = endY + 0.16;
+
+  const addSubAndDeck = (a: Vec3, b: Vec3, c: Vec3, d: Vec3) => {
+    const subA: Vec3 = [a[0], Math.max(0.01, a[1] - baseThick), a[2]];
+    const subB: Vec3 = [b[0], Math.max(0.01, b[1] - baseThick), b[2]];
+    const subC: Vec3 = [c[0], Math.max(0.01, c[1] - baseThick), c[2]];
+    const subD: Vec3 = [d[0], Math.max(0.01, d[1] - baseThick), d[2]];
+    rg.add(buildQuadPrism(subA, subB, subC, subD, -0.12, wallMat, true, false));
+    rg.add(buildQuadPrism(a, b, c, d, Math.max(0.01, Math.min(a[1], b[1], c[1], d[1]) - baseThick), roadMat, false, true));
+  };
+
+  const addBollard = (bx: number, bz: number, yBase = 0) => {
+    if (isWood) {
+      rg.add(box(0.14, 0.36, 0.14, mat.timberDark, bx, yBase + 0.24, bz));
+    } else {
+      rg.add(box(0.24, 0.34, 0.24, mat.marble, bx, yBase + 0.24, bz));
+      rg.add(box(0.28, 0.06, 0.28, mat.travertine, bx, yBase + 0.43, bz));
+    }
+  };
+
+  // Central flat bridgehead landing
+  addSubAndDeck(
+    [-roadHalf, hubY, hubBackZ],
+    [roadHalf, hubY, hubBackZ],
+    [roadHalf, hubY, hubFrontZ],
+    [-roadHalf, hubY, hubFrontZ],
+  );
+  rg.add(cyl(0.24, 0.26, 0.022, 8, mat.travertine, 0, hubY + 0.011, (hubFrontZ + hubBackZ) / 2, false));
+
+  // Main angled bridge ramp (hubFrontZ -> -halfTile)
+  addSubAndDeck(
+    [-roadHalf, hubY, hubFrontZ],
+    [roadHalf, hubY, hubFrontZ],
+    [rampHalf, endY, -halfTile],
+    [-rampHalf, endY, -halfTile],
+  );
+  const rightParapet: [Vec3, Vec3, Vec3, Vec3] = [
+    [roadHalf + 0.004, hubCurbH, hubFrontZ],
+    [roadCurbOuter, hubCurbH, hubFrontZ],
+    [rampOuter, curbEndH, -halfTile],
+    [rampHalf + 0.004, curbEndH, -halfTile],
+  ];
+  rg.add(buildQuadPrism(...rightParapet, -0.08, curbMat, true, false));
+  rg.add(buildQuadPrism(...mirrorQuadX(...rightParapet), -0.08, curbMat, true, false));
+
+  // Back approach ramp or closed shoreline parapet
+  if (hasBack) {
+    addSubAndDeck(
+      [-roadHalf, startY, halfTile],
+      [roadHalf, startY, halfTile],
+      [roadHalf, hubY, hubBackZ],
+      [-roadHalf, hubY, hubBackZ],
+    );
+    const backRightCurb: [Vec3, Vec3, Vec3, Vec3] = [
+      [roadHalf + 0.004, curbStartH, halfTile],
+      [roadCurbOuter, curbStartH, halfTile],
+      [roadCurbOuter, hubCurbH, hubBackZ],
+      [roadHalf + 0.004, hubCurbH, hubBackZ],
+    ];
+    rg.add(buildQuadPrism(...backRightCurb, -0.08, curbMat, true, false));
+    rg.add(buildQuadPrism(...mirrorQuadX(...backRightCurb), -0.08, curbMat, true, false));
+
+    const cornerCurbR: [Vec3, Vec3, Vec3, Vec3] = [
+      [roadHalf + 0.004, hubCurbH, roadCurbOuter],
+      [roadCurbOuter, hubCurbH, roadCurbOuter],
+      [roadCurbOuter, hubCurbH, hubBackZ + 0.004],
+      [roadHalf + 0.004, hubCurbH, hubBackZ + 0.004],
+    ];
+    if (hasRight) rg.add(buildQuadPrism(...cornerCurbR, -0.08, curbMat, true, false));
+    if (hasLeft) rg.add(buildQuadPrism(...mirrorQuadX(...cornerCurbR), -0.08, curbMat, true, false));
+  } else {
+    rg.add(
+      buildQuadPrism(
+        [-roadCurbOuter, hubCurbH, roadCurbOuter],
+        [roadCurbOuter, hubCurbH, roadCurbOuter],
+        [roadCurbOuter, hubCurbH, hubBackZ + 0.004],
+        [-roadCurbOuter, hubCurbH, hubBackZ + 0.004],
+        -0.08,
+        curbMat,
+        true,
+        false,
+      ),
+    );
+    if (!skipBollards) {
+      addBollard(-0.66, 0.66, Math.max(0, hubCurbH - 0.14));
+      addBollard(0.66, 0.66, Math.max(0, hubCurbH - 0.14));
+    }
+  }
+
+  // Open side ramp(s) and closed side wall(s)
+  const tJoin = (hubFrontZ - -0.26) / (halfTile + hubFrontZ);
+  const yJoin = hubCurbH + (curbEndH - hubCurbH) * tJoin;
+  const xJoinOuter = roadCurbOuter + (rampOuter - roadCurbOuter) * tJoin;
+
+  const rightSideDeck: [Vec3, Vec3, Vec3, Vec3] = [
+    [roadHalf, hubY, hubBackZ],
+    [halfTile, startY, roadHalf],
+    [halfTile, startY, -roadHalf],
+    [roadHalf, hubY, hubFrontZ],
+  ];
+  const rightFrontMiter: [Vec3, Vec3, Vec3, Vec3] = [
+    [roadHalf + 0.004, hubCurbH, hubFrontZ],
+    [halfTile, curbStartH, -(roadHalf + 0.004)],
+    [halfTile, curbStartH, -roadCurbOuter],
+    [xJoinOuter, yJoin, -0.26],
+  ];
+  const rightBackCurb: [Vec3, Vec3, Vec3, Vec3] = [
+    [roadCurbOuter, hubCurbH, roadCurbOuter],
+    [halfTile, curbStartH, roadCurbOuter],
+    [halfTile, curbStartH, hubBackZ + 0.004],
+    [roadCurbOuter, hubCurbH, hubBackZ + 0.004],
+  ];
+  const rightClosedWall: [Vec3, Vec3, Vec3, Vec3] = [
+    [roadHalf + 0.004, hubCurbH, hubBackZ],
+    [roadCurbOuter, hubCurbH, hubBackZ],
+    [roadCurbOuter, hubCurbH, hubFrontZ],
+    [roadHalf + 0.004, hubCurbH, hubFrontZ],
+  ];
+
+  if (hasRight) {
+    addSubAndDeck(...rightSideDeck);
+    rg.add(buildQuadPrism(...rightFrontMiter, -0.08, curbMat, true, false));
+    rg.add(buildQuadPrism(...rightBackCurb, -0.08, curbMat, true, false));
+  } else {
+    rg.add(buildQuadPrism(...rightClosedWall, -0.08, curbMat, true, false));
+    if (!skipBollards) addBollard(0.66, 1.05);
+  }
+
+  if (hasLeft) {
+    addSubAndDeck(...mirrorQuadX(...rightSideDeck));
+    rg.add(buildQuadPrism(...mirrorQuadX(...rightFrontMiter), -0.08, curbMat, true, false));
+    rg.add(buildQuadPrism(...mirrorQuadX(...rightBackCurb), -0.08, curbMat, true, false));
+  } else {
+    rg.add(buildQuadPrism(...mirrorQuadX(...rightClosedWall), -0.08, curbMat, true, false));
+    if (!skipBollards) addBollard(-0.66, 1.05);
+  }
+}
+
 /** Builds a cohesive sloped Roman bridge approach ramp matching low timber, stone ship, or covered bridges */
 function buildBridgeApproachRamp(
   g: THREE.Group,
   mat: MaterialPalette,
   ramp: BridgeRampInfo,
   isPlaza: boolean,
-): void {
+  connMask = 0,
+  skipBollards = false,
+): {
+  rg: THREE.Group;
+  hasBack: boolean;
+  hasLeft: boolean;
+  hasRight: boolean;
+  startY: number;
+  endY: number;
+  isWood: boolean;
+  roadW: number;
+} {
   const rg = new THREE.Group();
   const rotY =
     ramp.dir === 'N'
@@ -205,9 +653,55 @@ function buildBridgeApproachRamp(
   const roadW = isWood ? 1.42 : 1.44;
   const wallMat = isWood ? mat.timberDark : mat.travertine;
   const curbMat = isWood ? mat.timber : mat.marble;
+  const baseThick = isWood ? 0.06 : 0.10;
+
+  const inferred = resolveRampSideConnections(ramp.dir, connMask);
+  const hasBack = ramp.hasBack ?? inferred.hasBack;
+  const hasLeft = ramp.hasLeft ?? inferred.hasLeft;
+  const hasRight = ramp.hasRight ?? inferred.hasRight;
+
+  if (!hasBack && hasLeft !== hasRight) {
+    buildCurvedTurnRamp(
+      rg,
+      mat,
+      hasLeft,
+      isPlaza,
+      isWood,
+      startY,
+      endY,
+      roadW,
+      baseThick,
+      wallMat,
+      roadMat,
+      curbMat,
+      skipBollards,
+    );
+    g.add(rg);
+    return { rg, hasBack, hasLeft, hasRight, startY, endY, isWood, roadW };
+  }
+  if (hasLeft || hasRight) {
+    buildJunctionBridgeRamp(
+      rg,
+      mat,
+      hasBack,
+      hasLeft,
+      hasRight,
+      isPlaza,
+      isWood,
+      startY,
+      endY,
+      roadW,
+      baseThick,
+      wallMat,
+      roadMat,
+      curbMat,
+      skipBollards,
+    );
+    g.add(rg);
+    return { rg, hasBack, hasLeft, hasRight, startY, endY, isWood, roadW };
+  }
 
   // Solid retaining substructure seated cleanly into the riverbank (ends strictly below deck so zero Z-fighting)
-  const baseThick = isWood ? 0.06 : 0.10;
   rg.add(
     buildSlopedRampPrism(
       roadW + 0.34,
@@ -256,16 +750,19 @@ function buildBridgeApproachRamp(
         true,
       ),
     );
-    // Low architectural stone/timber bollard at the foot of the ramp
-    if (isWood) {
-      rg.add(box(0.14, 0.36, 0.14, mat.timberDark, sx, 0.24, S * 0.44));
-    } else {
-      rg.add(box(0.24, 0.34, 0.24, mat.marble, sx, 0.24, S * 0.43));
-      rg.add(box(0.28, 0.06, 0.28, mat.travertine, sx, 0.43, S * 0.43));
+    if (!skipBollards) {
+      // Low architectural stone/timber bollard at the foot of the ramp
+      if (isWood) {
+        rg.add(box(0.14, 0.36, 0.14, mat.timberDark, sx, 0.24, S * 0.44));
+      } else {
+        rg.add(box(0.24, 0.34, 0.24, mat.marble, sx, 0.24, S * 0.43));
+        rg.add(box(0.28, 0.06, 0.28, mat.travertine, sx, 0.43, S * 0.43));
+      }
     }
   }
 
   g.add(rg);
+  return { rg, hasBack, hasLeft, hasRight, startY, endY, isWood, roadW };
 }
 
 /** Curved vaulted Roman aqueduct arch spanning over a road or plaza tile */
@@ -310,6 +807,346 @@ function addAqueductArchOverRoad(
   g.add(grp);
 }
 
+/** Renders seamless auto-tiled Roman cobblestone road paving, travertine curbs, footings, and crossroads medallion */
+function addRoadPavingAndCurbs(g: THREE.Group, mat: MaterialPalette, connMask: number): void {
+  // Strictly partitioned non-overlapping geometry: zero coplanar faces, zero Z-fighting across junctions or neighbor tiles!
+  const roadW = 1.18;
+  const roadHalf = roadW / 2; // 0.59
+  const curbW = 0.13;
+  const roadH = 0.09;
+  const curbH = 0.14;
+  const halfTile = S / 2; // 1.20
+  const n = (connMask & 1) !== 0;
+  const e = (connMask & 2) !== 0;
+  const s = (connMask & 4) !== 0;
+  const w = (connMask & 8) !== 0;
+
+  // Arm reaches strictly from roadHalf (0.59) to halfTile (1.20) — never overlaps center pad or neighbor tile
+  const armLen = halfTile - roadHalf; // 0.61
+  const armCenter = roadHalf + armLen / 2; // 0.895
+  // Side curbs along an open arm reach strictly from (roadHalf + curbW = 0.72) to halfTile (1.20)
+  const sideCurbLen = halfTile - (roadHalf + curbW); // 0.48
+  const sideCurbCenter = roadHalf + curbW + sideCurbLen / 2; // 0.96
+  const curbEdge = roadHalf + curbW / 2; // 0.655
+
+  const roadSlabBox = (
+    wSlab: number,
+    hSlab: number,
+    dSlab: number,
+    material: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+  ): THREE.Mesh => {
+    const geo = new THREE.BoxGeometry(wSlab, hSlab, dSlab);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const norm = geo.attributes.normal as THREE.BufferAttribute;
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const ny = norm.getY(i);
+      const nx = norm.getX(i);
+      if (Math.abs(ny) > 0.5) {
+        uv.setXY(i, (x + vx + halfTile) / S, (z + vz + halfTile) / S);
+      } else if (Math.abs(nx) > 0.5) {
+        uv.setXY(i, (z + vz + halfTile) / S, (y + vy) / S);
+      } else {
+        uv.setXY(i, (x + vx + halfTile) / S, (y + vy) / S);
+      }
+    }
+    uv.needsUpdate = true;
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  const footingW = 0.06;
+  const footingH = 0.045;
+  const footingEdge = curbEdge + curbW / 2 + footingW / 2;
+
+  if (n && s && !e && !w) {
+    // Straight N–S road: 1 continuous paving slab + 2 travertine curb rails + 2 low dark-stone curb footings
+    g.add(roadSlabBox(roadW, roadH, S, mat.roadStone, 0, roadH / 2, 0));
+    g.add(box(curbW, curbH, S, mat.travertine, -curbEdge, curbH / 2, 0, false));
+    g.add(box(curbW, curbH, S, mat.travertine, curbEdge, curbH / 2, 0, false));
+    g.add(box(footingW, footingH, S, mat.stoneDark, -footingEdge, footingH / 2, 0, false));
+    g.add(box(footingW, footingH, S, mat.stoneDark, footingEdge, footingH / 2, 0, false));
+  } else if (e && w && !n && !s) {
+    // Straight E–W road: 1 continuous paving slab + 2 travertine curb rails + 2 low dark-stone curb footings
+    g.add(roadSlabBox(S, roadH, roadW, mat.roadStone, 0, roadH / 2, 0));
+    g.add(box(S, curbH, curbW, mat.travertine, 0, curbH / 2, -curbEdge, false));
+    g.add(box(S, curbH, curbW, mat.travertine, 0, curbH / 2, curbEdge, false));
+    g.add(box(S, footingH, footingW, mat.stoneDark, 0, footingH / 2, -footingEdge, false));
+    g.add(box(S, footingH, footingW, mat.stoneDark, 0, footingH / 2, footingEdge, false));
+  } else {
+    // Central flagstone junction pad + arms with seamless tile-continuous UVs
+    g.add(roadSlabBox(roadW, roadH, roadW, mat.roadStone, 0, roadH / 2, 0));
+    const armsCount = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
+    if (armsCount >= 3) {
+      // Subtle Roman crossroads medallion stone raised cleanly above roadH
+      g.add(cyl(0.28, 0.3, 0.025, 8, mat.travertine, 0, roadH + 0.014, 0, false));
+    }
+
+    // Merge uninterrupted full closed curbs clamped cleanly to the outer corner bounds (zero protrusion, zero overlap)
+    const outerCurb = roadHalf + curbW; // 0.72
+    if (!n) {
+      const xMin = w ? -halfTile : -outerCurb;
+      const xMax = e ? halfTile : outerCurb;
+      g.add(box(xMax - xMin, curbH, curbW, mat.travertine, (xMin + xMax) / 2, curbH / 2, -curbEdge, false));
+    }
+    if (!s) {
+      const xMin = w ? -halfTile : -outerCurb;
+      const xMax = e ? halfTile : outerCurb;
+      g.add(box(xMax - xMin, curbH, curbW, mat.travertine, (xMin + xMax) / 2, curbH / 2, curbEdge, false));
+    }
+    if (!e) {
+      const zMin = n ? -halfTile : -roadHalf;
+      const zMax = s ? halfTile : roadHalf;
+      g.add(box(curbW, curbH, zMax - zMin, mat.travertine, curbEdge, curbH / 2, (zMin + zMax) / 2, false));
+    }
+    if (!w) {
+      const zMin = n ? -halfTile : -roadHalf;
+      const zMax = s ? halfTile : roadHalf;
+      g.add(box(curbW, curbH, zMax - zMin, mat.travertine, -curbEdge, curbH / 2, (zMin + zMax) / 2, false));
+    }
+
+    if (n) {
+      g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, -armCenter));
+      if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, -sideCurbCenter, false));
+      if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, -sideCurbCenter, false));
+    }
+    if (s) {
+      g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, armCenter));
+      if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, sideCurbCenter, false));
+      if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, sideCurbCenter, false));
+    }
+    if (e) {
+      g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, armCenter, roadH / 2, 0));
+      if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, -curbEdge, false));
+      if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, curbEdge, false));
+    }
+    if (w) {
+      g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, -armCenter, roadH / 2, 0));
+      if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, -curbEdge, false));
+      if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, curbEdge, false));
+    }
+
+    // Corner curb stones only where both adjacent edges are open (closed edges already span the corner)
+    if (n && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, -curbEdge, false));
+    if (n && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, -curbEdge, false));
+    if (s && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, curbEdge, false));
+    if (s && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, curbEdge, false));
+  }
+}
+
+/** Places a static hinge bracket, catch rest, and hinged roadblockArm group oriented along yaw */
+function addRoadblockBoomArm(
+  g: THREE.Group,
+  mat: MaterialPalette,
+  hx: number,
+  hz: number,
+  yaw: number,
+  spanLen: number,
+  yBase = 0,
+): void {
+  const cx = hx + Math.cos(yaw) * spanLen;
+  const cz = hz - Math.sin(yaw) * spanLen;
+  const bracket = box(0.14, 0.22, 0.22, mat.bronze, hx, yBase + 0.58, hz);
+  bracket.rotation.y = yaw;
+  g.add(bracket);
+  const catchRest = box(0.10, 0.14, 0.20, mat.ironMetal, cx, yBase + 0.52, cz);
+  catchRest.rotation.y = yaw;
+  g.add(catchRest);
+
+  const arm = new THREE.Group();
+  arm.name = 'roadblockArm';
+  arm.position.set(hx, yBase + 0.58, hz);
+  // YXZ ensures Three.js dynamicGroup.attach() keeps rx=0 across all |yaw| > PI/2 rotations
+  arm.rotation.order = 'YXZ';
+  arm.rotation.set(0, yaw, 0);
+  const axle = cyl(0.055, 0.055, 0.24, 8, mat.ironMetal, 0, 0, 0);
+  axle.rotation.x = Math.PI / 2;
+  arm.add(axle);
+  arm.add(box(0.22, 0.15, 0.13, mat.timberDark, -0.10, 0, 0));
+  arm.add(box(spanLen + 0.04, 0.135, 0.105, mat.crimson, spanLen * 0.5, 0, 0));
+  const stripeW = Math.min(0.24, spanLen * 0.2);
+  arm.add(box(stripeW, 0.145, 0.12, mat.clothCream, spanLen * 0.26, 0, 0));
+  arm.add(box(stripeW, 0.145, 0.12, mat.clothCream, spanLen * 0.74, 0, 0));
+  arm.add(box(0.08, 0.145, 0.125, mat.ironMetal, spanLen, 0, 0));
+  g.add(arm);
+}
+
+/** Grounded masonry toll pier whose plinth reaches y=-0.08 and capital tops at shaftTopRef+1.10 */
+function addRampTollPier(
+  parent: THREE.Group,
+  mat: MaterialPalette,
+  px: number,
+  pz: number,
+  plinthTopRef: number,
+  shaftTopRef: number,
+  shaftW: number,
+  shaftD: number,
+  yaw = 0,
+): number {
+  const plinthTop = plinthTopRef + 0.25;
+  const plinthH = plinthTop + 0.08;
+  const plinthCy = (-0.08 + plinthTop) / 2;
+  const shaftBot = plinthTopRef + 0.24;
+  const shaftTop = shaftTopRef + 1.0;
+  const shaftH = shaftTop - shaftBot;
+  const shaftCy = (shaftBot + shaftTop) / 2;
+  const capCy = shaftTopRef + 1.045;
+
+  const target = yaw !== 0 ? new THREE.Group() : parent;
+  const ox = yaw !== 0 ? 0 : px;
+  const oz = yaw !== 0 ? 0 : pz;
+  if (yaw !== 0) {
+    target.position.set(px, 0, pz);
+    target.rotation.y = yaw;
+  }
+  target.add(box(shaftW + 0.06, plinthH, shaftD + 0.06, mat.stoneDark, ox, plinthCy, oz));
+  target.add(box(shaftW, shaftH, shaftD, mat.travertine, ox, shaftCy, oz));
+  target.add(box(shaftW + 0.06, 0.11, shaftD + 0.06, mat.marble, ox, capCy, oz));
+  if (yaw !== 0) parent.add(target);
+  return shaftTopRef + 1.1;
+}
+
+/** Builds a roadblock mounted cleanly onto any bridge approach ramp variant */
+function buildBridgeRampRoadblock(
+  g: THREE.Group,
+  mat: MaterialPalette,
+  ramp: BridgeRampInfo,
+  onPlaza: boolean,
+  connMask: number,
+): void {
+  const { rg, hasBack, hasLeft, hasRight, startY, endY, isWood, roadW } = buildBridgeApproachRamp(
+    g,
+    mat,
+    ramp,
+    onPlaza,
+    connMask,
+    true,
+  );
+  const rampHalf = roadW / 2;
+
+  // Variant A: Straight approach ramp
+  if (!hasLeft && !hasRight) {
+    const pz = 0.6;
+    const deckY = startY + (endY - startY) * 0.25;
+    const yRef = deckY - 0.09;
+    const pierX = rampHalf + 0.18;
+    const topY = addRampTollPier(rg, mat, -pierX, pz, yRef, yRef, 0.28, 0.32);
+    addRampTollPier(rg, mat, pierX, pz, yRef, yRef, 0.28, 0.32);
+    addRoadblockBoomArm(rg, mat, -(pierX - 0.14), pz, 0, 2 * (pierX - 0.14), yRef);
+    addBrazier(rg, mat, -pierX, topY, pz, 0.62);
+    addBanner(rg, mat, pierX, topY, pz, 0.78, mat.crimson);
+    return;
+  }
+
+  // Variant B: 90° L-turn curved approach ramp (radial gate at curve midpoint)
+  if (!hasBack && hasLeft !== hasRight) {
+    const deckY = (startY + endY) * 0.5;
+    const yRef = deckY - 0.09;
+    const sx = hasLeft ? -1 : 1;
+    const halfTile = S / 2;
+    const halfW = 0.59 + (rampHalf - 0.59) * 0.5;
+    const rIn = halfTile - halfW;
+    const rOut = halfTile + halfW;
+    const rInPier = rIn - 0.145;
+    const rOutPier = rOut + 0.21;
+    const xIn = sx * (halfTile - rInPier * Math.SQRT1_2);
+    const zIn = -halfTile + rInPier * Math.SQRT1_2;
+    const xOut = sx * (halfTile - rOutPier * Math.SQRT1_2);
+    const zOut = -halfTile + rOutPier * Math.SQRT1_2;
+    const ux = sx * Math.SQRT1_2;
+    const uz = -Math.SQRT1_2;
+    const localYaw = Math.atan2(-uz, ux);
+
+    const topY = addRampTollPier(rg, mat, xIn, zIn, yRef, yRef, 0.28, 0.28, localYaw);
+    addRampTollPier(rg, mat, xOut, zOut, yRef, yRef, 0.28, 0.28, localYaw);
+    const rHinge = rOutPier - 0.14;
+    const hx = sx * (halfTile - rHinge * Math.SQRT1_2);
+    const hz = -halfTile + rHinge * Math.SQRT1_2;
+    const spanLen = rOutPier - rInPier - 0.28;
+    addRoadblockBoomArm(rg, mat, hx, hz, localYaw, spanLen, yRef);
+    addBrazier(rg, mat, xIn, topY, zIn, 0.58);
+    addBanner(rg, mat, xOut, topY, zOut, 0.78, mat.crimson, localYaw);
+    return;
+  }
+
+  // Variant C: T-junctions (Back+Left, Back+Right, Left+Right) & 4-way crossroads
+  const halfTile = S / 2;
+  const roadHalf = RAMP_HUB_HALF_X;
+  const hubFrontZ = RAMP_HUB_FRONT_Z;
+  const hubBackZ = RAMP_HUB_BACK_Z;
+  const hubY = startY + (endY - startY) * RAMP_JUNCTION_HUB_RATIO;
+  const hubCurbH = hubY + (isWood ? 0.08 : 0.09);
+
+  const px = 0.86;
+  const pzF = -0.6;
+  const pzB = 0.76;
+  const shaft = 0.25;
+  const shaftHalf = 0.125;
+
+  const tBridge = (hubFrontZ - pzF) / (halfTile + hubFrontZ);
+  const yBridge = hubY + (endY - hubY) * tBridge;
+  const yBridgeRef = yBridge - 0.09;
+  const uSide = (halfTile - px) / (halfTile - roadHalf);
+  const ySide = startY + (hubY - startY) * uSide;
+  const ySideRef = ySide - 0.09;
+  const uBack = (halfTile - pzB) / (halfTile - hubBackZ);
+  const yBack = startY + (hubY - startY) * uBack;
+  const yBackRef = yBack - 0.09;
+
+  const frontTopY = addRampTollPier(rg, mat, -px, pzF, ySideRef, yBridgeRef, shaft, shaft);
+  addRampTollPier(rg, mat, px, pzF, ySideRef, yBridgeRef, shaft, shaft);
+  const backTopRef = hasBack ? Math.max(ySideRef, yBackRef) : ySideRef;
+  const backTopY = addRampTollPier(rg, mat, -px, pzB, ySideRef, backTopRef, shaft, shaft);
+  addRampTollPier(rg, mat, px, pzB, ySideRef, backTopRef, shaft, shaft);
+
+  addBrazier(rg, mat, -px, frontTopY, pzF, 0.56);
+  addBrazier(rg, mat, px, backTopY, pzB, 0.56);
+  addBanner(rg, mat, px, frontTopY, pzF, 0.72, mat.crimson);
+  addBanner(rg, mat, -px, backTopY, pzB, 0.72, mat.crimson);
+
+  const wallTop = hubCurbH + 0.14;
+  const wallH = wallTop + 0.08;
+  const wallCy = (-0.08 + wallTop) / 2;
+  const sideSpan = pzB - shaftHalf - (pzF + shaftHalf);
+  const backSpan = 2 * (px - shaftHalf);
+
+  // Bridge mouth (North, always open)
+  addRoadblockBoomArm(rg, mat, -px + shaftHalf, pzF, 0, backSpan, yBridgeRef);
+
+  // Right mouth (East, +X)
+  if (hasRight) {
+    addRoadblockBoomArm(rg, mat, px, pzF + shaftHalf, -Math.PI / 2, sideSpan, ySideRef);
+  } else {
+    rg.add(box(0.16, wallH, sideSpan, mat.travertine, px, wallCy, (pzF + pzB) / 2));
+    rg.add(box(0.2, 0.07, sideSpan + 0.02, mat.marble, px, wallTop + 0.035, (pzF + pzB) / 2));
+  }
+
+  // Left mouth (West, -X)
+  if (hasLeft) {
+    addRoadblockBoomArm(rg, mat, -px, pzB - shaftHalf, Math.PI / 2, sideSpan, ySideRef);
+  } else {
+    rg.add(box(0.16, wallH, sideSpan, mat.travertine, -px, wallCy, (pzF + pzB) / 2));
+    rg.add(box(0.2, 0.07, sideSpan + 0.02, mat.marble, -px, wallTop + 0.035, (pzF + pzB) / 2));
+  }
+
+  // Back mouth (South, +Z)
+  if (hasBack) {
+    addRoadblockBoomArm(rg, mat, px - shaftHalf, pzB, Math.PI, backSpan, yBackRef);
+  } else {
+    rg.add(box(backSpan, wallH, 0.16, mat.travertine, 0, wallCy, pzB));
+    rg.add(box(backSpan + 0.02, 0.07, 0.2, mat.marble, 0, wallTop + 0.035, pzB));
+  }
+}
+
 /**
  * Builds rich, role-authentic procedural 3D meshes for all Infrastructure, Housing,
  * Water, Civic Services, Health, Religion, Education, Entertainment, Monuments,
@@ -336,145 +1173,14 @@ export function buildCivicBuildingMesh(
     case 'road': {
       // Automatically turn into a sloped Roman bridge approach ramp when abutting a bridge end
       if (extra?.bridgeRamp && extra.bridgeRamp.targetDeckY > extra.bridgeRamp.baseGroundY + 0.13) {
-        buildBridgeApproachRamp(g, mat, extra.bridgeRamp, false);
+        buildBridgeApproachRamp(g, mat, extra.bridgeRamp, false, connMask);
         if (hasAqueduct) {
           addAqueductArchOverRoad(g, mat, watered, connMask, extra?.aqueductConnMask);
         }
         return g;
       }
 
-      // Strictly partitioned non-overlapping geometry: zero coplanar faces, zero Z-fighting across junctions or neighbor tiles!
-      const roadW = 1.18;
-      const roadHalf = roadW / 2; // 0.59
-      const curbW = 0.13;
-      const roadH = 0.09;
-      const curbH = 0.14;
-      const halfTile = S / 2; // 1.20
-      const n = (connMask & 1) !== 0;
-      const e = (connMask & 2) !== 0;
-      const s = (connMask & 4) !== 0;
-      const w = (connMask & 8) !== 0;
-
-      // Arm reaches strictly from roadHalf (0.59) to halfTile (1.20) — never overlaps center pad or neighbor tile
-      const armLen = halfTile - roadHalf; // 0.61
-      const armCenter = roadHalf + armLen / 2; // 0.895
-      // Side curbs along an open arm reach strictly from (roadHalf + curbW = 0.72) to halfTile (1.20)
-      const sideCurbLen = halfTile - (roadHalf + curbW); // 0.48
-      const sideCurbCenter = roadHalf + curbW + sideCurbLen / 2; // 0.96
-      const curbEdge = roadHalf + curbW / 2; // 0.655
-
-      const roadSlabBox = (
-        w: number,
-        h: number,
-        d: number,
-        material: THREE.Material,
-        x: number,
-        y: number,
-        z: number,
-      ): THREE.Mesh => {
-        const geo = new THREE.BoxGeometry(w, h, d);
-        const pos = geo.attributes.position as THREE.BufferAttribute;
-        const norm = geo.attributes.normal as THREE.BufferAttribute;
-        const uv = geo.attributes.uv as THREE.BufferAttribute;
-        for (let i = 0; i < pos.count; i++) {
-          const vx = pos.getX(i);
-          const vy = pos.getY(i);
-          const vz = pos.getZ(i);
-          const ny = norm.getY(i);
-          const nx = norm.getX(i);
-          if (Math.abs(ny) > 0.5) {
-            uv.setXY(i, (x + vx + halfTile) / S, (z + vz + halfTile) / S);
-          } else if (Math.abs(nx) > 0.5) {
-            uv.setXY(i, (z + vz + halfTile) / S, (y + vy) / S);
-          } else {
-            uv.setXY(i, (x + vx + halfTile) / S, (y + vy) / S);
-          }
-        }
-        uv.needsUpdate = true;
-        const mesh = new THREE.Mesh(geo, material);
-        mesh.position.set(x, y, z);
-        mesh.castShadow = false;
-        mesh.receiveShadow = true;
-        return mesh;
-      };
-
-      const footingW = 0.06;
-      const footingH = 0.045;
-      const footingEdge = curbEdge + curbW / 2 + footingW / 2;
-
-      if (n && s && !e && !w) {
-        // Straight N–S road: 1 continuous paving slab + 2 travertine curb rails + 2 low dark-stone curb footings
-        g.add(roadSlabBox(roadW, roadH, S, mat.roadStone, 0, roadH / 2, 0));
-        g.add(box(curbW, curbH, S, mat.travertine, -curbEdge, curbH / 2, 0, false));
-        g.add(box(curbW, curbH, S, mat.travertine, curbEdge, curbH / 2, 0, false));
-        g.add(box(footingW, footingH, S, mat.stoneDark, -footingEdge, footingH / 2, 0, false));
-        g.add(box(footingW, footingH, S, mat.stoneDark, footingEdge, footingH / 2, 0, false));
-      } else if (e && w && !n && !s) {
-        // Straight E–W road: 1 continuous paving slab + 2 travertine curb rails + 2 low dark-stone curb footings
-        g.add(roadSlabBox(S, roadH, roadW, mat.roadStone, 0, roadH / 2, 0));
-        g.add(box(S, curbH, curbW, mat.travertine, 0, curbH / 2, -curbEdge, false));
-        g.add(box(S, curbH, curbW, mat.travertine, 0, curbH / 2, curbEdge, false));
-        g.add(box(S, footingH, footingW, mat.stoneDark, 0, footingH / 2, -footingEdge, false));
-        g.add(box(S, footingH, footingW, mat.stoneDark, 0, footingH / 2, footingEdge, false));
-      } else {
-        // Central flagstone junction pad + arms with seamless tile-continuous UVs
-        g.add(roadSlabBox(roadW, roadH, roadW, mat.roadStone, 0, roadH / 2, 0));
-        const armsCount = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
-        if (armsCount >= 3) {
-          // Subtle Roman crossroads medallion stone raised cleanly above roadH
-          g.add(cyl(0.28, 0.3, 0.025, 8, mat.travertine, 0, roadH + 0.014, 0, false));
-        }
-
-        // Merge uninterrupted full closed curbs clamped cleanly to the outer corner bounds (zero protrusion, zero overlap)
-        const outerCurb = roadHalf + curbW; // 0.72
-        if (!n) {
-          const xMin = w ? -halfTile : -outerCurb;
-          const xMax = e ? halfTile : outerCurb;
-          g.add(box(xMax - xMin, curbH, curbW, mat.travertine, (xMin + xMax) / 2, curbH / 2, -curbEdge, false));
-        }
-        if (!s) {
-          const xMin = w ? -halfTile : -outerCurb;
-          const xMax = e ? halfTile : outerCurb;
-          g.add(box(xMax - xMin, curbH, curbW, mat.travertine, (xMin + xMax) / 2, curbH / 2, curbEdge, false));
-        }
-        if (!e) {
-          const zMin = n ? -halfTile : -roadHalf;
-          const zMax = s ? halfTile : roadHalf;
-          g.add(box(curbW, curbH, zMax - zMin, mat.travertine, curbEdge, curbH / 2, (zMin + zMax) / 2, false));
-        }
-        if (!w) {
-          const zMin = n ? -halfTile : -roadHalf;
-          const zMax = s ? halfTile : roadHalf;
-          g.add(box(curbW, curbH, zMax - zMin, mat.travertine, -curbEdge, curbH / 2, (zMin + zMax) / 2, false));
-        }
-
-        if (n) {
-          g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, -armCenter));
-          if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, -sideCurbCenter, false));
-          if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, -sideCurbCenter, false));
-        }
-        if (s) {
-          g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, armCenter));
-          if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, sideCurbCenter, false));
-          if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, sideCurbCenter, false));
-        }
-        if (e) {
-          g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, armCenter, roadH / 2, 0));
-          if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, -curbEdge, false));
-          if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, curbEdge, false));
-        }
-        if (w) {
-          g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, -armCenter, roadH / 2, 0));
-          if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, -curbEdge, false));
-          if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, curbEdge, false));
-        }
-
-        // Corner curb stones only where both adjacent edges are open (closed edges already span the corner)
-        if (n && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, -curbEdge, false));
-        if (n && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, -curbEdge, false));
-        if (s && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, curbEdge, false));
-        if (s && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, curbEdge, false));
-      }
+      addRoadPavingAndCurbs(g, mat, connMask);
 
       if (hasAqueduct) {
         addAqueductArchOverRoad(g, mat, watered, connMask, extra?.aqueductConnMask);
@@ -511,7 +1217,7 @@ export function buildCivicBuildingMesh(
       }
 
       if (extra?.bridgeRamp && extra.bridgeRamp.targetDeckY > extra.bridgeRamp.baseGroundY + 0.16) {
-        buildBridgeApproachRamp(g, mat, extra.bridgeRamp, true);
+        buildBridgeApproachRamp(g, mat, extra.bridgeRamp, true, connMask);
         if (hasAqueduct) {
           addAqueductArchOverRoad(g, mat, watered, connMask, extra?.aqueductConnMask);
         }
@@ -674,33 +1380,127 @@ export function buildCivicBuildingMesh(
     }
 
     case 'roadblock': {
-      // Roman Toll & Walker Gate: dressed stone toll piers, hinged boom-gate arm, brazier & pennant
-      g.add(box(S * 0.66, 0.09, S * 0.98, mat.roadStone, 0, 0.045, 0, false));
-      // Twin dressed travertine toll piers
-      for (const px of [-0.72, 0.72]) {
-        g.add(box(0.42, 0.22, 0.46, mat.stoneDark, px, 0.14, 0));
-        g.add(box(0.34, 0.78, 0.36, mat.travertine, px, 0.62, 0));
-        g.add(box(0.42, 0.12, 0.44, mat.marble, px, 1.05, 0));
+      // Auto-tiling Roman Toll & Walker Gate: Bridge Approach Ramps, Straight/Dead-End, 90° L-Turn, T-Intersection & 4-Way Crossroads
+      const onPlaza = Boolean(extra?.onPlaza);
+      if (extra?.bridgeRamp && extra.bridgeRamp.targetDeckY > extra.bridgeRamp.baseGroundY + (onPlaza ? 0.16 : 0.13)) {
+        buildBridgeRampRoadblock(g, mat, extra.bridgeRamp, onPlaza, connMask);
+        return g;
       }
-      // Static bronze hinge bracket (left pier) & iron catch rest (right pier)
-      g.add(box(0.14, 0.22, 0.22, mat.bronze, -0.54, 0.58, 0));
-      g.add(box(0.10, 0.14, 0.20, mat.ironMetal, 0.54, 0.52, 0));
-      // Hinged timber toll barrier arm pivoted at left pier bracket
-      const arm = new THREE.Group();
-      arm.name = 'roadblockArm';
-      arm.position.set(-0.54, 0.58, 0);
-      const axle = cyl(0.055, 0.055, 0.26, 8, mat.ironMetal, 0, 0, 0);
-      axle.rotation.x = Math.PI / 2;
-      arm.add(axle);
-      arm.add(box(0.24, 0.16, 0.14, mat.timberDark, -0.10, 0, 0));
-      arm.add(box(1.16, 0.14, 0.11, mat.crimson, 0.56, 0, 0));
-      arm.add(box(0.24, 0.15, 0.125, mat.clothCream, 0.28, 0, 0));
-      arm.add(box(0.24, 0.15, 0.125, mat.clothCream, 0.82, 0, 0));
-      arm.add(box(0.08, 0.15, 0.13, mat.ironMetal, 1.12, 0, 0));
-      g.add(arm);
-      // Bronze toll lantern & crimson pennant
-      addBrazier(g, mat, -0.72, 1.1, 0, 0.65);
-      addBanner(g, mat, 0.72, 1.1, 0, 0.82, mat.crimson);
+
+      if (onPlaza) {
+        g.add(box(S * 0.996, 0.11, S * 0.996, mat.travertine, 0, 0.055, 0, false));
+        g.add(box(S * 0.84, 0.018, S * 0.84, mat.marble, 0, 0.119, 0, false));
+        g.add(box(S * 0.72, 0.016, S * 0.72, mat.sandArena, 0, 0.136, 0, false));
+        const diamond = box(S * 0.42, 0.014, S * 0.42, mat.travertine, 0, 0.151, 0, false);
+        diamond.rotation.y = Math.PI / 4;
+        g.add(diamond);
+      } else {
+        addRoadPavingAndCurbs(g, mat, connMask === 0 ? 5 : connMask);
+      }
+
+      const n = (connMask & 1) !== 0;
+      const e = (connMask & 2) !== 0;
+      const s = (connMask & 4) !== 0;
+      const w = (connMask & 8) !== 0;
+      const armsCount = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
+
+      // Case A: Straight or Dead-End
+      if (armsCount <= 1 || (n && s && !e && !w) || (e && w && !n && !s)) {
+        const isEW = (e || w) && !n && !s;
+        if (!isEW) {
+          for (const px of [-0.72, 0.72]) {
+            g.add(box(0.42, 0.22, 0.46, mat.stoneDark, px, 0.14, 0));
+            g.add(box(0.34, 0.78, 0.36, mat.travertine, px, 0.62, 0));
+            g.add(box(0.42, 0.12, 0.44, mat.marble, px, 1.05, 0));
+          }
+          addRoadblockBoomArm(g, mat, -0.54, 0, 0, 1.12);
+          addBrazier(g, mat, -0.72, 1.1, 0, 0.65);
+          addBanner(g, mat, 0.72, 1.1, 0, 0.82, mat.crimson);
+        } else {
+          for (const pz of [-0.72, 0.72]) {
+            g.add(box(0.46, 0.22, 0.42, mat.stoneDark, 0, 0.14, pz));
+            g.add(box(0.36, 0.78, 0.34, mat.travertine, 0, 0.62, pz));
+            g.add(box(0.44, 0.12, 0.42, mat.marble, 0, 1.05, pz));
+          }
+          addRoadblockBoomArm(g, mat, 0, -0.54, -Math.PI / 2, 1.12);
+          addBrazier(g, mat, 0, 1.1, -0.72, 0.65);
+          addBanner(g, mat, 0, 1.1, 0.72, 0.82, mat.crimson);
+        }
+        return g;
+      }
+
+      // Case B: 90° L-Turn Corner (diagonal twin piers & sweeping hinged barrier)
+      if (armsCount === 2) {
+        const ix = e ? 1 : -1;
+        const iz = s ? 1 : -1;
+        const ux = -ix * Math.SQRT1_2;
+        const uz = -iz * Math.SQRT1_2;
+        const yaw = Math.atan2(-uz, ux);
+
+        for (const sign of [1, -1]) {
+          const px = sign * ix * 0.76;
+          const pz = sign * iz * 0.76;
+          const pier = new THREE.Group();
+          pier.position.set(px, 0, pz);
+          pier.rotation.y = yaw;
+          pier.add(box(0.40, 0.22, 0.40, mat.stoneDark, 0, 0.14, 0));
+          pier.add(box(0.34, 0.76, 0.34, mat.travertine, 0, 0.61, 0));
+          pier.add(box(0.40, 0.11, 0.40, mat.marble, 0, 1.04, 0));
+          g.add(pier);
+        }
+        const hx = ix * 0.76 + ux * 0.20;
+        const hz = iz * 0.76 + uz * 0.20;
+        const spanLen = Math.hypot(1.52, 1.52) - 0.40;
+        addRoadblockBoomArm(g, mat, hx, hz, yaw, spanLen);
+        addBrazier(g, mat, ix * 0.76, 1.09, iz * 0.76, 0.62);
+        addBanner(g, mat, -ix * 0.76, 1.09, -iz * 0.76, 0.78, mat.crimson);
+        return g;
+      }
+
+      // Case C: T-Intersection (3 gates + 1 closed balustrade) & 4-Way Crossroads (4 gates)
+      for (const [px, pz] of [
+        [-0.78, -0.78],
+        [0.78, -0.78],
+        [0.78, 0.78],
+        [-0.78, 0.78],
+      ]) {
+        g.add(box(0.36, 0.22, 0.36, mat.stoneDark, px, 0.14, pz));
+        g.add(box(0.28, 0.76, 0.28, mat.travertine, px, 0.61, pz));
+        g.add(box(0.36, 0.11, 0.36, mat.marble, px, 1.04, pz));
+      }
+      addBrazier(g, mat, -0.78, 1.08, -0.78, 0.58);
+      addBrazier(g, mat, 0.78, 1.08, 0.78, 0.58);
+      addBanner(g, mat, 0.78, 1.08, -0.78, 0.74, mat.crimson);
+      addBanner(g, mat, -0.78, 1.08, 0.78, 0.74, mat.crimson);
+
+      // North mouth
+      if (n) {
+        addRoadblockBoomArm(g, mat, -0.62, -0.78, 0, 1.24);
+      } else {
+        g.add(box(1.24, 0.24, 0.16, mat.travertine, 0, 0.24, -0.78));
+        g.add(box(1.26, 0.07, 0.20, mat.marble, 0, 0.39, -0.78));
+      }
+      // East mouth
+      if (e) {
+        addRoadblockBoomArm(g, mat, 0.78, -0.62, -Math.PI / 2, 1.24);
+      } else {
+        g.add(box(0.16, 0.24, 1.24, mat.travertine, 0.78, 0.24, 0));
+        g.add(box(0.20, 0.07, 1.26, mat.marble, 0.78, 0.39, 0));
+      }
+      // South mouth
+      if (s) {
+        addRoadblockBoomArm(g, mat, 0.62, 0.78, Math.PI, 1.24);
+      } else {
+        g.add(box(1.24, 0.24, 0.16, mat.travertine, 0, 0.24, 0.78));
+        g.add(box(1.26, 0.07, 0.20, mat.marble, 0, 0.39, 0.78));
+      }
+      // West mouth
+      if (w) {
+        addRoadblockBoomArm(g, mat, -0.78, 0.62, Math.PI / 2, 1.24);
+      } else {
+        g.add(box(0.16, 0.24, 1.24, mat.travertine, -0.78, 0.24, 0));
+        g.add(box(0.20, 0.07, 1.26, mat.marble, -0.78, 0.39, 0));
+      }
       return g;
     }
 

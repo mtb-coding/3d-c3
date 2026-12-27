@@ -1029,7 +1029,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     fireRiskRate: 0.5,
     collapseRiskRate: 0.4,
     footprint: 3,
-    storageCapacity: 160,
+    storageCapacity: 240,
     shortDesc: 'Stores foods (3×3).',
   },
   warehouse: {
@@ -1046,7 +1046,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     fireRiskRate: 0.6,
     collapseRiskRate: 0.4,
     footprint: 3,
-    storageCapacity: 180,
+    storageCapacity: 270,
     shortDesc: 'Stores trade goods (3×3).',
   },
   market: {

@@ -5883,6 +5883,102 @@ test('Scarce market stock rationing saves the last pottery for a 0-stock Large S
   );
 });
 
+test('Roadblocks can be built on 1x1 and 2x2 plazas (preserving plaza appeal and restoring plaza on clear) and paved with plazas', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 40000;
+  const y0 = 12;
+  clearGrassPatch(s, 10, y0, 26, 12);
+
+  // 1. Place road strip and upgrade tile (15, y0+4) to a 1x1 plaza
+  for (let x = 12; x <= 20; x++) assert.equal(placeBuilding(s, 'road', x, y0 + 4).ok, true);
+  assert.equal(placeBuilding(s, 'plaza', 15, y0 + 4).ok, true);
+  recomputeCityFields(s);
+  const appealWithPlaza = s.tiles[tileIndex(15, y0 + 4, s.gridSize)].desirability;
+  assert.ok(appealWithPlaza >= BUILDINGS.plaza.desirability, `Expected plaza desirability >= ${BUILDINGS.plaza.desirability}, got ${appealWithPlaza}`);
+
+  // Place roadblock on top of 1x1 plaza
+  const rbRes = placeBuilding(s, 'roadblock', 15, y0 + 4);
+  assert.equal(rbRes.ok, true, `Roadblock should place on 1x1 plaza: ${rbRes.reason}`);
+  const rb = rbRes.building!;
+  assert.equal(rb.type, 'roadblock');
+  assert.equal(rb.onPlaza, true);
+  assert.equal(s.tiles[tileIndex(15, y0 + 4, s.gridSize)].desirability, appealWithPlaza, 'Roadblock on plaza must preserve plaza desirability');
+
+  // Verify roadblock on plaza still turns back patrolling prefects
+  const prefectAtGate: WalkerEntity = {
+    id: 'test_pref_plaza_rb',
+    role: 'prefect',
+    x: 14,
+    z: y0 + 4,
+    targetX: 14,
+    targetZ: y0 + 4,
+    prevX: 13,
+    prevZ: y0 + 4,
+    homeBuildingId: null,
+    speed: 1.8,
+    stepsRemaining: 28,
+    visitedTiles: [tileIndex(13, y0 + 4, s.gridSize), tileIndex(14, y0 + 4, s.gridSize)],
+    hp: 45,
+    maxHp: 45,
+    attack: 8,
+    attackCooldown: 0,
+    state: 'roaming',
+  };
+  assert.deepEqual(chooseNextRoadTile(s, prefectAtGate), { x: 13, z: y0 + 4 });
+
+  // Clearing the roadblock refunds 40% of roadblock cost and restores the 1x1 plaza
+  const beforeClear = s.denarii;
+  const clr = demolishTile(s, 15, y0 + 4);
+  assert.equal(clr.ok, true);
+  assert.equal(clr.refund, Math.round(BUILDINGS.roadblock.cost * 0.4));
+  assert.equal(s.denarii, beforeClear + Math.round(BUILDINGS.roadblock.cost * 0.4));
+  const restoredTile = s.tiles[tileIndex(15, y0 + 4, s.gridSize)];
+  const restoredB = s.buildings.find((b) => b.id === restoredTile.buildingId)!;
+  assert.equal(restoredB.type, 'plaza');
+  assert.equal(restoredB.size ?? 1, 1);
+
+  // 2. Build a 2x2 merged Grand Plaza and place a roadblock on one corner -> splits into 3x 1x1 plazas + onPlaza roadblock
+  for (const [px, pz] of [[24, y0 + 2], [25, y0 + 2], [24, y0 + 3], [25, y0 + 3]]) {
+    assert.equal(placeBuilding(s, 'road', px, pz).ok, true);
+    assert.equal(placeBuilding(s, 'plaza', px, pz).ok, true);
+  }
+  const grandBefore = s.buildings.find((b) => b.x === 24 && b.z === y0 + 2 && b.type === 'plaza');
+  assert.equal(grandBefore?.size, 2, 'Expected 2x2 merged Grand Plaza before roadblock placement');
+
+  const splitRbRes = placeBuilding(s, 'roadblock', 24, y0 + 2);
+  assert.equal(splitRbRes.ok, true, `Roadblock should place on 2x2 plaza: ${splitRbRes.reason}`);
+  assert.equal(splitRbRes.building!.onPlaza, true);
+  for (const [px, pz] of [[25, y0 + 2], [24, y0 + 3], [25, y0 + 3]]) {
+    const sub = s.buildings.find((b) => b.id === s.tiles[tileIndex(px, pz, s.gridSize)].buildingId);
+    assert.equal(sub?.type, 'plaza', `Split tile (${px},${pz}) must retain 1x1 plaza`);
+    assert.equal(sub?.size, 1);
+  }
+
+  // Clearing the corner roadblock restores the 4th plaza and re-merges the 2x2 Grand Plaza
+  assert.equal(demolishTile(s, 24, y0 + 2).ok, true);
+  const grandAfter = s.buildings.find((b) => b.x === 24 && b.z === y0 + 2 && b.type === 'plaza');
+  assert.equal(grandAfter?.size, 2, 'Clearing roadblock on split plaza should re-merge back into 2x2 Grand Plaza');
+
+  // 3. Upgrade an existing road-roadblock with plaza tool, then undo cleanly
+  const plainRb = placeBuilding(s, 'roadblock', 18, y0 + 4).building!;
+  assert.ok(!plainRb.onPlaza);
+  const snap = captureUndoSnapshot(s, 'Pave Roadblock');
+  const paveRes = placeBuilding(s, 'plaza', 18, y0 + 4);
+  assert.equal(paveRes.ok, true, `Plaza should pave under existing roadblock: ${paveRes.reason}`);
+  assert.equal(plainRb.onPlaza, true);
+  finalizeUndoSnapshot(snap, s);
+  applyUndoSnapshot(s, snap);
+  assert.ok(!plainRb.onPlaza, 'Undo must revert roadblock.onPlaza back to false/undefined');
+
+  // 4. Roadblock still cannot be placed on a plaza tile crossed by an aqueduct
+  assert.equal(placeBuilding(s, 'aqueduct', 15, y0 + 3).ok, true);
+  assert.equal(placeBuilding(s, 'aqueduct', 15, y0 + 5).ok, true);
+  assert.equal(placeBuilding(s, 'aqueduct', 15, y0 + 4).ok, true);
+  assert.equal(s.tiles[tileIndex(15, y0 + 4, s.gridSize)].hasAqueduct, true);
+  assert.equal(placeBuilding(s, 'roadblock', 15, y0 + 4).ok, false, 'Roadblock must be rejected on aqueduct-crossed plaza');
+});
+
 
 
 

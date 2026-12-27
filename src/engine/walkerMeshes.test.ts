@@ -104,6 +104,8 @@ describe('Procedural 3D walker meshes', () => {
       assert.equal(g.userData.role, role, `${role} userData.role mismatch`);
       assertFinitePositions(g, role);
 
+      assert.ok(g.getObjectByName('contactShadow'), `${role} must include named contactShadow node`);
+
       if (role !== 'siege_ram') {
         assert.ok(g.getObjectByName('body'), `${role} must include body node`);
         assert.ok(g.getObjectByName('leftLeg'), `${role} must include leftLeg`);
@@ -113,6 +115,7 @@ describe('Procedural 3D walker meshes', () => {
       }
 
       if (role === 'cart_pusher' || role === 'merchant') {
+        assert.ok(g.getObjectByName('walkerCart'), `${role} must include walkerCart`);
         assert.ok(g.getObjectByName('cartWheelL'), `${role} must include cartWheelL`);
         assert.ok(g.getObjectByName('cartWheelR'), `${role} must include cartWheelR`);
       }

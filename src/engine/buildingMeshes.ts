@@ -12,6 +12,7 @@ export interface BuildingMeshExtra {
   aqueductConnMask?: number;
   inventory?: Partial<Record<ResourceId, number>>;
   bridgeRamp?: BridgeRampInfo | null;
+  onPlaza?: boolean;
 }
 
 /**

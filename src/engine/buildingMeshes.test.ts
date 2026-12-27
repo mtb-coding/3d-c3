@@ -2,7 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { BUILDINGS } from '../game/catalog';
+import { placeBuilding } from '../game/simulation';
 import type { BuildingType } from '../game/types';
+import { createInitialGameState, tileIndex } from '../game/worldGen';
+import { AQUEDUCT_CONNECT_SET, computeConnMask } from './RomanScene';
+import { getRoadBridgeRampInfo, sampleWalkableElevation } from './bridgeElevation';
 import {
   AUTHORED_BASE_SIZE,
   createAlertBeacon,
@@ -210,6 +214,393 @@ describe('Procedural Roman 3D building meshes', () => {
       bridgeRamp: { dir: 'N', targetDeckY: 0.505, baseGroundY: 0, bridgeType: 'low_bridge' },
     });
     assert.ok(countMeshes(plazaRamp) >= 6, 'Plaza bridge approach ramp should build sloped deck, walls, and curbs');
+
+    // Validate all 6 turn/intersection ramp variants across all 3 bridge types and both road/plaza
+    const bridgeTypes = [
+      { type: 'low_bridge' as const, deckY: 0.505 },
+      { type: 'bridge' as const, deckY: 1.03 },
+      { type: 'covered_bridge' as const, deckY: 1.06 },
+    ];
+    const variants = [
+      { label: 'L-left', hasBack: false, hasLeft: true, hasRight: false, connMask: 9 },
+      { label: 'L-right', hasBack: false, hasLeft: false, hasRight: true, connMask: 3 },
+      { label: 'T-back-left', hasBack: true, hasLeft: true, hasRight: false, connMask: 13 },
+      { label: 'T-back-right', hasBack: true, hasLeft: false, hasRight: true, connMask: 7 },
+      { label: 'T-left-right', hasBack: false, hasLeft: true, hasRight: true, connMask: 11 },
+      { label: 'crossroads', hasBack: true, hasLeft: true, hasRight: true, connMask: 15 },
+    ];
+    for (const surface of ['road', 'plaza'] as const) {
+      for (const bt of bridgeTypes) {
+        for (const v of variants) {
+          const g = createBuildingMesh(surface, mat, 1, undefined, v.connMask, 0, 1, 0, {
+            bridgeRamp: {
+              dir: 'N',
+              targetDeckY: bt.deckY,
+              baseGroundY: 0,
+              bridgeType: bt.type,
+              hasBack: v.hasBack,
+              hasLeft: v.hasLeft,
+              hasRight: v.hasRight,
+            },
+          });
+          g.updateMatrixWorld(true);
+          assert.ok(countMeshes(g) >= 4, `${surface}/${bt.type}/${v.label} should build multi-part ramp geometry`);
+          const box = new THREE.Box3().setFromObject(g);
+          assert.ok(
+            box.min.x >= -1.22 && box.max.x <= 1.22 && box.min.z >= -1.22 && box.max.z <= 1.22,
+            `${surface}/${bt.type}/${v.label} protruded outside tile bounds: x=[${box.min.x.toFixed(3)},${box.max.x.toFixed(3)}] z=[${box.min.z.toFixed(3)},${box.max.z.toFixed(3)}]`,
+          );
+          let deckUpTris = 0;
+          g.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh)) return;
+            const pos = obj.geometry.attributes.position as THREE.BufferAttribute;
+            const norm = obj.geometry.attributes.normal as THREE.BufferAttribute;
+            const uv = obj.geometry.attributes.uv as THREE.BufferAttribute;
+            assert.ok(pos && norm && uv, `${surface}/${bt.type}/${v.label} missing pos/norm/uv`);
+            for (let i = 0; i < pos.count; i++) {
+              assert.ok(
+                Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)),
+                `${surface}/${bt.type}/${v.label} has non-finite position`,
+              );
+              assert.ok(
+                Number.isFinite(norm.getX(i)) && Number.isFinite(norm.getY(i)) && Number.isFinite(norm.getZ(i)),
+                `${surface}/${bt.type}/${v.label} has non-finite normal`,
+              );
+            }
+            const isRoadDeck =
+              obj.material === (surface === 'plaza' ? mat.travertine : mat.roadStone) &&
+              !obj.castShadow &&
+              !(obj.geometry instanceof THREE.CylinderGeometry);
+            if (isRoadDeck) {
+              for (let i = 0; i < pos.count; i += 3) {
+                const avgNy = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
+                if (avgNy > 0.2) deckUpTris++;
+                assert.ok(
+                  avgNy > -0.1,
+                  `${surface}/${bt.type}/${v.label} has downward-facing deck triangle (ny=${avgNy.toFixed(3)})`,
+                );
+              }
+            }
+          });
+          assert.ok(deckUpTris >= 2, `${surface}/${bt.type}/${v.label} must have upward-facing top deck triangles`);
+        }
+      }
+    }
+  });
+
+  it('renders plaza paving under onPlaza roadblocks while keeping hinged roadblockArm', () => {
+    const plain = createBuildingMesh('roadblock', mat, 1, undefined, 0, 0, 1);
+    const paved = createBuildingMesh('roadblock', mat, 1, undefined, 0, 0, 1, 0, { onPlaza: true });
+    assert.ok(paved.getObjectByName('roadblockArm'), 'onPlaza roadblock must preserve hinged roadblockArm');
+    let plainRoadStone = 0;
+    let pavedRoadStone = 0;
+    let pavedSandArena = 0;
+    plain.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.material === mat.roadStone) plainRoadStone++;
+    });
+    paved.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.material === mat.roadStone) pavedRoadStone++;
+      if (o instanceof THREE.Mesh && o.material === mat.sandArena) pavedSandArena++;
+    });
+    assert.ok(plainRoadStone >= 1, 'plain roadblock should render roadStone cobble paving');
+    assert.equal(pavedRoadStone, 0, 'onPlaza roadblock must not render roadStone base');
+    assert.ok(pavedSandArena >= 1, 'onPlaza roadblock should render plaza sandArena paving layer');
+  });
+
+  it('builds topology-aware roadblocks for straight, 90° L-turn, T-intersection, and 4-way crossroads (and computes roadblock connMask)', () => {
+    // 1. Verify computeConnMask accurately populates N/E/S/W bits for roadblock tiles
+    const s = createInitialGameState('tarraco');
+    s.screen = 'playing';
+    s.denarii = 40000;
+    for (let z = 10; z <= 18; z++) {
+      for (let x = 14; x <= 22; x++) {
+        const t = s.tiles[tileIndex(x, z, s.gridSize)];
+        t.buildingId = null;
+        t.terrain = 'grass';
+        t.elevation = 0;
+      }
+    }
+    s.buildings = s.buildings.filter((b) => b.x < 14 || b.x > 22 || b.z < 10 || b.z > 18);
+    assert.equal(placeBuilding(s, 'road', 17, 14).ok, true);
+    const rb = placeBuilding(s, 'roadblock', 17, 14).building!;
+    assert.equal(placeBuilding(s, 'road', 17, 13).ok, true); // N (1)
+    assert.equal(placeBuilding(s, 'road', 18, 14).ok, true); // E (2)
+    assert.equal(placeBuilding(s, 'road', 17, 15).ok, true); // S (4)
+    const byId = new Map(s.buildings.map((b) => [b.id, b]));
+    assert.equal(computeConnMask(s, rb, byId), 7, 'T-intersection roadblock (N+E+S) should have connMask 7');
+
+    // 2. Verify arm counts & tile bounds across every topology (plain and onPlaza)
+    const cases: { mask: number; expectedArms: number; label: string }[] = [
+      { mask: 0, expectedArms: 1, label: 'isolated' },
+      { mask: 5, expectedArms: 1, label: 'straight-NS' },
+      { mask: 10, expectedArms: 1, label: 'straight-EW' },
+      { mask: 3, expectedArms: 1, label: 'turn-NE' },
+      { mask: 6, expectedArms: 1, label: 'turn-ES' },
+      { mask: 12, expectedArms: 1, label: 'turn-SW' },
+      { mask: 9, expectedArms: 1, label: 'turn-WN' },
+      { mask: 7, expectedArms: 3, label: 'T-NES' },
+      { mask: 14, expectedArms: 3, label: 'T-ESW' },
+      { mask: 13, expectedArms: 3, label: 'T-SWN' },
+      { mask: 11, expectedArms: 3, label: 'T-WNE' },
+      { mask: 15, expectedArms: 4, label: 'crossroads' },
+    ];
+    for (const onPlaza of [false, true]) {
+      for (const c of cases) {
+        const g = createBuildingMesh('roadblock', mat, 1, undefined, c.mask, 0, 1, 0, { onPlaza });
+        g.updateMatrixWorld(true);
+        let armCount = 0;
+        g.traverse((o) => {
+          if (o.name === 'roadblockArm') armCount++;
+        });
+        assert.equal(armCount, c.expectedArms, `${c.label} (onPlaza=${onPlaza}) should have ${c.expectedArms} roadblockArm(s), got ${armCount}`);
+        const bbox = new THREE.Box3().setFromObject(g);
+        assert.ok(
+          bbox.min.x >= -1.22 && bbox.max.x <= 1.22 && bbox.min.z >= -1.22 && bbox.max.z <= 1.22,
+          `${c.label} (onPlaza=${onPlaza}) exceeded tile bounds: x=[${bbox.min.x.toFixed(3)},${bbox.max.x.toFixed(3)}] z=[${bbox.min.z.toFixed(3)},${bbox.max.z.toFixed(3)}]`,
+        );
+      }
+    }
+  });
+
+  it('builds roadblock bridge-ramp models for all 7 variants × 3 bridge types × onPlaza × 4 directions', () => {
+    const bridgeTypes = [
+      { type: 'low_bridge' as const, deckY: 0.505 },
+      { type: 'bridge' as const, deckY: 1.03 },
+      { type: 'covered_bridge' as const, deckY: 1.06 },
+    ];
+    const variants = [
+      { label: 'straight', hasBack: true, hasLeft: false, hasRight: false, expectedArms: 1 },
+      { label: 'L-left', hasBack: false, hasLeft: true, hasRight: false, expectedArms: 1 },
+      { label: 'L-right', hasBack: false, hasLeft: false, hasRight: true, expectedArms: 1 },
+      { label: 'T-back-left', hasBack: true, hasLeft: true, hasRight: false, expectedArms: 3 },
+      { label: 'T-back-right', hasBack: true, hasLeft: false, hasRight: true, expectedArms: 3 },
+      { label: 'T-left-right', hasBack: false, hasLeft: true, hasRight: true, expectedArms: 3 },
+      { label: 'crossroads', hasBack: true, hasLeft: true, hasRight: true, expectedArms: 4 },
+    ];
+    const dirs = ['N', 'E', 'S', 'W'] as const;
+    const toMask = (dir: (typeof dirs)[number], b: boolean, l: boolean, r: boolean) => {
+      let m = 0;
+      if (dir === 'N') m = 1 | (b ? 4 : 0) | (l ? 8 : 0) | (r ? 2 : 0);
+      else if (dir === 'E') m = 2 | (b ? 8 : 0) | (l ? 1 : 0) | (r ? 4 : 0);
+      else if (dir === 'S') m = 4 | (b ? 1 : 0) | (l ? 2 : 0) | (r ? 8 : 0);
+      else m = 8 | (b ? 2 : 0) | (l ? 4 : 0) | (r ? 1 : 0);
+      return m;
+    };
+
+    for (const dir of dirs) {
+      for (const onPlaza of [false, true]) {
+        for (const bt of bridgeTypes) {
+          for (const v of variants) {
+            const label = `roadblock/${dir}/onPlaza=${onPlaza}/${bt.type}/${v.label}`;
+            const g = createBuildingMesh(
+              'roadblock',
+              mat,
+              1,
+              undefined,
+              toMask(dir, v.hasBack, v.hasLeft, v.hasRight),
+              0,
+              1,
+              0,
+              {
+                onPlaza,
+                bridgeRamp: {
+                  dir,
+                  targetDeckY: bt.deckY,
+                  baseGroundY: 0,
+                  bridgeType: bt.type,
+                  hasBack: v.hasBack,
+                  hasLeft: v.hasLeft,
+                  hasRight: v.hasRight,
+                },
+              },
+            );
+            g.updateMatrixWorld(true);
+            let armCount = 0;
+            g.traverse((o) => {
+              if (o.name === 'roadblockArm') armCount++;
+            });
+            assert.equal(armCount, v.expectedArms, `${label} expected ${v.expectedArms} roadblockArm(s), got ${armCount}`);
+
+            const bbox = new THREE.Box3().setFromObject(g);
+            assert.ok(
+              bbox.min.x >= -1.22 && bbox.max.x <= 1.22 && bbox.min.z >= -1.22 && bbox.max.z <= 1.22,
+              `${label} exceeded tile bounds: x=[${bbox.min.x.toFixed(3)},${bbox.max.x.toFixed(3)}] z=[${bbox.min.z.toFixed(3)},${bbox.max.z.toFixed(3)}]`,
+            );
+
+            let deckUpTris = 0;
+            g.traverse((obj) => {
+              if (!(obj instanceof THREE.Mesh)) return;
+              const pos = obj.geometry.attributes.position as THREE.BufferAttribute;
+              const norm = obj.geometry.attributes.normal as THREE.BufferAttribute;
+              const uv = obj.geometry.attributes.uv as THREE.BufferAttribute;
+              assert.ok(pos && norm && uv, `${label} missing pos/norm/uv`);
+              for (let i = 0; i < pos.count; i++) {
+                assert.ok(
+                  Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)),
+                  `${label} has non-finite position`,
+                );
+                assert.ok(
+                  Number.isFinite(norm.getX(i)) && Number.isFinite(norm.getY(i)) && Number.isFinite(norm.getZ(i)),
+                  `${label} has non-finite normal`,
+                );
+              }
+              const isRoadDeck =
+                obj.material === (onPlaza ? mat.travertine : mat.roadStone) &&
+                !obj.castShadow &&
+                !(obj.geometry instanceof THREE.CylinderGeometry);
+              if (isRoadDeck) {
+                for (let i = 0; i < pos.count; i += 3) {
+                  const avgNy = (norm.getY(i) + norm.getY(i + 1) + norm.getY(i + 2)) / 3;
+                  if (avgNy > 0.2) deckUpTris++;
+                  assert.ok(avgNy > -0.1, `${label} has downward-facing deck triangle (ny=${avgNy.toFixed(3)})`);
+                }
+              }
+            });
+            assert.ok(deckUpTris >= 2, `${label} must have upward-facing deck triangles`);
+          }
+        }
+      }
+    }
+  });
+
+  it('matches sampleWalkableElevation against 3D raycast deck surfaces across all 7 ramp variants and 4 directions', () => {
+    const raycaster = new THREE.Raycaster();
+    const down = new THREE.Vector3(0, -1, 0);
+    const dirs = [
+      { dir: 'N' as const, dx: 0, dz: -1 },
+      { dir: 'E' as const, dx: 1, dz: 0 },
+      { dir: 'S' as const, dx: 0, dz: 1 },
+      { dir: 'W' as const, dx: -1, dz: 0 },
+    ];
+    const variants = ['straight', 'L-left', 'L-right', 'T-back-left', 'T-back-right', 'T-left-right', 'crossroads'] as const;
+
+    const raycastDeckY = (group: THREE.Group, lx: number, lz: number, deckMat: THREE.Material): number | null => {
+      group.updateMatrixWorld(true);
+      const deckMeshes: THREE.Mesh[] = [];
+      group.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.material === deckMat && !o.castShadow && !(o.geometry instanceof THREE.CylinderGeometry)) {
+          deckMeshes.push(o);
+        }
+      });
+      raycaster.set(new THREE.Vector3(lx, 5, lz), down);
+      const hits = raycaster.intersectObjects(deckMeshes, false);
+      return hits.length > 0 ? hits[0].point.y : null;
+    };
+
+    for (const d of dirs) {
+      const rx = -d.dz;
+      const rz = d.dx;
+      const lx = d.dz;
+      const lz = -d.dx;
+      for (const variant of variants) {
+        const s = createInitialGameState('tarraco');
+        s.denarii = 50000;
+        const cx = 20;
+        const cz = 20;
+        for (let z = cz - 5; z <= cz + 5; z++) {
+          for (let x = cx - 5; x <= cx + 5; x++) {
+            const t = s.tiles[tileIndex(x, z, s.gridSize)];
+            t.buildingId = null;
+            t.terrain = 'grass';
+            t.elevation = 0;
+          }
+        }
+        s.buildings = s.buildings.filter((b) => b.x < cx - 5 || b.x > cx + 5 || b.z < cz - 5 || b.z > cz + 5);
+        for (let k = 1; k <= 3; k++) {
+          const t = s.tiles[tileIndex(cx + d.dx * k, cz + d.dz * k, s.gridSize)];
+          t.terrain = 'water';
+          t.elevation = -0.4;
+          placeBuilding(s, 'bridge', cx + d.dx * k, cz + d.dz * k);
+        }
+        placeBuilding(s, 'road', cx, cz);
+        const hasBack = variant === 'straight' || variant === 'T-back-left' || variant === 'T-back-right' || variant === 'crossroads';
+        const hasLeft = variant === 'L-left' || variant === 'T-back-left' || variant === 'T-left-right' || variant === 'crossroads';
+        const hasRight = variant === 'L-right' || variant === 'T-back-right' || variant === 'T-left-right' || variant === 'crossroads';
+        if (hasBack) placeBuilding(s, 'road', cx - d.dx, cz - d.dz);
+        if (hasLeft) placeBuilding(s, 'road', cx + lx, cz + lz);
+        if (hasRight) placeBuilding(s, 'road', cx + rx, cz + rz);
+
+        const byId = new Map(s.buildings.map((b) => [b.id, b]));
+        const ramp = getRoadBridgeRampInfo(s, cx, cz, byId)!;
+        const g = createBuildingMesh('road', mat, 1, undefined, 0, 0, 1, 0, { bridgeRamp: ramp });
+
+        const paths: [number, number][][] = [];
+        if (hasBack) {
+          paths.push(Array.from({ length: 21 }, (_, i) => {
+            const u = -0.49 + i * 0.049;
+            return [d.dx * u, d.dz * u] as [number, number];
+          }));
+        }
+        if (hasLeft) {
+          paths.push([
+            ...Array.from({ length: 11 }, (_, i) => [lx * (0.49 - i * 0.049), lz * (0.49 - i * 0.049)] as [number, number]),
+            ...Array.from({ length: 11 }, (_, i) => [d.dx * (i * 0.049), d.dz * (i * 0.049)] as [number, number]),
+          ]);
+        }
+        if (hasRight) {
+          paths.push([
+            ...Array.from({ length: 11 }, (_, i) => [rx * (0.49 - i * 0.049), rz * (0.49 - i * 0.049)] as [number, number]),
+            ...Array.from({ length: 11 }, (_, i) => [d.dx * (i * 0.049), d.dz * (i * 0.049)] as [number, number]),
+          ]);
+        }
+        if (hasLeft && hasRight) {
+          paths.push(Array.from({ length: 21 }, (_, i) => {
+            const u = -0.49 + i * 0.049;
+            return [rx * u, rz * u] as [number, number];
+          }));
+        }
+
+        const isCurved = variant === 'L-left' || variant === 'L-right';
+        const tol = isCurved ? 0.015 : 0.001;
+        for (const pts of paths) {
+          for (const [fx, fz] of pts) {
+            const sy = sampleWalkableElevation(s, cx + fx, cz + fz, byId);
+            const my = raycastDeckY(g, fx * 2.4, fz * 2.4, mat.roadStone);
+            assert.ok(my !== null, `${d.dir}/${variant} raycast missed deck at (${fx.toFixed(2)}, ${fz.toFixed(2)})`);
+            const err = Math.abs(sy - my);
+            assert.ok(err < tol, `${d.dir}/${variant} deck err=${err.toFixed(4)} >= ${tol} at (${fx.toFixed(2)}, ${fz.toFixed(2)})`);
+          }
+        }
+      }
+    }
+  });
+
+  it('prevents aqueducts from connecting to fountains while keeping aqueduct/reservoir/crossing links', () => {
+    assert.equal(AQUEDUCT_CONNECT_SET.has('fountain'), false);
+    assert.equal(AQUEDUCT_CONNECT_SET.has('aqueduct'), true);
+    assert.equal(AQUEDUCT_CONNECT_SET.has('reservoir'), true);
+
+    const s = createInitialGameState('tarraco');
+    s.screen = 'playing';
+    s.denarii = 40000;
+    for (let z = 10; z <= 18; z++) {
+      for (let x = 14; x <= 22; x++) {
+        const t = s.tiles[tileIndex(x, z, s.gridSize)];
+        t.buildingId = null;
+        t.terrain = 'grass';
+        t.elevation = 0;
+        t.hasAqueduct = false;
+      }
+    }
+    s.buildings = s.buildings.filter((b) => b.x < 14 || b.x > 22 || b.z < 10 || b.z > 18);
+
+    // Straight E-W aqueduct at (17, 14) with: aqueduct W (16, 14), crossing road E (18, 14), fountain S (17, 15)
+    assert.equal(placeBuilding(s, 'aqueduct', 16, 14).ok, true);
+    const aq = placeBuilding(s, 'aqueduct', 17, 14).building!;
+    assert.equal(placeBuilding(s, 'road', 18, 14).ok, true);
+    s.tiles[tileIndex(18, 14, s.gridSize)].hasAqueduct = true;
+    assert.equal(placeBuilding(s, 'fountain', 17, 15).ok, true);
+
+    const byId = new Map(s.buildings.map((b) => [b.id, b]));
+    const mask = computeConnMask(s, aq, byId);
+    assert.equal(mask & 4, 0, 'Aqueduct must NOT connect south bit (4) to adjacent fountain');
+    assert.equal(mask & 8, 8, 'Aqueduct must connect west bit (8) to adjacent aqueduct');
+    assert.equal(mask & 2, 2, 'Aqueduct must connect east bit (2) to adjacent road crossing with hasAqueduct');
+
+    // Add a reservoir on the north side (17, 11..13, 3x3 -> touching (17, 13))
+    assert.equal(placeBuilding(s, 'reservoir', 16, 11).ok, true);
+    const byId2 = new Map(s.buildings.map((b) => [b.id, b]));
+    assert.equal(computeConnMask(s, aq, byId2) & 1, 1, 'Aqueduct must connect north bit (1) to adjacent reservoir');
   });
 
   it('builds ships, fire indicators, alert beacons, aligned reservoir N/S sluices, perpendicular aqueduct arches, and YXZ Euler order', () => {

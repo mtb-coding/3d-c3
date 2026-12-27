@@ -22,6 +22,7 @@ import { createAnimalMesh } from './animalMeshes';
 import {
   getBridgeSpanAxis,
   getRoadBridgeRampInfo,
+  sampleOffsetWalkableElevation,
   sampleWalkableElevation,
 } from './bridgeElevation';
 import { createAlertBeacon, createBuildingMesh, createFireIndicator, createShipMesh } from './buildingMeshes';
@@ -216,7 +217,7 @@ const ROAD_CONNECT_SET: ReadonlySet<BuildingType> = new Set([
   'roadblock',
 ]);
 const WALL_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['wall', 'gatehouse', 'watchtower']);
-const AQUEDUCT_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['aqueduct', 'reservoir', 'fountain']);
+export const AQUEDUCT_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['aqueduct', 'reservoir']);
 
 const AQUEDUCT_LINK_SET: ReadonlySet<BuildingType> = new Set(['aqueduct', 'reservoir']);
 
@@ -243,7 +244,7 @@ function computeAqueductNeighborMask(
   return mask;
 }
 
-function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<string, BuildingEntity>): number {
+export function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<string, BuildingEntity>): number {
   let set: ReadonlySet<BuildingType> | null = null;
   const isBridge = BRIDGE_SET.has(b.type);
   if (isBridge) {
@@ -263,7 +264,7 @@ function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<string, 
     return mask;
   }
 
-  if (b.type === 'road' || b.type === 'plaza' || b.type === 'gatehouse') set = ROAD_CONNECT_SET;
+  if (b.type === 'road' || b.type === 'plaza' || b.type === 'gatehouse' || b.type === 'roadblock') set = ROAD_CONNECT_SET;
   else if (b.type === 'wall') set = WALL_CONNECT_SET;
   else if (b.type === 'aqueduct') set = AQUEDUCT_CONNECT_SET;
   if (!set) return 0;
@@ -359,7 +360,7 @@ export class RomanSceneController {
         venueLions: THREE.Object3D[];
         venueChariots: THREE.Object3D[];
         venueCrowd: THREE.Object3D[];
-        roadblockArm: THREE.Object3D | null;
+        roadblockArms: THREE.Object3D[];
       };
       type: BuildingType;
       x: number;
@@ -375,6 +376,7 @@ export class RomanSceneController {
       watered: boolean;
       hasAqueduct: boolean;
       aqueductConnMask: number;
+      onPlaza: boolean;
       invSig: string;
       rampSig: string;
       alertKind: 'none' | 'crime' | 'workers' | 'plague' | 'blocked';
@@ -392,11 +394,13 @@ export class RomanSceneController {
     string,
     {
       group: THREE.Group;
+      contactShadow: THREE.Object3D | null;
       body: THREE.Object3D | null;
       leftLeg: THREE.Object3D | null;
       rightLeg: THREE.Object3D | null;
       leftArm: THREE.Object3D | null;
       rightArm: THREE.Object3D | null;
+      walkerCart: THREE.Object3D | null;
       cartWheelL: THREE.Object3D | null;
       cartWheelR: THREE.Object3D | null;
       lionCompanion: THREE.Object3D | null;
@@ -2409,12 +2413,13 @@ export class RomanSceneController {
                   : 'none';
       const rankKey = b.type === 'governor_villa' ? govRank : 0;
       const aqueductConnMask = hasAqueduct ? computeAqueductNeighborMask(state, b.x, b.z, byId) : 0;
+      const onPlaza = Boolean(b.onPlaza);
       const bridgeRamp =
-        (b.type === 'road' || b.type === 'plaza') && size === 1
+        (b.type === 'road' || b.type === 'plaza' || b.type === 'roadblock') && size === 1
           ? getRoadBridgeRampInfo(state, b.x, b.z, byId)
           : null;
       const rampSig = bridgeRamp
-        ? `${bridgeRamp.dir}:${bridgeRamp.bridgeType}:${bridgeRamp.targetDeckY.toFixed(2)}`
+        ? `${bridgeRamp.dir}:${bridgeRamp.bridgeType}:${bridgeRamp.targetDeckY.toFixed(2)}:${bridgeRamp.hasBack ? 1 : 0}${bridgeRamp.hasLeft ? 1 : 0}${bridgeRamp.hasRight ? 1 : 0}`
         : '';
 
       const needsRebuild =
@@ -2433,6 +2438,7 @@ export class RomanSceneController {
         existing.watered !== watered ||
         existing.hasAqueduct !== hasAqueduct ||
         existing.aqueductConnMask !== aqueductConnMask ||
+        existing.onPlaza !== onPlaza ||
         existing.invSig !== invSig ||
         existing.rampSig !== rampSig ||
         existing.alertKind !== alertKind;
@@ -2463,7 +2469,7 @@ export class RomanSceneController {
           stockLevel,
           size,
           rankKey,
-          { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp },
+          { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp, onPlaza },
         );
         if (b.onFire) {
           rawGroup.add(createFireIndicator(this.palette, size));
@@ -2479,6 +2485,7 @@ export class RomanSceneController {
           b.type === 'road' ||
           b.type === 'plaza' ||
           b.type === 'gatehouse' ||
+          b.type === 'roadblock' ||
           b.type === 'wall' ||
           b.type === 'aqueduct' ||
           b.type === 'reservoir' ||
@@ -2535,12 +2542,20 @@ export class RomanSceneController {
           this.animatedBuildings.delete(b.id);
         }
 
-        const roadblockArm = dynamicGroup?.getObjectByName('roadblockArm') ?? null;
-        if (roadblockArm) {
-          const prevProg = existing?.animRefs.roadblockArm?.userData?.animProgress as number | undefined;
+        const roadblockArms: THREE.Object3D[] = [];
+        if (dynamicGroup) {
+          dynamicGroup.traverse((obj) => {
+            if (obj.name === 'roadblockArm') roadblockArms.push(obj);
+          });
+        }
+        if (roadblockArms.length > 0) {
+          const prevProg = existing?.animRefs.roadblockArms[0]?.userData?.animProgress as number | undefined;
           const initProg = prevProg !== undefined ? prevProg : b.roadblockOpen ? 1 : 0;
-          roadblockArm.userData.animProgress = initProg;
-          roadblockArm.rotation.z = easeCubicInOut(initProg) * ROADBLOCK_OPEN_ANGLE;
+          const initAngle = easeCubicInOut(initProg) * ROADBLOCK_OPEN_ANGLE;
+          for (const arm of roadblockArms) {
+            arm.userData.animProgress = initProg;
+            arm.rotation.z = initAngle;
+          }
         }
 
         const animRefs = {
@@ -2559,7 +2574,7 @@ export class RomanSceneController {
           venueLions,
           venueChariots,
           venueCrowd,
-          roadblockArm,
+          roadblockArms,
         };
 
         let chunk = this.staticChunks.get(chunkKey);
@@ -2590,6 +2605,7 @@ export class RomanSceneController {
           watered,
           hasAqueduct,
           aqueductConnMask,
+          onPlaza,
           invSig,
           rampSig,
           alertKind,
@@ -2797,11 +2813,13 @@ export class RomanSceneController {
         }
         rec = {
           group,
+          contactShadow: group.getObjectByName('contactShadow') ?? null,
           body,
           leftLeg: body?.getObjectByName('leftLeg') ?? null,
           rightLeg: body?.getObjectByName('rightLeg') ?? null,
           leftArm: body?.getObjectByName('leftArm') ?? null,
           rightArm: body?.getObjectByName('rightArm') ?? null,
+          walkerCart: body?.getObjectByName('walkerCart') ?? null,
           cartWheelL: body?.getObjectByName('cartWheelL') ?? null,
           cartWheelR: body?.getObjectByName('cartWheelR') ?? null,
           lionCompanion: group.getObjectByName('lionCompanion') ?? null,
@@ -2826,12 +2844,27 @@ export class RomanSceneController {
       if (moving) {
         rec.group.rotation.y = Math.atan2(dx, dz);
       }
+      const yaw = rec.group.rotation.y;
+
+      if (rec.contactShadow) {
+        const sz = rec.contactShadow.position.z;
+        const shFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, sz + 0.25, byId, wy);
+        const shBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, sz - 0.25, byId, wy);
+        rec.contactShadow.position.y = (shFrontY + shBackY) * 0.5 - wy + 0.03;
+        rec.contactShadow.rotation.x = Math.max(-0.65, Math.min(0.65, -Math.atan2(shFrontY - shBackY, 0.5)));
+      }
 
       if (rec.body) {
         if (w.koTimer !== undefined) {
           const ratio = Math.max(0, w.koTimer / 0.45);
           rec.body.rotation.x = (1 - ratio) * (Math.PI * 0.48);
           rec.group.scale.setScalar(0.5 + ratio * 0.5);
+        } else if (w.role === 'siege_ram') {
+          const ramFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, 0.3, byId, wy);
+          const ramBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.3, byId, wy);
+          rec.body.position.y = (ramFrontY + ramBackY) * 0.5 - wy;
+          rec.body.rotation.x = Math.max(-0.65, Math.min(0.65, -Math.atan2(ramFrontY - ramBackY, 0.6)));
+          rec.group.scale.setScalar(1);
         } else {
           const isChild = w.role === 'schoolchild';
           rec.body.rotation.x = isChild && moving ? 0.16 : 0;
@@ -2841,7 +2874,8 @@ export class RomanSceneController {
             w.x * 2.6 +
             w.z * 1.9;
           const swing = moving ? Math.sin(phase) * (isChild ? 0.88 : 0.58) : 0;
-          rec.body.position.y = moving ? Math.abs(Math.sin(phase)) * (isChild ? 0.075 : 0.045) : 0;
+          const bodyBob = moving ? Math.abs(Math.sin(phase)) * (isChild ? 0.075 : 0.045) : 0;
+          rec.body.position.y = bodyBob;
 
           if (rec.leftLeg) rec.leftLeg.rotation.x = swing;
           if (rec.rightLeg) rec.rightLeg.rotation.x = -swing;
@@ -2862,6 +2896,14 @@ export class RomanSceneController {
             if (rec.cartWheelR) rec.cartWheelR.rotation.x = elapsed * 6;
           }
 
+          if (rec.walkerCart) {
+            const cartY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, 0.48, byId, wy);
+            const dy = cartY - wy;
+            const cartPitch = Math.max(-0.65, Math.min(0.65, -Math.atan2(dy, 0.48)));
+            rec.walkerCart.rotation.x = cartPitch;
+            rec.walkerCart.position.y = dy - bodyBob + 0.04 * Math.sin(cartPitch);
+          }
+
           if (rec.lionCompanion) {
             const lionPhase = phase * 1.05 + 0.6;
             const lionStride = moving ? Math.sin(lionPhase) * 0.52 : 0;
@@ -2869,8 +2911,12 @@ export class RomanSceneController {
             if (rec.lionLegBR) rec.lionLegBR.rotation.x = lionStride;
             if (rec.lionLegFR) rec.lionLegFR.rotation.x = -lionStride;
             if (rec.lionLegBL) rec.lionLegBL.rotation.x = -lionStride;
-            rec.lionCompanion.position.y = moving ? Math.abs(Math.sin(lionPhase)) * 0.032 : 0;
-            rec.lionCompanion.rotation.x = moving ? Math.sin(lionPhase * 2) * 0.04 : 0;
+            const lionFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.33, byId, wy);
+            const lionBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.55, byId, wy);
+            const lionCenterY = (lionFrontY + lionBackY) * 0.5;
+            const lionSlopePitch = Math.max(-0.65, Math.min(0.65, -Math.atan2(lionFrontY - lionBackY, 0.22)));
+            rec.lionCompanion.position.y = (lionCenterY - wy) + (moving ? Math.abs(Math.sin(lionPhase)) * 0.032 : 0);
+            rec.lionCompanion.rotation.x = lionSlopePitch + (moving ? Math.sin(lionPhase * 2) * 0.04 : 0);
             if (rec.lionHead) {
               rec.lionHead.rotation.y = Math.sin(elapsed * 2.2 + w.x) * (moving ? 0.14 : 0.22);
               rec.lionHead.rotation.x = moving ? Math.sin(lionPhase) * 0.06 : Math.sin(elapsed * 1.8) * 0.05;
@@ -2884,7 +2930,17 @@ export class RomanSceneController {
           for (const h of rec.marketHelpers) {
             const hPhase = elapsed * 13.8 + w.x * 2.6 + w.z * 1.9 + h.phaseOffset;
             const hSwing = moving ? Math.sin(hPhase) * 0.72 : 0;
-            h.root.position.y = moving ? Math.abs(Math.sin(hPhase)) * 0.048 : 0;
+            const hY = sampleOffsetWalkableElevation(
+              state,
+              w.x,
+              w.z,
+              yaw,
+              h.root.position.x,
+              h.root.position.z,
+              byId,
+              wy,
+            );
+            h.root.position.y = (hY - wy) + (moving ? Math.abs(Math.sin(hPhase)) * 0.048 : 0);
             h.root.rotation.x = moving ? 0.08 : 0;
             if (h.leftLeg) h.leftLeg.rotation.x = hSwing;
             if (h.rightLeg) h.rightLeg.rotation.x = -hSwing;
@@ -3848,14 +3904,17 @@ export class RomanSceneController {
 
       const b = this.buildingStateMap.get(id);
       if (b) {
-        if (ar.roadblockArm) {
+        if (ar.roadblockArms.length > 0) {
           const target = b.roadblockOpen ? 1 : 0;
-          let prog = (ar.roadblockArm.userData.animProgress as number | undefined) ?? target;
+          let prog = (ar.roadblockArms[0].userData.animProgress as number | undefined) ?? target;
           if (prog !== target) {
             const step = Math.min(0.1, wallDt) / 0.38;
             prog = target > prog ? Math.min(1, prog + step) : Math.max(0, prog - step);
-            ar.roadblockArm.userData.animProgress = prog;
-            ar.roadblockArm.rotation.z = easeCubicInOut(prog) * ROADBLOCK_OPEN_ANGLE;
+            const angle = easeCubicInOut(prog) * ROADBLOCK_OPEN_ANGLE;
+            for (const arm of ar.roadblockArms) {
+              arm.userData.animProgress = prog;
+              arm.rotation.z = angle;
+            }
           }
         }
         const def = BUILDINGS[b.type];

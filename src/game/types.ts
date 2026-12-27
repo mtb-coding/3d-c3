@@ -254,6 +254,7 @@ export interface BuildingEntity {
   dedicatedGod?: GodId;
   // Roadblock specific
   roadblockOpen?: boolean; // false/undefined = closed (blocks service walkers), true = open (all walkers pass)
+  onPlaza?: boolean; // true when roadblock sits on plaza paving (keeps plaza visual & appeal)
 }
 
 export type WalkerRole =

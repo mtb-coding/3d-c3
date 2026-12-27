@@ -132,6 +132,21 @@ describe('Spatial chunk mesh optimizer', () => {
     assert.ok(rbArm, 'roadblockArm must be preserved in dynamicGroup');
     assert.ok(Math.abs(rbArm.position.x - -0.54) < 1e-4 && Math.abs(rbArm.position.y - 0.58) < 1e-4, 'roadblockArm pivot must stay at left pier hinge');
     disposeStaticBuckets(rbData.staticBuckets);
+
+    for (const [connMask, expectedArms, label] of [
+      [11, 3, 'T-intersection'],
+      [15, 4, '4-way crossroads'],
+    ] as const) {
+      const m = createBuildingMesh('roadblock', mat, 1, undefined, connMask, 0, 1);
+      const d = extractBuildingRenderData(m);
+      assert.ok(d.staticBuckets.length >= 1, `${label} roadblock should retain static buckets`);
+      let foundArms = 0;
+      d.dynamicGroup?.traverse((o) => {
+        if (o.name === 'roadblockArm') foundArms++;
+      });
+      assert.equal(foundArms, expectedArms, `${label} roadblock must preserve ${expectedArms} roadblockArm nodes in dynamicGroup`);
+      disposeStaticBuckets(d.staticBuckets);
+    }
   });
 
   it('merges 12 buildings into a single spatial chunk with valid bounding spheres', () => {
@@ -154,6 +169,129 @@ describe('Spatial chunk mesh optimizer', () => {
     }
     for (const item of items) {
       disposeStaticBuckets(item.buckets);
+    }
+  });
+
+  it('extracts valid static buckets for curved L-turn and T-junction bridge approach ramps', () => {
+    const configs = [
+      {
+        label: 'L-turn left',
+        connMask: 9,
+        bridgeRamp: { dir: 'N' as const, targetDeckY: 1.03, baseGroundY: 0, bridgeType: 'bridge' as const, hasBack: false, hasLeft: true, hasRight: false },
+      },
+      {
+        label: 'L-turn right',
+        connMask: 3,
+        bridgeRamp: { dir: 'N' as const, targetDeckY: 0.505, baseGroundY: 0, bridgeType: 'low_bridge' as const, hasBack: false, hasLeft: false, hasRight: true },
+      },
+      {
+        label: 'T-junction back+right',
+        connMask: 7,
+        bridgeRamp: { dir: 'N' as const, targetDeckY: 1.06, baseGroundY: 0, bridgeType: 'covered_bridge' as const, hasBack: true, hasLeft: false, hasRight: true },
+      },
+      {
+        label: '4-way crossroads',
+        connMask: 15,
+        bridgeRamp: { dir: 'N' as const, targetDeckY: 1.03, baseGroundY: 0, bridgeType: 'bridge' as const, hasBack: true, hasLeft: true, hasRight: true },
+      },
+    ];
+    for (const cfg of configs) {
+      const g = createBuildingMesh('road', mat, 1, undefined, cfg.connMask, 0, 1, 0, {
+        bridgeRamp: cfg.bridgeRamp,
+      });
+      const data = extractBuildingRenderData(g);
+      assert.ok(data.staticBuckets.length >= 2, `${cfg.label} should emit multiple static material buckets`);
+      for (const b of data.staticBuckets) {
+        assert.ok(b.geometry.boundingSphere && Number.isFinite(b.geometry.boundingSphere.radius));
+      }
+      disposeStaticBuckets(data.staticBuckets);
+    }
+  });
+
+  it('preserves YXZ Euler order and upward open swing for all flat and bridge-ramp roadblockArm nodes', () => {
+    const assertArmsSwingProperly = (label: string, group: THREE.Group, expectedCount: number) => {
+      const data = extractBuildingRenderData(group);
+      const dyn = data.dynamicGroup;
+      assert.ok(dyn, `${label} must produce dynamicGroup`);
+      const arms: THREE.Object3D[] = [];
+      dyn.traverse((o) => {
+        if (o.name === 'roadblockArm') arms.push(o);
+      });
+      assert.equal(arms.length, expectedCount, `${label} expected ${expectedCount} roadblockArm(s), got ${arms.length}`);
+
+      const hinge = new THREE.Vector3();
+      const tip = new THREE.Vector3();
+      for (let idx = 0; idx < arms.length; idx++) {
+        const arm = arms[idx];
+        assert.equal(arm.rotation.order, 'YXZ', `${label}[${idx}] must use YXZ Euler order`);
+        assert.ok(Math.abs(arm.rotation.x) < 1e-4, `${label}[${idx}] flipped rx=${arm.rotation.x}`);
+
+        let maxLocalX = 0;
+        for (const ch of arm.children) {
+          if (ch instanceof THREE.Mesh && ch.position.x > maxLocalX) maxLocalX = ch.position.x;
+        }
+        assert.ok(maxLocalX > 0.5, `${label}[${idx}] expected positive boom span, got ${maxLocalX}`);
+
+        // Closed state: horizontal boom strictly inside tile bounds
+        arm.rotation.z = 0;
+        dyn.updateMatrixWorld(true);
+        hinge.set(0, 0, 0).applyMatrix4(arm.matrixWorld);
+        tip.set(maxLocalX, 0, 0).applyMatrix4(arm.matrixWorld);
+        assert.ok(Math.abs(tip.y - hinge.y) < 1e-4, `${label}[${idx}] closed arm not horizontal: dy=${tip.y - hinge.y}`);
+        assert.ok(
+          tip.x >= -1.22 && tip.x <= 1.22 && tip.z >= -1.22 && tip.z <= 1.22,
+          `${label}[${idx}] closed tip outside tile bounds: (${tip.x.toFixed(3)}, ${tip.z.toFixed(3)})`,
+        );
+
+        // Open state: swings strictly upward
+        arm.rotation.z = Math.PI * 0.44;
+        dyn.updateMatrixWorld(true);
+        hinge.set(0, 0, 0).applyMatrix4(arm.matrixWorld);
+        tip.set(maxLocalX, 0, 0).applyMatrix4(arm.matrixWorld);
+        assert.ok(tip.y > hinge.y + 0.5, `${label}[${idx}] open arm did not swing upward: dy=${(tip.y - hinge.y).toFixed(3)}`);
+      }
+      disposeStaticBuckets(data.staticBuckets);
+    };
+
+    // Flat roadblocks including |yaw| > PI/2 (South arm & NW/SW turns)
+    const flatCases: [number, number, string][] = [
+      [3, 1, 'flat-turn-NE'],
+      [6, 1, 'flat-turn-ES'],
+      [12, 1, 'flat-turn-SW'],
+      [9, 1, 'flat-turn-WN'],
+      [7, 3, 'flat-T-NES'],
+      [14, 3, 'flat-T-ESW'],
+      [13, 3, 'flat-T-SWN'],
+      [11, 3, 'flat-T-WNE'],
+      [15, 4, 'flat-crossroads'],
+    ];
+    for (const [mask, expected, label] of flatCases) {
+      assertArmsSwingProperly(label, createBuildingMesh('roadblock', mat, 1, undefined, mask, 0, 1), expected);
+    }
+
+    // Bridge-ramp roadblocks across all 4 cardinal directions
+    const rampVariants = [
+      { label: 'straight', hasBack: true, hasLeft: false, hasRight: false, expected: 1 },
+      { label: 'L-left', hasBack: false, hasLeft: true, hasRight: false, expected: 1 },
+      { label: 'L-right', hasBack: false, hasLeft: false, hasRight: true, expected: 1 },
+      { label: 'T-back-right', hasBack: true, hasLeft: false, hasRight: true, expected: 3 },
+      { label: 'crossroads', hasBack: true, hasLeft: true, hasRight: true, expected: 4 },
+    ];
+    for (const dir of ['N', 'E', 'S', 'W'] as const) {
+      for (const v of rampVariants) {
+        const g = createBuildingMesh('roadblock', mat, 1, undefined, 0, 0, 1, 0, {
+          bridgeRamp: {
+            dir,
+            targetDeckY: 1.03,
+            baseGroundY: 0,
+            bridgeType: 'bridge',
+            hasBack: v.hasBack,
+            hasLeft: v.hasLeft,
+            hasRight: v.hasRight,
+          },
+        });
+        assertArmsSwingProperly(`ramp/${dir}/${v.label}`, g, v.expected);
+      }
     }
   });
 });
