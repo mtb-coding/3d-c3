@@ -52,6 +52,7 @@ import {
   stepSimulation,
   stepWeather,
   toggleEdict,
+  toggleRoadblock,
   triggerEarthquake,
   triggerNavalPirateRaid,
   triggerPlagueOutbreak,
@@ -83,6 +84,16 @@ function clearGrassPatch(state: GameState, x0: number, z0: number, w: number, h:
       t.elevation = 0.02;
     }
   }
+}
+
+function grantLaborAccessForTest(state: GameState): void {
+  for (const b of state.buildings) {
+    if (BUILDINGS[b.type].workersRequired > 0) {
+      b.laborAccessTimer = 180;
+      b.laborDistance ??= 0;
+    }
+  }
+  allocateWorkforce(state);
 }
 
 test('initial provinces start completely empty on 64x64+ maps with Imperial Highway only, and Endless Sandbox uses 80x80+', () => {
@@ -209,11 +220,13 @@ test('Authentic Caesar 3 Employment requires road-connected labor access from po
   assert.equal(isolatedPref.hasLaborAccess, false, 'Disconnected road stub with no housing should have no labor access');
   assert.equal(isolatedPref.workers, 0);
 
-  // 3. Connect that road down to the Imperial Highway -> hasLaborAccess=true and workers assigned!
+  // 3. Connect that road down to the Imperial Highway -> labor_seeker walks to housing and grants labor access!
   for (let z = roadZ - 5; z <= roadZ - 1; z++) {
     placeBuilding(state, 'road', 27, z);
   }
-  allocateWorkforce(state);
+  for (let i = 0; i < 240 && !isolatedPref.hasLaborAccess; i++) {
+    stepSimulation(state, 0.05);
+  }
   assert.equal(isolatedPref.hasLaborAccess, true, 'Connected road to housing must grant labor access');
   assert.ok(isolatedPref.workers > 0, 'Road-connected workplace should receive Plebeian workers');
 });
@@ -871,7 +884,7 @@ test('Naval Pirate Raids, 3D Weather transitions, Endless Sandbox (no victory/de
   const wharfSpot = state.tiles.find((t) => canPlaceBuilding(state, 'fishing_wharf', t.x, t.z).ok);
   assert.ok(wharfSpot, 'Expected a coastal or riverbank tile for Fishing Wharf');
   placeBuilding(state, 'fishing_wharf', wharfSpot.x, wharfSpot.z);
-  allocateWorkforce(state);
+  grantLaborAccessForTest(state);
 
   triggerNavalPirateRaid(state);
   const pirate = state.maritime.find((s) => s.kind === 'pirate_galley');
@@ -1020,7 +1033,7 @@ test('Farms enforce fertile terrain, entertainment venues require staffed feeder
   h.houseTier = 2;
   h.residents = 80;
   const theater = placeBuilding(state, 'theater', 23, roadZ - 3).building!;
-  allocateWorkforce(state);
+  grantLaborAccessForTest(state);
   recomputeCityFields(state);
   assert.equal(theater.feederReady, false, 'Theater without Actor Colony must have feederReady=false');
 
@@ -1028,7 +1041,7 @@ test('Farms enforce fertile terrain, entertainment venues require staffed feeder
   assert.equal(colonyRes.ok, true, 'Actor Colony should place beside road');
   const colony = colonyRes.building!;
   colony.walkerCooldown = 0.05;
-  allocateWorkforce(state);
+  grantLaborAccessForTest(state);
   recomputeCityFields(state);
   const isReady = (b: BuildingEntity) => Boolean(b.feederReady);
   assert.equal(isReady(theater), false, 'Theater must remain unready until Actor Colony walker physically arrives');
@@ -1286,7 +1299,7 @@ test('housing stability, market buyer luxury pickups, and zero instant crime in 
   const temple = placeBuilding(state, 'temple', 21, rz - 4).building!;
   temple.dedicatedGod = 'ceres';
   recomputeCityFields(state);
-  allocateWorkforce(state);
+  grantLaborAccessForTest(state);
 
   // Force house to stay well-covered and confirm buyer spawns for pottery
   let sawBuyer = false;
@@ -1334,7 +1347,7 @@ test('housing stability, market buyer luxury pickups, and zero instant crime in 
   helper.houseTier = 2;
   helper.residents = 40;
   recomputeCityFields(stab);
-  allocateWorkforce(stab);
+  grantLaborAccessForTest(stab);
   stab.stockpile.wheat = 40;
   stab.stockpile.bread = 40;
   stab.stockpile.pottery = 20;
@@ -1760,7 +1773,7 @@ test('delta-based undo preserves later stockpiles, walkers, cohorts, and unrelat
   assert.ok(s.cohorts.some((c) => c.id === existingCohort.id), 'Undo must restore cohort removed by fort demolish');
 });
 
-test('connected production overflow spills into road-reachable accepting storage without leaking to refused or disconnected storage', () => {
+test('production never teleports into connected Granaries or Warehouses and fills them strictly via cart_pusher', () => {
   const fm = createInitialGameState('tarraco');
   fm.screen = 'playing';
   fm.denarii = 20000;
@@ -1784,28 +1797,41 @@ test('connected production overflow spills into road-reachable accepting storage
   fh.residents = 40;
   fm.stockpile.wheat = 0;
   recomputeCityFields(fm);
-  allocateWorkforce(fm);
+  grantLaborAccessForTest(fm);
 
   assert.equal(farm.roadConnected, true, 'Test farm must be road-connected');
   assert.equal(nearGranary.roadConnected, true, 'Test granary must be road-connected');
 
-  // Connected farm with outputBuffer = 10 spills overflow (+2) into reachable granary
+  // Even when outputBuffer is full (10) and productionProgress is 0.99, stepping 1 tick must NEVER teleport wheat!
   farm.workers = BUILDINGS.wheat_farm.workersRequired;
   farm.outputBuffer = 10;
   farm.productionProgress = 0.99;
-  stepSimulation(fm, 0.2);
-  assert.equal(farm.outputBuffer, 10, 'Farm outputBuffer stays capped at 10 on overflow');
-  assert.equal(fm.stockpile.wheat, 2, 'Connected farm overflow must spill into reachable storage instead of being lost');
-  assert.equal(nearGranary.localInventory!.wheat, 2, 'Overflow must be placed directly inside the road-reachable granary');
+  farm.walkerCooldown = 5;
+  stepSimulation(fm, 0.05);
+  assert.equal(farm.outputBuffer, 10, 'Farm outputBuffer stays capped at 10 when full');
+  assert.equal(fm.stockpile.wheat, 0, 'Full farm must NEVER teleport wheat into storage');
+  assert.equal(nearGranary.localInventory?.wheat ?? 0, 0, 'Granary must stay empty until a cart_pusher arrives');
 
-  // If the reachable granary refuses wheat, overflow must NOT be deposited
+  // Dispatching and stepping the physical cart_pusher delivers wheat to the granary
+  farm.walkerCooldown = 0;
+  let sawCart = false;
+  for (let i = 0; i < 200 && (nearGranary.localInventory?.wheat ?? 0) === 0; i++) {
+    stepSimulation(fm, 0.05);
+    if (fm.walkers.some((w) => w.role === 'cart_pusher' && w.homeBuildingId === farm.id)) {
+      sawCart = true;
+    }
+  }
+  assert.equal(sawCart, true, 'Farm must dispatch a physical cart_pusher to haul outputBuffer');
+  assert.ok((nearGranary.localInventory?.wheat ?? 0) > 0, 'Granary must receive wheat once cart_pusher arrives');
+  assert.equal(fm.stockpile.wheat, nearGranary.localInventory!.wheat, 'Stockpile must match delivered wheat');
+
+  // If the reachable granary refuses wheat, no further delivery cart will unload into it
+  const deliveredBefore = nearGranary.localInventory!.wheat!;
   nearGranary.storageOrders = { wheat: 'refuse' };
-  farm.workers = BUILDINGS.wheat_farm.workersRequired;
   farm.outputBuffer = 10;
-  farm.productionProgress = 0.99;
-  stepSimulation(fm, 0.2);
-  assert.equal(fm.stockpile.wheat, 2, 'Overflow must not deposit into a granary refusing wheat');
-  assert.equal(nearGranary.localInventory!.wheat, 2, 'Refusing granary inventory must not increase');
+  farm.walkerCooldown = 0;
+  for (let i = 0; i < 80; i++) stepSimulation(fm, 0.05);
+  assert.equal(nearGranary.localInventory!.wheat, deliveredBefore, 'Refusing granary must not gain wheat');
 });
 
 test('workshops fetch raw inputs via road-connected carts (never teleporting) and surface blocked logistics badges & alerts', () => {
@@ -1980,7 +2006,9 @@ test('Three Caesar III bridge types (Wooden, High Stone Ship, Covered Viaduct) s
   houseWest.residents = 16;
   const shopEast = placeBuilding(state, 'engineer_post', 24, 11).building!;
   recomputeCityFields(state);
-  allocateWorkforce(state);
+  for (let i = 0; i < 160 && !shopEast.hasLaborAccess; i++) {
+    stepSimulation(state, 0.05);
+  }
   assert.equal(shopEast.roadConnected, true, 'East shore building adjacent to bridge road must be roadConnected');
   assert.equal(
     shopEast.hasLaborAccess,
@@ -2073,11 +2101,14 @@ test('Reservoirs & Fountains need no road access, Fountains draw global workers,
   // Place a nearby workplace vs a distant workplace along the Imperial Highway
   const nearShop = placeBuilding(state, 'pottery_workshop', 16, rz - 2).building!;
   const farShop = placeBuilding(state, 'pottery_workshop', 46, rz - 2).building!;
+  assert.equal(farShop.hasLaborAccess, false, 'Newly placed distant workplace must wait for its labor_seeker');
   assert.ok(
     state.walkers.some((w) => w.role === 'labor_seeker' && w.homeBuildingId === farShop.id),
     'Placing a road-connected workplace must immediately dispatch a visible Labor Seeker walker',
   );
-  allocateWorkforce(state);
+  for (let i = 0; i < 360 && !(nearShop.hasLaborAccess && farShop.hasLaborAccess); i++) {
+    stepSimulation(state, 0.05);
+  }
   assert.equal(nearShop.laborEfficiency, 1.0, 'Nearby workplace along road gets 100% labor efficiency');
   assert.ok(
     (farShop.laborDistance ?? 0) > 20 && (farShop.laborEfficiency ?? 1) < 0.88,
@@ -2179,7 +2210,7 @@ test('Market doorstep access, fireproof reservoirs, 3 festival tiers, 12 housing
   gran.localInventory = { wheat: 25 };
   state.stockpile.wheat = 25;
   mkt.localInventory = { wheat: 8 };
-  allocateWorkforce(state);
+  grantLaborAccessForTest(state);
   assert.ok(mkt.workers > 0, 'Market next to tents must be staffed');
   mkt.walkerCooldown = 0;
   for (let i = 0; i < 40; i++) {
@@ -2276,7 +2307,9 @@ test('Market doorstep access, fireproof reservoirs, 3 festival tiers, 12 housing
   const p2 = placeBuilding(empState, 'prefecture', 26, erz - 1).building!;
   const p3 = placeBuilding(empState, 'prefecture', 27, erz - 1).building!;
   const p4 = placeBuilding(empState, 'prefecture', 28, erz - 1).building!;
-  allocateWorkforce(empState);
+  for (let i = 0; i < 160 && !(p1.hasLaborAccess && p2.hasLaborAccess && p3.hasLaborAccess && p4.hasLaborAccess); i++) {
+    stepSimulation(empState, 0.05);
+  }
   assert.equal(p1.hasLaborAccess, true, 'Prefecture next to Patrician Villa must retain road labor access');
   assert.ok(
     p1.workers > 0 && p2.workers > 0 && p3.workers > 0 && p4.workers > 0,
@@ -2374,7 +2407,7 @@ test('Regression: hostile razing Senate/wall with active walkers gives 0 refund 
   assert.equal(state.stockpile.clay, Math.max(0, clayBefore - 14), 'Demolishing stocked warehouse must deduct its clay from stockpile');
 });
 
-test('Regression: stepStorageTransfers conserves units, respects capacity, and spawns transfer_visual cart on south edge', () => {
+test('Regression: stepStorageTransfers dispatches physical cargo cart_pusher, conserves units, and respects capacity', () => {
   const state = createInitialGameState('tarraco');
   state.screen = 'playing';
   state.denarii = 20000;
@@ -2386,6 +2419,8 @@ test('Regression: stepStorageTransfers conserves units, respects capacity, and s
   const dst = placeBuilding(state, 'warehouse', 22, rz - 2).building!;
   src.workers = 6;
   dst.workers = 6;
+  src.laborAccessTimer = 180;
+  dst.laborAccessTimer = 180;
   src.localInventory = { clay: 20 };
   const dstCap = BUILDINGS.warehouse.storageCapacity ?? 60;
   dst.localInventory = { marble: dstCap - 1 }; // Only 1 unit of room left!
@@ -2394,22 +2429,41 @@ test('Regression: stepStorageTransfers conserves units, respects capacity, and s
   state.stockpile.clay = 20;
   state.stockpile.marble = dstCap - 1;
 
-  // Step until storage transfer interval fires (Math.floor(simTime * 10) % 10 === 0)
-  for (let i = 0; i < 40; i++) stepSimulation(state, 0.05);
+  // Step until transfer cart is dispatched (dst must STILL be empty before cart physically arrives!)
+  let dispatchedCart: WalkerEntity | undefined;
+  for (let i = 0; i < 40; i++) {
+    stepSimulation(state, 0.05);
+    dispatchedCart = state.walkers.find(
+      (w) => w.role === 'cart_pusher' && w.homeBuildingId === src.id && w.carryingResource === 'clay',
+    );
+    if (dispatchedCart) break;
+  }
+  assert.ok(dispatchedCart, 'stepStorageTransfers must dispatch a physical clay-carrying cart_pusher');
+  assert.equal(dispatchedCart!.cartTask, 'deliver_output', 'Transfer cart must use deliver_output task');
+  assert.equal(dispatchedCart!.carryingAmount, 1, 'Transfer cart must carry only 1 unit matching spare room');
+  assert.ok(
+    dispatchedCart!.z >= src.z + (src.size ?? 3),
+    'Transfer cart should spawn along the south perimeter road of the 3x3 warehouse',
+  );
+  assert.equal(dst.localInventory?.clay ?? 0, 0, 'Destination warehouse must remain empty until cart arrives');
+  assert.equal(
+    (src.localInventory.clay ?? 0) + (dispatchedCart!.carryingAmount ?? 0),
+    20,
+    'Clay in source + in-transit cart must stay conserved at 20',
+  );
 
+  // Step until cart physically reaches dst and unloads
+  for (let i = 0; i < 160 && (dst.localInventory?.clay ?? 0) === 0; i++) {
+    stepSimulation(state, 0.05);
+  }
   const srcClay = src.localInventory.clay ?? 0;
   const dstInv = dst.localInventory ?? {};
   const dstClay = dstInv.clay ?? 0;
-  assert.equal(srcClay + dstClay, 20, 'Total clay across source and destination warehouses must stay conserved (no 2x duplication)');
+  assert.equal(dstClay, 1, 'Destination with 1 unit of spare room must receive exactly 1 unit on cart arrival');
+  assert.equal(srcClay + dstClay, 20, 'Total clay across source and destination warehouses must stay conserved');
+  assert.equal(state.stockpile.clay, 20, 'Global stockpile clay must restore to 20 once cart delivers');
   const dstTotal = Object.values(dstInv).reduce((s, v) => s + (v ?? 0), 0);
   assert.ok(dstTotal <= dstCap, `Destination warehouse must not exceed capacity ${dstCap}, got ${dstTotal}`);
-  assert.equal(dstClay, 1, 'Destination with 1 unit of spare room must receive exactly 1 unit');
-
-  const visualCart = state.walkers.find((w) => w.role === 'cart_pusher' && w.cartTask === 'transfer_visual');
-  if (visualCart) {
-    assert.equal(visualCart.carryingAmount, 0, 'transfer_visual cart must carry 0 so it never double-credits on arrival');
-    assert.ok(visualCart.z >= src.z + (src.size ?? 3), 'transfer_visual cart should spawn along the south perimeter road of the 3x3 warehouse');
-  }
 });
 
 test('Regression: withdrawFromStorage excludes market stalls and market_buyer does not duplicate stock', () => {
@@ -2504,6 +2558,17 @@ test('Regression: demolishing fishing_wharf removes its boat and unstaffed/burni
   boat!.z = boat!.homeZ;
   stepMaritime(state, 0.1);
   assert.equal(state.stockpile.fish, 0, 'Burning wharf must not generate fish');
+
+  // Staffed healthy wharf unloads catch into outputBuffer (NOT directly into granary/stockpile!)
+  wharf.onFire = false;
+  wharf.workers = 6;
+  wharf.outputBuffer = 0;
+  boat!.phase = 'returning';
+  boat!.x = boat!.homeX;
+  boat!.z = boat!.homeZ;
+  stepMaritime(state, 0.1);
+  assert.equal(wharf.outputBuffer, 1, 'Staffed fishing_wharf must unload catch into outputBuffer');
+  assert.equal(state.stockpile.fish, 0, 'Returning fishing boat must not teleport fish directly into storage');
 
   // Demolishing wharf removes its linked fishing boat
   demolishTile(state, wharf.x, wharf.z);
@@ -3314,7 +3379,7 @@ test('Entertainment training schools supply venues only and never grant entertai
   }
 
   recomputeCityFields(s);
-  allocateWorkforce(s);
+  grantLaborAccessForTest(s);
   assert.ok(actorColony.workers >= 2 && gladSchool.workers >= 2 && lionHouse.workers >= 2 && chariotMaker.workers >= 2);
 
   const ht = s.tiles[tileIndex(house.x, house.z, s.gridSize)];
@@ -3386,7 +3451,7 @@ test('Entertainment training schools supply venues only and never grant entertai
   const isReady = (b: BuildingEntity) => Boolean(b.feederReady);
   const theater = placeBuilding(s, 'theater', 15, rz - 3).building!;
   recomputeCityFields(s);
-  allocateWorkforce(s);
+  grantLaborAccessForTest(s);
   theater.workers = BUILDINGS.theater.workersRequired;
   actorColony.walkerCooldown = 0.05;
   recomputeCityFields(s);
@@ -3404,7 +3469,7 @@ test('Entertainment training schools supply venues only and never grant entertai
   colHouse.houseTier = 5;
   colHouse.residents = 24;
   recomputeCityFields(s);
-  allocateWorkforce(s);
+  grantLaborAccessForTest(s);
   colosseum.workers = BUILDINGS.colosseum.workersRequired;
   gladSchool.walkerCooldown = 0.05;
   lionHouse.walkerCooldown = 0.05;
@@ -3906,7 +3971,7 @@ test('entertainment school walkers physically deliver supply via connected roads
   const discTheater = placeBuilding(disc, 'theater', 16, dy0 + 3).building!;
   discColony.walkerCooldown = 0.05;
   recomputeCityFields(disc);
-  allocateWorkforce(disc);
+  grantLaborAccessForTest(disc);
   assert.ok(discColony.workers >= 2, 'Disconnected Actor Colony should be staffed');
   for (let i = 0; i < 80; i++) stepSimulation(disc, 0.05);
   assert.equal(
@@ -3935,7 +4000,7 @@ test('entertainment school walkers physically deliver supply via connected roads
   const mazeTheater = placeBuilding(maze, 'theater', 12, my0 + 8).building!;
   mazeColony.walkerCooldown = 0.05;
   recomputeCityFields(maze);
-  allocateWorkforce(maze);
+  grantLaborAccessForTest(maze);
   assert.ok(mazeColony.workers >= 2, 'Maze Actor Colony should be staffed');
   const enRouteTile = maze.tiles[tileIndex(enRouteHouse.x, enRouteHouse.z, maze.gridSize)];
   let sawFeederWalker = false;
@@ -3977,7 +4042,7 @@ test('entertainment school walkers physically deliver supply via connected roads
   const gladSchool = placeBuilding(col, 'gladiator_school', 15, cy0 + 6).building!;
   gladSchool.walkerCooldown = 0.05;
   recomputeCityFields(col);
-  allocateWorkforce(col);
+  grantLaborAccessForTest(col);
   assert.ok(gladSchool.workers >= 2);
   for (let i = 0; i < 320 && (colosseum.venueSupplyTimers?.gladiator ?? 0) <= 0; i++) {
     stepSimulation(col, 0.05);
@@ -3988,7 +4053,7 @@ test('entertainment school walkers physically deliver supply via connected roads
   const lionHouse = placeBuilding(col, 'lion_house', 18, cy0 + 6).building!;
   lionHouse.walkerCooldown = 0.05;
   recomputeCityFields(col);
-  allocateWorkforce(col);
+  grantLaborAccessForTest(col);
   assert.ok(lionHouse.workers >= 2);
   for (let i = 0; i < 320 && !isReady(colosseum); i++) {
     stepSimulation(col, 0.05);
@@ -4017,7 +4082,7 @@ test('entertainment school walkers physically deliver supply via connected roads
   t1House.residents = 14;
   colonyF.walkerCooldown = 0.05;
   recomputeCityFields(multi);
-  allocateWorkforce(multi);
+  grantLaborAccessForTest(multi);
   theater1.workers = BUILDINGS.theater.workersRequired;
   theater2.workers = BUILDINGS.theater.workersRequired;
   for (let i = 0; i < 600 && !(isReady(theater1) && isReady(theater2)); i++) {
@@ -4177,7 +4242,7 @@ test('Grammar Schools spawn up to 2 running schoolchild walkers, Academies spawn
   const academy = placeBuilding(s, 'academy', 25, y0 + 3).building!;
   academy.walkerCooldown = 0.05;
   recomputeCityFields(s);
-  allocateWorkforce(s);
+  grantLaborAccessForTest(s);
   assert.ok(school.workers > 0, 'Grammar School should be staffed');
   assert.ok(academy.workers > 0, 'Academy should be staffed');
 
@@ -4259,6 +4324,458 @@ test('Grammar Schools spawn up to 2 running schoolchild walkers, Academies spawn
     attackCooldown: 0,
   });
   assert.ok(nextTile && nextTile.x === 20, `Schoolchild must bounce back from roadblock at x=22, got (${nextTile?.x},${nextTile?.z})`);
+});
+
+test('Authentic Caesar III labor seekers: workplaces start unstaffed on placement, require unblocked seeker walk to housing, renew automatically, and hydrate legacy saves', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 40000;
+  const rz = s.entryPoint.z;
+  const y0 = rz - 14;
+  clearGrassPatch(s, 10, y0, 32, 12);
+
+  // Build straight isolated road x=12..34 at y0+6 with an occupied house near x=12
+  for (let x = 12; x <= 34; x++) {
+    assert.equal(placeBuilding(s, 'road', x, y0 + 6).ok, true);
+  }
+  const house = placeBuilding(s, 'house', 12, y0 + 5).building!;
+  house.houseTier = 4;
+  house.residents = 30;
+  house.foodStock = 60;
+  house.foodTypes = ['bread'];
+
+  // 1. Workplace placed ~10 road tiles away starts unstaffed with labor_seeker dispatched
+  const pref = placeBuilding(s, 'prefecture', 24, y0 + 5).building!;
+  assert.equal(pref.workers, 0, 'Newly placed workplace must start with 0 workers');
+  assert.equal(pref.hasLaborAccess, false, 'Newly placed workplace must wait for labor_seeker');
+  assert.ok(
+    s.walkers.some((w) => w.role === 'labor_seeker' && w.homeBuildingId === pref.id),
+    'Newly placed road-connected workplace must dispatch a labor_seeker',
+  );
+
+  // 2. While labor_seeker is still mid-walk, building stays at 0 workers
+  for (let i = 0; i < 20; i++) stepSimulation(s, 0.05); // ~2.4 tiles walked
+  assert.equal(pref.workers, 0, 'Mid-walk labor_seeker must not grant premature workers');
+  assert.equal(pref.hasLaborAccess, false, 'Mid-walk labor_seeker must not grant premature labor access');
+
+  // 3. Step until labor_seeker reaches within 2 tiles of the house
+  for (let i = 0; i < 160 && !pref.hasLaborAccess; i++) {
+    stepSimulation(s, 0.05);
+  }
+  assert.equal(pref.hasLaborAccess, true, 'Workplace gains labor access once seeker reaches housing');
+  assert.ok(pref.workers > 0, 'Workplace receives workers once seeker reaches housing');
+  assert.ok((pref.laborAccessTimer ?? 0) > 100, 'Labor access timer must be populated on arrival');
+  assert.ok((pref.laborDistance ?? 0) >= 6, `Expected walked laborDistance >= 6, got ${pref.laborDistance}`);
+
+  // 4. Second workplace cut off by a roadblock stays unstaffed even after extensive stepping
+  assert.equal(placeBuilding(s, 'roadblock', 28, y0 + 6).ok, true);
+  const blockedRes = placeBuilding(s, 'pottery_workshop', 32, y0 + 4);
+  assert.equal(blockedRes.ok, true, `Expected blocked pottery_workshop placement to succeed: ${blockedRes.reason}`);
+  const blockedShop = blockedRes.building!;
+  for (let i = 0; i < 240; i++) stepSimulation(s, 0.05);
+  assert.equal(blockedShop.hasLaborAccess, false, 'Roadblock must stop labor_seeker from reaching housing');
+  assert.equal(blockedShop.workers, 0, 'Blocked workplace must remain at 0 workers');
+
+  // 5. Renewal: dropping laborAccessTimer below 45 dispatches a renewal seeker and refreshes timer without losing staff
+  pref.laborAccessTimer = 40;
+  pref.laborSeekerCooldown = 0;
+  for (let i = 0; i < 200 && (pref.laborAccessTimer ?? 0) <= 120; i++) {
+    stepSimulation(s, 0.05);
+    assert.ok(pref.workers > 0, 'Staffed workplace must retain workers during background seeker renewal');
+  }
+  assert.ok((pref.laborAccessTimer ?? 0) > 120, 'Renewal labor_seeker must refresh laborAccessTimer > 120');
+
+  // 6. Cutting off the first workplace with a roadblock and letting timer expire removes labor access and workers
+  assert.equal(placeBuilding(s, 'roadblock', 18, y0 + 6).ok, true);
+  pref.laborAccessTimer = 0.1;
+  pref.laborSeekerCooldown = 10;
+  for (let i = 0; i < 4; i++) stepSimulation(s, 0.05);
+  assert.equal(pref.hasLaborAccess, false, 'Expired labor access without renewal must clear hasLaborAccess');
+  assert.equal(pref.workers, 0, 'Expired labor access must drop workers to 0');
+
+  // 7. Legacy save hydration preserves staffing by seeding laborAccessTimer when workers > 0 and timer missing
+  const legacy = JSON.parse(JSON.stringify(s)) as GameState;
+  const legPref = legacy.buildings.find((b) => b.id === pref.id)!;
+  legPref.hasLaborAccess = true;
+  legPref.workers = 4;
+  delete legPref.laborAccessTimer;
+  const { json } = exportSaveFileJson(legacy, 'legacy-labor-timer');
+  const loaded = importSaveFileJson(json)!;
+  const loadedPref = loaded.buildings.find((b) => b.id === pref.id)!;
+  assert.ok((loadedPref.laborAccessTimer ?? 0) > 0, 'Hydration must seed laborAccessTimer for legacy staffed workplace');
+  assert.equal(loadedPref.hasLaborAccess, true, 'Hydrated legacy staffed workplace must retain hasLaborAccess');
+  assert.ok(loadedPref.workers > 0, 'Hydrated legacy staffed workplace must retain workers');
+});
+
+test('Smart roaming walker exploration: scholars and civic walkers avoid 2x2 plaza loops, prioritize unserved houses, rotate branches, and respect roadblocks', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 60000;
+  const rz = s.entryPoint.z;
+  const y0 = rz - 24;
+  clearGrassPatch(s, 8, y0, 36, 20);
+
+  // Build complex layout matching user screenshot:
+  // - 2-wide N-S avenue at x=28..29, z=y0+2..y0+13 (with a short northern dead-end)
+  // - Main E-W avenue at z=y0+9 from x=10..33
+  // - Southern 2x2 plaza loop at x=25..26, z=y0+10..y0+11 (touching main avenue)
+  // - Academy (2x2) east of the 2-wide avenue at x=30, z=y0+6
+  for (let z = y0 + 2; z <= y0 + 13; z++) {
+    assert.equal(placeBuilding(s, 'road', 28, z).ok, true);
+    assert.equal(placeBuilding(s, 'road', 29, z).ok, true);
+  }
+  for (let x = 10; x <= 33; x++) {
+    if (!s.tiles[tileIndex(x, y0 + 9, s.gridSize)].buildingId) {
+      assert.equal(placeBuilding(s, 'road', x, y0 + 9).ok, true);
+    }
+  }
+  // 2x2 plaza loop off the south side
+  for (const [px, pz] of [
+    [25, y0 + 10],
+    [26, y0 + 10],
+    [25, y0 + 11],
+    [26, y0 + 11],
+  ]) {
+    assert.equal(placeBuilding(s, 'road', px, pz).ok, true);
+    assert.equal(placeBuilding(s, 'plaza', px, pz).ok, true);
+  }
+
+  const academy = placeBuilding(s, 'academy', 30, y0 + 6).building!;
+
+  // Middle villas already freshly served by education
+  const freshHouses: BuildingEntity[] = [];
+  for (let hx = 21; hx <= 26; hx++) {
+    const h = placeBuilding(s, 'house', hx, y0 + 8).building!;
+    h.houseTier = 5;
+    h.residents = 30;
+    const t = s.tiles[tileIndex(h.x, h.z, s.gridSize)];
+    t.serviceTimers = { education: 180 };
+    t.educationCoverage = true;
+    freshHouses.push(h);
+  }
+
+  // Outer western houses (unserved!) ~14-16 tiles west of the avenue
+  const outerHouses: BuildingEntity[] = [];
+  for (let hx = 13; hx <= 16; hx++) {
+    const h = placeBuilding(s, 'house', hx, y0 + 8).building!;
+    h.houseTier = 5;
+    h.residents = 30;
+    const t = s.tiles[tileIndex(h.x, h.z, s.gridSize)];
+    t.serviceTimers = {};
+    t.educationCoverage = false;
+    outerHouses.push(h);
+  }
+
+  // House behind a roadblock further west at x=10 (roadblock at x=12)
+  assert.equal(placeBuilding(s, 'roadblock', 12, y0 + 9).ok, true);
+  const blockedHouse = placeBuilding(s, 'house', 10, y0 + 8).building!;
+  blockedHouse.houseTier = 5;
+  blockedHouse.residents = 30;
+  const blockedTile = s.tiles[tileIndex(blockedHouse.x, blockedHouse.z, s.gridSize)];
+  blockedTile.serviceTimers = {};
+  blockedTile.educationCoverage = false;
+
+  grantLaborAccessForTest(s);
+  academy.walkerCooldown = 0.05;
+  recomputeCityFields(s);
+  // Clear doorstep education timers on outer and blocked houses
+  for (const h of [...outerHouses, blockedHouse]) {
+    const t = s.tiles[tileIndex(h.x, h.z, s.gridSize)];
+    t.serviceTimers = {};
+    t.educationCoverage = false;
+  }
+
+  // Step simulation so scholar exits Academy, skips 2-wide avenue dead-end & 2x2 plaza loop, passes fresh villas, reaches outer houses
+  // (40 steps / 1.8 speed / 0.05 dt ≈ 444 ticks + ~100 cooldown ticks per patrol → allow ~2 full patrols)
+  let reachedOuter = false;
+  for (let i = 0; i < 1080; i++) {
+    stepSimulation(s, 0.05);
+    if (outerHouses.some((h) => s.tiles[tileIndex(h.x, h.z, s.gridSize)].educationCoverage)) {
+      reachedOuter = true;
+      break;
+    }
+  }
+  assert.equal(reachedOuter, true, 'Scholar must explore past fresh middle villas and 2x2 plaza loops to reach unserved outer houses');
+  assert.equal(blockedTile.educationCoverage, false, 'House behind roadblock must remain unserved by scholar');
+
+  // Verify patrolSeed rotation chooses ALL 3 different turns on equally served symmetric branches
+  const sym = createInitialGameState('tarraco');
+  sym.screen = 'playing';
+  sym.denarii = 40000;
+  const sy0 = sym.entryPoint.z - 16;
+  clearGrassPatch(sym, 12, sy0, 20, 14);
+  // Plus-shaped symmetric intersection centered at (20, sy0+6), approaching from south (20, sy0+7)
+  // Equal-length arms: Left x=15..19 (5), Right x=21..25 (5), Straight z=sy0+1..sy0+5 (5)
+  for (let x = 15; x <= 25; x++) placeBuilding(sym, 'road', x, sy0 + 6);
+  for (let z = sy0 + 1; z <= sy0 + 10; z++) {
+    if (!sym.tiles[tileIndex(20, z, sym.gridSize)].buildingId) {
+      placeBuilding(sym, 'road', 20, z);
+    }
+  }
+  const chosenDirs = new Set<string>();
+  for (let seed = 0; seed < 3; seed++) {
+    const next = chooseNextRoadTile(sym, {
+      id: `sym_scholar_${seed}`,
+      role: 'scholar',
+      x: 20,
+      z: sy0 + 6,
+      targetX: 20,
+      targetZ: sy0 + 6,
+      prevX: 20,
+      prevZ: sy0 + 7,
+      homeBuildingId: null,
+      speed: 1.8,
+      stepsRemaining: 40,
+      visitedTiles: [tileIndex(20, sy0 + 7, sym.gridSize), tileIndex(20, sy0 + 6, sym.gridSize)],
+      patrolSeed: seed,
+      hp: 40,
+      maxHp: 40,
+      attack: 0,
+      attackCooldown: 0,
+      state: 'roaming',
+    });
+    assert.ok(next, `Expected valid next tile for seed ${seed}`);
+    chosenDirs.add(`${next!.x - 20},${next!.z - (sy0 + 6)}`);
+  }
+  assert.equal(chosenDirs.size, 3, `Consecutive patrols with rotating patrolSeed must choose all 3 symmetric branches, got ${[...chosenDirs].join(' | ')}`);
+});
+
+test('Tight prefect/engineer patrol range (28 steps) and non-OP pathfinding on over-branched networks', () => {
+  // 1. Range test on a 96x96 sandbox map with a 45-tile straight highway
+  const sb = createInitialGameState('sandbox', {
+    biome: 'northern',
+    seed: 1234,
+    startingDenarii: 50000,
+    threatLevel: 'peaceful',
+    disasters: 'off',
+    mapSize: 96,
+  });
+  sb.screen = 'playing';
+  const hy = 30;
+  clearGrassPatch(sb, 10, hy - 3, 52, 7);
+  for (let x = 12; x <= 57; x++) {
+    if (!sb.tiles[tileIndex(x, hy, sb.gridSize)].buildingId) {
+      assert.equal(placeBuilding(sb, 'road', x, hy).ok, true);
+    }
+  }
+  const house = placeBuilding(sb, 'house', 13, hy - 1).building!;
+  house.houseTier = 4;
+  house.residents = 30;
+  house.foodStock = 60;
+  house.foodTypes = ['bread'];
+
+  const engPost = placeBuilding(sb, 'engineer_post', 14, hy - 1).building!;
+  const prefPost = placeBuilding(sb, 'prefecture', 15, hy - 1).building!;
+  grantLaborAccessForTest(sb);
+  engPost.walkerCooldown = 0.05;
+  prefPost.walkerCooldown = 0.05;
+
+  let sawEng = false;
+  let sawPref = false;
+  let engMaxDist = 0;
+  let prefMaxDist = 0;
+  let engId = '';
+  let prefId = '';
+
+  for (let i = 0; i < 60 && (!sawEng || !sawPref); i++) {
+    stepSimulation(sb, 0.05);
+    for (const w of sb.walkers) {
+      if (w.role === 'engineer' && w.homeBuildingId === engPost.id && !sawEng) {
+        sawEng = true;
+        engId = w.id;
+        assert.ok(w.stepsRemaining <= 28, `Engineer must spawn with <= 28 steps on 96x96 map, got ${w.stepsRemaining}`);
+        engMaxDist = Math.max(engMaxDist, Math.abs(w.x - engPost.x));
+      }
+      if (w.role === 'prefect' && w.homeBuildingId === prefPost.id && !sawPref) {
+        sawPref = true;
+        prefId = w.id;
+        assert.ok(w.stepsRemaining <= 28, `Prefect must spawn with <= 28 steps on 96x96 map, got ${w.stepsRemaining}`);
+        prefMaxDist = Math.max(prefMaxDist, Math.abs(w.x - prefPost.x));
+      }
+    }
+  }
+  assert.equal(sawEng, true, 'Expected engineer walker to spawn');
+  assert.equal(sawPref, true, 'Expected prefect walker to spawn');
+
+  // Step until both walkers finish patrolling and verify neither hikes >= 30 tiles from its post
+  for (let i = 0; i < 500; i++) {
+    stepSimulation(sb, 0.05);
+    const ew = sb.walkers.find((w) => w.id === engId);
+    const pw = sb.walkers.find((w) => w.id === prefId);
+    if (ew) engMaxDist = Math.max(engMaxDist, Math.abs(ew.x - engPost.x));
+    if (pw) prefMaxDist = Math.max(prefMaxDist, Math.abs(pw.x - prefPost.x));
+    if (!ew && !pw) break;
+  }
+  assert.ok(engMaxDist < 30, `Engineer must stay within local district (< 30 tiles), walked ${engMaxDist}`);
+  assert.ok(prefMaxDist < 30, `Prefect must stay within local district (< 30 tiles), walked ${prefMaxDist}`);
+
+  // 2. Non-OP branching test: unserved house 8 tiles down Left arm (outside 4-tile sightline)
+  const br = createInitialGameState('tarraco');
+  br.screen = 'playing';
+  br.denarii = 40000;
+  const cx = 25;
+  const cz = 16;
+  clearGrassPatch(br, cx - 12, cz - 12, 25, 16);
+  // 4-way intersection at (cx, cz), approaching from south (cx, cz+1), with equal 10-tile Left/Right/Straight arms
+  for (let x = cx - 10; x <= cx + 10; x++) placeBuilding(br, 'road', x, cz);
+  for (let z = cz - 10; z <= cz + 2; z++) {
+    if (!br.tiles[tileIndex(cx, z, br.gridSize)].buildingId) {
+      placeBuilding(br, 'road', cx, z);
+    }
+  }
+  const distantHouse = placeBuilding(br, 'house', cx - 8, cz - 1).building!;
+  distantHouse.houseTier = 4;
+  distantHouse.residents = 24;
+  const distantTile = br.tiles[tileIndex(distantHouse.x, distantHouse.z, br.gridSize)];
+  distantTile.serviceTimers = {};
+  distantTile.educationCoverage = false;
+
+  const scholarDirs = new Set<string>();
+  for (let seed = 0; seed < 3; seed++) {
+    const next = chooseNextRoadTile(br, {
+      id: `distant_scholar_${seed}`,
+      role: 'scholar',
+      x: cx,
+      z: cz,
+      targetX: cx,
+      targetZ: cz,
+      prevX: cx,
+      prevZ: cz + 1,
+      homeBuildingId: null,
+      speed: 1.8,
+      stepsRemaining: 40,
+      visitedTiles: [tileIndex(cx, cz + 1, br.gridSize), tileIndex(cx, cz, br.gridSize)],
+      patrolSeed: seed,
+      hp: 40,
+      maxHp: 40,
+      attack: 0,
+      attackCooldown: 0,
+      state: 'roaming',
+    });
+    assert.ok(next, `Expected valid next tile for scholar seed ${seed}`);
+    scholarDirs.add(`${next!.x - cx},${next!.z - cz}`);
+  }
+  assert.equal(
+    scholarDirs.size,
+    3,
+    `Distant unserved house (8 tiles away) must not override rotating intersection branching, got ${[...scholarDirs].join(' | ')}`,
+  );
+
+  // 3. Local emergency fire test: burning building 3 tiles down Left arm (inside 4-tile sightline) attracts prefect on all seeds
+  const nearFire = placeBuilding(br, 'house', cx - 3, cz - 1).building!;
+  nearFire.houseTier = 2;
+  nearFire.residents = 12;
+  nearFire.onFire = true;
+
+  for (let seed = 0; seed < 3; seed++) {
+    const next = chooseNextRoadTile(br, {
+      id: `fire_prefect_${seed}`,
+      role: 'prefect',
+      x: cx,
+      z: cz,
+      targetX: cx,
+      targetZ: cz,
+      prevX: cx,
+      prevZ: cz + 1,
+      homeBuildingId: null,
+      speed: 1.8,
+      stepsRemaining: 28,
+      visitedTiles: [tileIndex(cx, cz + 1, br.gridSize), tileIndex(cx, cz, br.gridSize)],
+      patrolSeed: seed,
+      hp: 45,
+      maxHp: 45,
+      attack: 8,
+      attackCooldown: 0,
+      state: 'roaming',
+    });
+    assert.deepEqual(
+      next,
+      { x: cx - 1, z: cz },
+      `Prefect (seed ${seed}) must rush toward nearby active fire within 4-tile sightline`,
+    );
+  }
+});
+
+test('Toggleable roadblocks: opening lets service walkers and labor seekers pass, closing blocks them again, and save/load preserves state', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 40000;
+  const y0 = 12;
+  clearGrassPatch(s, 10, y0, 26, 8);
+  for (let x = 12; x <= 30; x++) {
+    assert.equal(placeBuilding(s, 'road', x, y0 + 4).ok, true);
+  }
+
+  // House west of roadblock, roadblock at x=20, workplace east of roadblock at x=24
+  const house = placeBuilding(s, 'house', 14, y0 + 3).building!;
+  house.houseTier = 4;
+  house.residents = 30;
+  house.foodStock = 60;
+  house.foodTypes = ['bread'];
+
+  const rb = placeBuilding(s, 'roadblock', 20, y0 + 4).building!;
+  assert.ok(!rb.roadblockOpen, 'Newly placed roadblock must start closed');
+
+  const shop = placeBuilding(s, 'pottery_workshop', 24, y0 + 2).building!;
+  assert.equal(toggleRoadblock(s, shop.id), null, 'toggleRoadblock must return null for non-roadblock buildings');
+
+  const prefectAtGate: WalkerEntity = {
+    id: 'test_pref_rb',
+    role: 'prefect',
+    x: 19,
+    z: y0 + 4,
+    targetX: 19,
+    targetZ: y0 + 4,
+    prevX: 18,
+    prevZ: y0 + 4,
+    homeBuildingId: null,
+    speed: 1.8,
+    stepsRemaining: 28,
+    visitedTiles: [tileIndex(18, y0 + 4, s.gridSize), tileIndex(19, y0 + 4, s.gridSize)],
+    hp: 45,
+    maxHp: 45,
+    attack: 8,
+    attackCooldown: 0,
+    state: 'roaming',
+  };
+
+  // Closed roadblock turns back prefect and blocks labor seekers
+  assert.deepEqual(
+    chooseNextRoadTile(s, prefectAtGate),
+    { x: 18, z: y0 + 4 },
+    'Closed roadblock must turn back patrolling prefect',
+  );
+  for (let i = 0; i < 200; i++) stepSimulation(s, 0.05);
+  assert.equal(shop.hasLaborAccess, false, 'Closed roadblock must block labor_seeker from reaching housing');
+  assert.equal(shop.workers, 0, 'Workplace behind closed roadblock must stay unstaffed');
+
+  // Open roadblock: prefect steps onto it, laborSeekerCooldown resets to 0, seeker walks through and staffs shop
+  assert.equal(toggleRoadblock(s, rb.id), true, 'toggleRoadblock should open a closed roadblock');
+  assert.equal(rb.roadblockOpen, true);
+  assert.equal(shop.laborSeekerCooldown, 0, 'Opening roadblock must wake waiting unstaffed workplaces');
+  assert.deepEqual(
+    chooseNextRoadTile(s, prefectAtGate),
+    { x: 20, z: y0 + 4 },
+    'Open roadblock must let patrolling prefect pass through',
+  );
+  for (let i = 0; i < 260 && !shop.hasLaborAccess; i++) stepSimulation(s, 0.05);
+  assert.equal(shop.hasLaborAccess, true, 'Opening roadblock must allow labor_seeker to reach housing');
+  assert.ok(shop.workers > 0, 'Workplace behind open roadblock must gain workers');
+
+  // Save/load preserves roadblockOpen === true
+  const { json } = exportSaveFileJson(s, 'roadblock-open-test');
+  const loaded = importSaveFileJson(json)!;
+  const loadedRb = loaded.buildings.find((b) => b.id === rb.id)!;
+  assert.equal(loadedRb.roadblockOpen, true, 'Save/load must preserve roadblockOpen === true');
+
+  // Close roadblock again: prefect turns back once more
+  assert.equal(toggleRoadblock(s, rb.id), false, 'toggleRoadblock should close an open roadblock');
+  assert.equal(rb.roadblockOpen, false);
+  assert.deepEqual(
+    chooseNextRoadTile(s, prefectAtGate),
+    { x: 18, z: y0 + 4 },
+    'Re-closed roadblock must turn back patrolling prefect again',
+  );
 });
 
 

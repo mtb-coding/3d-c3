@@ -37,17 +37,33 @@ const AUDIO_MUTED_KEY = 'aurelia_audio_muted_v1';
 const AUDIO_VOLUME_KEY = 'aurelia_audio_volume_v1';
 const DEFAULT_VOLUME = 0.75;
 
-const AMBIENT_GAIN = 0.095;
-const AMBIENT_TARGET_RMS = 0.35;
-const MUSIC_GAIN = 0.34;
-const MUSIC_STEP_MS = 1350;
+const AMBIENT_GAIN = 0.13;
+const AMBIENT_GUST_DEPTH = 0.075;
+const AMBIENT_TARGET_RMS = 0.30;
+const MUSIC_GAIN = 0.68;
+const MUSIC_STEP_MS = 900;
 
 // D Dorian / Aeolian Roman pastoral scale
 const LYRE_MELODY: (number | null)[] = [
-  293.66, null, 440.0, null, 392.0, 349.23, 329.63, null,
-  293.66, null, 329.63, null, 349.23, null, 261.63, null,
-  293.66, 349.23, 440.0, null, 523.25, null, 440.0, 392.0,
-  349.23, null, 329.63, null, 293.66, null, null, null,
+  293.66, 349.23, 440.0, null, 392.0, 349.23, 329.63, null,
+  329.63, 392.0, 440.0, 392.0, 349.23, 329.63, 261.63, null,
+  349.23, 440.0, 523.25, null, 587.33, 523.25, 440.0, 392.0,
+  329.63, 392.0, 440.0, 349.23, 329.63, 293.66, null, null,
+];
+
+const LYRE_HARMONY: (number | null)[] = [
+  null, 220.0, null, 293.66, null, 220.0, null, 261.63,
+  null, 196.0, null, 261.63, null, 196.0, null, 220.0,
+  null, 261.63, null, 349.23, null, 261.63, null, 220.0,
+  null, 220.0, null, 196.0, null, 220.0, 146.83, null,
+];
+
+// 4-bar modal fifth drones: Dm -> C -> F -> Am
+const LYRE_DRONES: [number, number][] = [
+  [146.83, 220.0],
+  [130.81, 196.0],
+  [174.61, 261.63],
+  [110.0, 164.81],
 ];
 
 function clamp(value: number, min: number, max: number): number {
@@ -137,10 +153,10 @@ export function computeNextCityAmbienceDelayMs(
   visibleEligibleCount: number,
   rng: () => number = Math.random,
 ): number {
-  if (visibleEligibleCount <= 0) return 4500;
-  if (visibleEligibleCount <= 3) return 8000 + rng() * 6000;
-  if (visibleEligibleCount <= 15) return 5500 + rng() * 5000;
-  return CITY_AMBIENCE_MIN_DELAY_MS + rng() * 3700;
+  if (visibleEligibleCount <= 0) return 3500;
+  if (visibleEligibleCount <= 3) return 6000 + rng() * 4000;
+  if (visibleEligibleCount <= 15) return 4500 + rng() * 3500;
+  return CITY_AMBIENCE_MIN_DELAY_MS + rng() * 2700;
 }
 
 export function pickAmbientCityCue(
@@ -150,7 +166,7 @@ export function pickAmbientCityCue(
   nowMs: number,
   rng: () => number = Math.random,
 ): { cue: AmbientCityCue | null; visibleEligibleCount: number } {
-  const halfSpan = viewport ? Math.max(6, viewport.span * 0.85) : Infinity;
+  const halfSpan = viewport ? Math.max(10, viewport.span * 1.15) : Infinity;
   const groups = new Map<
     BuildingAmbienceVoice,
     { count: number; nearest: BuildingEntity; nearestDist: number }
@@ -215,11 +231,11 @@ export function pickAmbientCityCue(
     }
   }
 
-  let proximityGain = 0.75;
+  let proximityGain = 0.85;
   let pan = 0;
   if (viewport) {
-    const zoomFactor = clamp(1 - Math.max(0, viewport.span - 14) / 65, 0.42, 1);
-    const distFactor = clamp(1 - (chosen.nearestDist / halfSpan) * 0.45, 0.45, 1);
+    const zoomFactor = clamp(1 - Math.max(0, viewport.span - 16) / 70, 0.58, 1);
+    const distFactor = clamp(1 - (chosen.nearestDist / halfSpan) * 0.35, 0.62, 1);
     proximityGain = zoomFactor * distFactor;
     const halfSize = ((chosen.nearest.size ?? BUILDINGS[chosen.nearest.type]?.footprint ?? 1) - 1) * 0.5;
     const bx = chosen.nearest.x + halfSize;
@@ -277,8 +293,13 @@ class RomanAudioEngine {
   private masterGainCtx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private ambientSource: AudioBufferSourceNode | null = null;
+  private ambientHighpass: BiquadFilterNode | null = null;
   private ambientFilter: BiquadFilterNode | null = null;
   private ambientGain: GainNode | null = null;
+  private ambientPitchLfo: OscillatorNode | null = null;
+  private ambientPitchLfoGain: GainNode | null = null;
+  private ambientGustLfo: OscillatorNode | null = null;
+  private ambientGustLfoGain: GainNode | null = null;
   private ambientWanted = false;
   private musicGain: GainNode | null = null;
   private musicTimerId: ReturnType<typeof setInterval> | null = null;
@@ -505,17 +526,38 @@ class RomanAudioEngine {
   }
 
   private createSeamlessWindBuffer(ctx: AudioContext): AudioBuffer {
-    const len = ctx.sampleRate * 4;
-    const fadeLen = Math.min(Math.floor(ctx.sampleRate * 0.25), Math.floor(len / 4));
+    const len = ctx.sampleRate * 6;
+    const fadeLen = Math.min(Math.floor(ctx.sampleRate * 0.35), Math.floor(len / 4));
     const totalLen = len + fadeLen;
     const raw = new Float32Array(totalLen);
-    let last = 0;
-    let sumSq = 0;
+    // Paul Kellet 7-state pink noise filter for airy wind texture without sub-bass rumble
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    let b4 = 0;
+    let b5 = 0;
+    let b6 = 0;
+    let sum = 0;
     for (let i = 0; i < totalLen; i++) {
       const white = Math.random() * 2 - 1;
-      last = (last + 0.032 * white) / 1.032;
-      raw[i] = last;
-      if (i < len) sumSq += last * last;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      const pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+      b6 = white * 0.115926;
+      raw[i] = pink;
+      if (i < len) sum += pink;
+    }
+    const mean = sum / len;
+    let sumSq = 0;
+    for (let i = 0; i < totalLen; i++) {
+      const centered = raw[i] - mean;
+      raw[i] = centered;
+      if (i < len) sumSq += centered * centered;
     }
     const rms = Math.sqrt(sumSq / len) || 1;
     const norm = AMBIENT_TARGET_RMS / rms;
@@ -525,16 +567,23 @@ class RomanAudioEngine {
     for (let i = 0; i < len; i++) {
       data[i] = Math.max(-0.98, Math.min(0.98, raw[i] * norm));
     }
-    // Crossfade the extra tail smoothly into the opening samples so looping is click-free
+    // Equal-power crossfade the extra tail into the opening samples so looping is click-free
     for (let i = 0; i < fadeLen; i++) {
-      const w = i / fadeLen;
+      const a = (i / fadeLen) * Math.PI * 0.5;
       const tailSample = Math.max(-0.98, Math.min(0.98, raw[len + i] * norm));
-      data[i] = data[i] * w + tailSample * (1 - w);
+      data[i] = data[i] * Math.sin(a) + tailSample * Math.cos(a);
     }
     return buf;
   }
 
-  private playLyreNote(ctx: AudioContext, dest: AudioNode, freq: number, dur: number, level: number): void {
+  private playLyreNote(
+    ctx: AudioContext,
+    dest: AudioNode,
+    freq: number,
+    dur: number,
+    level: number,
+    attack = 0.014,
+  ): void {
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
@@ -548,11 +597,15 @@ class RomanAudioEngine {
     osc2.frequency.setValueAtTime(freq * 2, now);
 
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1900, now);
+    filter.frequency.setValueAtTime(Math.min(3400, freq * 6.5), now);
+    if (typeof filter.frequency.exponentialRampToValueAtTime === 'function') {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(650, freq * 2.1), now + dur * 0.85);
+    }
 
-    overtoneGain.gain.setValueAtTime(0.22, now);
+    overtoneGain.gain.setValueAtTime(0.26, now);
     noteGain.gain.setValueAtTime(0.0001, now);
-    noteGain.gain.linearRampToValueAtTime(level, now + 0.012);
+    noteGain.gain.linearRampToValueAtTime(level, now + attack);
+    noteGain.gain.exponentialRampToValueAtTime(Math.max(0.0002, level * 0.36), now + dur * 0.45);
     noteGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
 
     osc.connect(filter);
@@ -584,15 +637,19 @@ class RomanAudioEngine {
     this.musicStep = (this.musicStep + 1) % LYRE_MELODY.length;
 
     try {
-      // Gentle pastoral fifth drone alternating every 8 steps (D3/A3 -> C3/G3)
+      // 4-bar modal fifth drone alternating every 8 steps (Dm -> C -> F -> Am)
       if (step % 8 === 0) {
-        const useC = (step / 8) % 2 === 1;
-        this.playLyreNote(ctx, dest, useC ? 130.81 : 146.83, 5.2, 0.085);
-        this.playLyreNote(ctx, dest, useC ? 196.0 : 220.0, 4.8, 0.055);
+        const [rootFreq, fifthFreq] = LYRE_DRONES[Math.floor(step / 8) % LYRE_DRONES.length];
+        this.playLyreNote(ctx, dest, rootFreq, 6.8, 0.22, 0.09);
+        this.playLyreNote(ctx, dest, fifthFreq, 6.2, 0.15, 0.09);
       }
       const freq = LYRE_MELODY[step];
       if (freq !== null) {
-        this.playLyreNote(ctx, dest, freq, 1.9, 0.14);
+        this.playLyreNote(ctx, dest, freq, 2.4, 0.38);
+      }
+      const harmonyFreq = LYRE_HARMONY[step];
+      if (harmonyFreq !== null) {
+        this.playLyreNote(ctx, dest, harmonyFreq, 2.0, 0.21, 0.016);
       }
     } catch {
       // Ignore transient scheduling errors
@@ -602,31 +659,69 @@ class RomanAudioEngine {
   private startAmbientNodes(ctx: AudioContext): void {
     if (this.muted || this.ambientSource) return;
     try {
+      const now = ctx.currentTime;
       const out = this.ensureOutputNode(ctx);
       const buf = this.createSeamlessWindBuffer(ctx);
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.loop = true;
 
+      // High-pass removes sub-bass rumble; bandpass shapes an airy Mediterranean breeze
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.setValueAtTime(360, now);
+      if (highpass.Q && typeof highpass.Q.setValueAtTime === 'function') {
+        highpass.Q.setValueAtTime(0.7, now);
+      }
+
       const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(560, ctx.currentTime);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(780, now);
+      if (filter.Q && typeof filter.Q.setValueAtTime === 'function') {
+        filter.Q.setValueAtTime(1.6, now);
+      }
 
       const gain = ctx.createGain();
-      gain.gain.setValueAtTime(AMBIENT_GAIN, ctx.currentTime);
+      gain.gain.setValueAtTime(AMBIENT_GAIN, now);
 
-      src.connect(filter);
+      src.connect(highpass);
+      highpass.connect(filter);
       filter.connect(gain);
       gain.connect(out);
-      src.start();
+      src.start(now);
+
+      // Slow LFO sweeps bandpass center (500 Hz <-> 1060 Hz)
+      const pitchLfo = ctx.createOscillator();
+      const pitchLfoGain = ctx.createGain();
+      pitchLfo.type = 'sine';
+      pitchLfo.frequency.setValueAtTime(0.095, now);
+      pitchLfoGain.gain.setValueAtTime(280, now);
+      pitchLfo.connect(pitchLfoGain);
+      pitchLfoGain.connect(filter.frequency);
+      pitchLfo.start(now);
+
+      // Slow gust LFO gently swells breeze volume (0.055 <-> 0.205)
+      const gustLfo = ctx.createOscillator();
+      const gustLfoGain = ctx.createGain();
+      gustLfo.type = 'sine';
+      gustLfo.frequency.setValueAtTime(0.061, now);
+      gustLfoGain.gain.setValueAtTime(AMBIENT_GUST_DEPTH, now);
+      gustLfo.connect(gustLfoGain);
+      gustLfoGain.connect(gain.gain);
+      gustLfo.start(now);
 
       this.ambientSource = src;
+      this.ambientHighpass = highpass;
       this.ambientFilter = filter;
       this.ambientGain = gain;
+      this.ambientPitchLfo = pitchLfo;
+      this.ambientPitchLfoGain = pitchLfoGain;
+      this.ambientGustLfo = gustLfo;
+      this.ambientGustLfoGain = gustLfoGain;
 
       // Soft procedural Roman cithara (lyre) & drone ambient music bed
       const musicBus = ctx.createGain();
-      musicBus.gain.setValueAtTime(MUSIC_GAIN, ctx.currentTime);
+      musicBus.gain.setValueAtTime(MUSIC_GAIN, now);
       musicBus.connect(out);
       this.musicGain = musicBus;
       this.tickMusic();
@@ -653,6 +748,32 @@ class RomanAudioEngine {
       globalThis.clearInterval(this.musicTimerId);
       this.musicTimerId = null;
     }
+    if (this.ambientPitchLfo) {
+      try {
+        this.ambientPitchLfo.stop();
+      } catch {
+        // already stopped
+      }
+      safeDisconnect(this.ambientPitchLfo);
+      this.ambientPitchLfo = null;
+    }
+    if (this.ambientPitchLfoGain) {
+      safeDisconnect(this.ambientPitchLfoGain);
+      this.ambientPitchLfoGain = null;
+    }
+    if (this.ambientGustLfo) {
+      try {
+        this.ambientGustLfo.stop();
+      } catch {
+        // already stopped
+      }
+      safeDisconnect(this.ambientGustLfo);
+      this.ambientGustLfo = null;
+    }
+    if (this.ambientGustLfoGain) {
+      safeDisconnect(this.ambientGustLfoGain);
+      this.ambientGustLfoGain = null;
+    }
     if (this.ambientSource) {
       try {
         this.ambientSource.stop();
@@ -661,6 +782,10 @@ class RomanAudioEngine {
       }
       safeDisconnect(this.ambientSource);
       this.ambientSource = null;
+    }
+    if (this.ambientHighpass) {
+      safeDisconnect(this.ambientHighpass);
+      this.ambientHighpass = null;
     }
     if (this.ambientFilter) {
       safeDisconnect(this.ambientFilter);
@@ -687,14 +812,43 @@ class RomanAudioEngine {
     }
     if (typeof ctx.createBuffer !== 'function') return null;
     try {
-      const len = Math.max(1024, Math.floor(ctx.sampleRate * 0.6));
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      let last = 0;
+      const len = Math.max(1024, Math.floor(ctx.sampleRate * 0.7));
+      const raw = new Float32Array(len);
+      // Paul Kellet pink noise so bandpass swells carry balanced mid/high energy
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      let b3 = 0;
+      let b4 = 0;
+      let b5 = 0;
+      let b6 = 0;
+      let sum = 0;
       for (let i = 0; i < len; i++) {
         const white = Math.random() * 2 - 1;
-        last = (last + 0.08 * white) / 1.08;
-        data[i] = Math.max(-0.98, Math.min(0.98, last * 2.4));
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        const pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+        b6 = white * 0.115926;
+        raw[i] = pink;
+        sum += pink;
+      }
+      const mean = sum / len;
+      let sumSq = 0;
+      for (let i = 0; i < len; i++) {
+        const c = raw[i] - mean;
+        raw[i] = c;
+        sumSq += c * c;
+      }
+      const rms = Math.sqrt(sumSq / len) || 1;
+      const norm = 0.45 / rms;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = Math.max(-0.98, Math.min(0.98, raw[i] * norm));
       }
       this.cachedAmbienceNoiseBuffer = buf;
       this.cachedAmbienceNoiseCtx = ctx;
@@ -711,11 +865,11 @@ class RomanAudioEngine {
     if (this.muted) return;
     this.runWithContext((ctx, out) => {
       const now = ctx.currentTime;
-      const intensity = clamp(opts?.intensity ?? 0.8, 0.15, 1.0);
+      const intensity = clamp(opts?.intensity ?? 0.85, 0.15, 1.0);
       const pan = clamp(opts?.pan ?? 0, -0.55, 0.55);
 
       const cueGain = ctx.createGain();
-      cueGain.gain.setValueAtTime(0.45 * intensity, now);
+      cueGain.gain.setValueAtTime(0.95 * intensity, now);
       let panner: StereoPannerNode | null = null;
       if (typeof ctx.createStereoPanner === 'function' && Math.abs(pan) > 0.02) {
         try {
@@ -766,6 +920,8 @@ class RomanAudioEngine {
         }
         gain.gain.setValueAtTime(0.0001, st);
         gain.gain.linearRampToValueAtTime(peak, st + attack);
+        const mid = st + attack + Math.max(0.01, (dur - attack) * 0.52);
+        gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.38), mid);
         gain.gain.exponentialRampToValueAtTime(0.0001, st + dur);
 
         const cleanup: { disconnect?: () => void }[] = [osc, gain];
@@ -821,36 +977,39 @@ class RomanAudioEngine {
           };
         }
         src.start(st);
-        src.stop(st + Math.min(dur + 0.03, 0.59));
+        src.stop(st + Math.min(dur + 0.03, 0.69));
         return true;
       };
 
       switch (voice) {
         case 'theater': {
-          // 3 soft plucked harp notes + brief distant applause hush
+          // 3 plucked harp notes + distant applause swell
           const notes = Math.random() < 0.5 ? [293.66, 349.23, 440.0] : [440.0, 349.23, 293.66];
           notes.forEach((f, i) => {
-            scheduleTone('triangle', f, null, i * 0.19, 0.52, 0.18, 0.012, 1800, i === notes.length - 1);
+            scheduleTone('triangle', f, null, i * 0.18, 0.58, 0.26, 0.012, 2200, i === notes.length - 1);
           });
-          scheduleNoiseSwell(0.28, 0.42, 700, 0.11, 0.08);
+          scheduleNoiseSwell(0.24, 0.52, 950, 0.24, 0.09);
           break;
         }
         case 'arena': {
-          // Distant stadium crowd swell + muted low brass horn fifth
-          scheduleNoiseSwell(0, 0.55, 480, 0.18, 0.12);
-          scheduleTone('sawtooth', 196.0, null, 0.08, 0.65, 0.11, 0.1, 560, false);
-          scheduleTone('sawtooth', 293.66, null, 0.08, 0.72, 0.09, 0.1, 560, true);
+          // Stadium cheer swell + brass fifth
+          scheduleNoiseSwell(0, 0.64, 680, 0.30, 0.12);
+          scheduleTone('sawtooth', 293.66, null, 0.06, 0.72, 0.22, 0.09, 1150, false);
+          scheduleTone('sawtooth', 440.0, null, 0.06, 0.78, 0.18, 0.09, 1150, true);
           break;
         }
         case 'lion': {
-          // Distant resonant feline growl
-          scheduleTone('sawtooth', 98, 66, 0, 0.48, 0.18, 0.08, 240, true);
+          // Resonant feline roar + breath swell
+          scheduleNoiseSwell(0.02, 0.52, 320, 0.20, 0.09);
+          scheduleTone('sawtooth', 145, 88, 0, 0.54, 0.28, 0.06, 560, false);
+          scheduleTone('sawtooth', 290, 165, 0, 0.50, 0.16, 0.06, 560, true);
           break;
         }
         case 'temple': {
-          // Serene bronze chime with soft harmonic shimmer
-          scheduleTone('triangle', 783.99, null, 0, 0.95, 0.08, 0.015, 2200, false);
-          scheduleTone('sine', 523.25, null, 0, 1.25, 0.18, 0.015, 2200, true);
+          // Resonant bronze bell with harmonic shimmer
+          scheduleTone('sine', 1046.5, null, 0, 0.75, 0.10, 0.012, 3000, false);
+          scheduleTone('triangle', 783.99, null, 0, 1.05, 0.16, 0.012, 2600, false);
+          scheduleTone('sine', 523.25, null, 0, 1.4, 0.28, 0.014, 2400, true);
           break;
         }
         case 'forge': {
@@ -858,65 +1017,67 @@ class RomanAudioEngine {
           const hits = Math.random() < 0.5 ? 2 : 3;
           for (let i = 0; i < hits; i++) {
             const off = i * 0.26;
-            scheduleTone('sine', 2040 + (i % 2) * 80, 1980, off, 0.13, 0.09, 0.005);
-            scheduleTone('triangle', 1260 + (i % 2) * 45, 1210, off, 0.15, 0.16, 0.005, undefined, i === hits - 1);
+            scheduleTone('sine', 2360 + (i % 2) * 80, 2280, off, 0.16, 0.16, 0.005);
+            scheduleTone('triangle', 1180 + (i % 2) * 45, 1140, off, 0.18, 0.26, 0.005, undefined, i === hits - 1);
           }
           break;
         }
         case 'workshop': {
-          // 3 soft woody mallet/craft knocks
+          // 3 crisp woody mallet/craft knocks
           for (let i = 0; i < 3; i++) {
-            scheduleTone('triangle', 340 + (i % 2) * 28, 190, i * 0.19, 0.085, 0.2, 0.006, 900, i === 2);
+            const off = i * 0.19;
+            scheduleTone('triangle', 880 + (i % 2) * 40, 520, off, 0.075, 0.14, 0.005, 1800, false);
+            scheduleTone('triangle', 420 + (i % 2) * 32, 230, off, 0.11, 0.28, 0.006, 1300, i === 2);
           }
           break;
         }
         case 'education': {
-          // Gentle two-note academic bell
-          scheduleTone('sine', 659.25, null, 0, 0.55, 0.15, 0.012);
-          scheduleTone('sine', 493.88, null, 0.24, 0.75, 0.16, 0.012, undefined, true);
+          // Clear two-note school bell
+          scheduleTone('sine', 659.25, null, 0, 0.65, 0.25, 0.012);
+          scheduleTone('sine', 493.88, null, 0.24, 0.85, 0.26, 0.012, undefined, true);
           break;
         }
         case 'fort': {
-          // Soft tympanum double drum tap + quiet distant brass note
-          scheduleTone('sine', 118, 64, 0, 0.18, 0.22, 0.008);
-          scheduleTone('sine', 112, 62, 0.22, 0.2, 0.24, 0.008);
-          scheduleTone('sawtooth', 293.66, null, 0.26, 0.52, 0.09, 0.07, 620, true);
+          // Marching double drum + distant brass bugle
+          scheduleTone('sine', 155, 78, 0, 0.19, 0.30, 0.008);
+          scheduleTone('sine', 145, 74, 0.22, 0.21, 0.30, 0.008);
+          scheduleTone('sawtooth', 392.0, 523.25, 0.26, 0.62, 0.22, 0.06, 1350, true);
           break;
         }
         case 'market': {
-          // Airy bazaar bustle + delicate coin/bell ping
-          scheduleNoiseSwell(0, 0.38, 650, 0.12, 0.09);
-          scheduleTone('sine', 1180, null, 0.12, 0.16, 0.11, 0.006);
-          scheduleTone('sine', 1560, null, 0.19, 0.22, 0.1, 0.006, undefined, true);
+          // Airy bazaar bustle + bright coin clink
+          scheduleNoiseSwell(0, 0.48, 850, 0.22, 0.09);
+          scheduleTone('sine', 1320, null, 0.12, 0.2, 0.22, 0.006);
+          scheduleTone('sine', 1760, null, 0.19, 0.26, 0.20, 0.006, undefined, true);
           break;
         }
         case 'water': {
-          // 3 sparkling water droplets + soft trickle
-          scheduleNoiseSwell(0, 0.45, 1400, 0.09, 0.08);
-          scheduleTone('sine', 820, 1180, 0, 0.085, 0.11, 0.008);
-          scheduleTone('sine', 1020, 1420, 0.14, 0.08, 0.1, 0.008);
-          scheduleTone('sine', 760, 1060, 0.28, 0.09, 0.11, 0.008, undefined, true);
+          // Fountain splash + 3 sparkling water droplets
+          scheduleNoiseSwell(0, 0.56, 1500, 0.22, 0.08);
+          scheduleTone('sine', 900, 1350, 0, 0.095, 0.20, 0.008);
+          scheduleTone('sine', 1100, 1580, 0.14, 0.095, 0.20, 0.008);
+          scheduleTone('sine', 840, 1240, 0.28, 0.1, 0.20, 0.008, undefined, true);
           break;
         }
         case 'harbor': {
-          // Resonant bronze ship's bell + whisper-quiet gull glide
-          scheduleTone('sine', 880, null, 0, 0.72, 0.06, 0.012);
-          scheduleTone('sine', 1620, 1180, 0.35, 0.32, 0.045, 0.04);
-          scheduleTone('sine', 440, null, 0, 1.1, 0.18, 0.014, undefined, true);
+          // Resonant bronze ship's bell + gull glide
+          scheduleTone('sine', 880, null, 0, 0.8, 0.14, 0.012);
+          scheduleTone('sine', 1850, 1320, 0.32, 0.36, 0.13, 0.04);
+          scheduleTone('sine', 440, null, 0, 1.2, 0.28, 0.014, undefined, true);
           break;
         }
         case 'farm': {
-          // Delicate countryside 2-chirp birdsong
-          scheduleTone('sine', 2150, 2620, 0, 0.075, 0.085, 0.01);
-          scheduleTone('sine', 2620, 2080, 0.075, 0.085, 0.075, 0.008);
-          scheduleTone('sine', 2180, 2580, 0.23, 0.075, 0.08, 0.01);
-          scheduleTone('sine', 2580, 2120, 0.305, 0.09, 0.07, 0.008, undefined, true);
+          // Countryside twin birdsong chirps
+          scheduleTone('sine', 2150, 2780, 0, 0.095, 0.18, 0.01);
+          scheduleTone('sine', 2780, 2180, 0.095, 0.095, 0.16, 0.008);
+          scheduleTone('sine', 2180, 2760, 0.26, 0.095, 0.18, 0.01);
+          scheduleTone('sine', 2760, 2180, 0.355, 0.105, 0.16, 0.008, undefined, true);
           break;
         }
         case 'medical': {
-          // Subtle double ceramic/bronze ping
-          scheduleTone('sine', 1380, null, 0, 0.24, 0.1, 0.008);
-          scheduleTone('sine', 1680, null, 0.16, 0.28, 0.11, 0.008, undefined, true);
+          // Clear double ceramic/bronze chime
+          scheduleTone('sine', 1280, null, 0, 0.28, 0.20, 0.008);
+          scheduleTone('sine', 1640, null, 0.16, 0.34, 0.22, 0.008, undefined, true);
           break;
         }
       }
@@ -1055,6 +1216,46 @@ class RomanAudioEngine {
       };
       osc.start(now);
       osc.stop(now + 0.17);
+    });
+  }
+
+  playRoadblockToggle(open: boolean): void {
+    this.markForegroundSfx();
+    this.runWithContext((ctx, out) => {
+      const now = ctx.currentTime;
+      const boomOsc = ctx.createOscillator();
+      const boomGain = ctx.createGain();
+      boomOsc.type = 'triangle';
+      boomOsc.frequency.setValueAtTime(open ? 210 : 310, now);
+      boomOsc.frequency.exponentialRampToValueAtTime(open ? 350 : 140, now + 0.14);
+      boomGain.gain.setValueAtTime(0.18, now);
+      boomGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+      boomOsc.connect(boomGain);
+      boomGain.connect(out);
+      boomOsc.onended = () => {
+        safeDisconnect(boomOsc);
+        safeDisconnect(boomGain);
+      };
+      boomOsc.start(now);
+      boomOsc.stop(now + 0.18);
+
+      const latchOsc = ctx.createOscillator();
+      const latchGain = ctx.createGain();
+      latchOsc.type = 'sine';
+      const latchStart = now + 0.11;
+      latchOsc.frequency.setValueAtTime(open ? 640 : 150, latchStart);
+      latchOsc.frequency.exponentialRampToValueAtTime(open ? 820 : 95, latchStart + 0.055);
+      latchGain.gain.setValueAtTime(0.0001, now);
+      latchGain.gain.setValueAtTime(0.14, latchStart);
+      latchGain.gain.exponentialRampToValueAtTime(0.001, latchStart + 0.07);
+      latchOsc.connect(latchGain);
+      latchGain.connect(out);
+      latchOsc.onended = () => {
+        safeDisconnect(latchOsc);
+        safeDisconnect(latchGain);
+      };
+      latchOsc.start(latchStart);
+      latchOsc.stop(latchStart + 0.08);
     });
   }
 

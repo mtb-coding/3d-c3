@@ -13,6 +13,7 @@ import {
 import {
   audioEngine,
   computeNextCityAmbienceDelayMs,
+  getBuildingAmbienceVoice,
   pickAmbientCityCue,
   type BuildingAmbienceVoice,
 } from './game/audio';
@@ -50,6 +51,7 @@ import {
   setTradePolicy,
   stepSimulation,
   toggleEdict,
+  toggleRoadblock,
   triggerRaidWave,
   type SaveSlotId,
 } from './game/simulation';
@@ -273,6 +275,16 @@ export default function App() {
       if (tool === 'inspect') {
         setSelectedWalkerId(null);
         setSelectedTile({ x, z });
+        const tile = st.tiles[tileIndex(x, z, st.gridSize)];
+        const b = tile?.buildingId ? st.buildings.find((item) => item.id === tile.buildingId) : null;
+        if (b) {
+          audioEngine.unlock();
+          const voice = getBuildingAmbienceVoice(b);
+          if (voice && !audioEngine.muted) {
+            audioEngine.playBuildingAmbience(voice, { intensity: 0.95, pan: 0 });
+            cityAmbienceRef.current.lastPlayedByVoice.set(voice, Date.now());
+          }
+        }
         return;
       }
 
@@ -454,7 +466,7 @@ export default function App() {
           const wallMs = Date.now();
           const amb = cityAmbienceRef.current;
           if (amb.nextCueAtMs === 0) {
-            amb.nextCueAtMs = wallMs + 3500 + Math.random() * 2500;
+            amb.nextCueAtMs = wallMs + 1800 + Math.random() * 1600;
           } else if (wallMs >= amb.nextCueAtMs) {
             if (!audioEngine.canPlayCityAmbience(wallMs)) {
               amb.nextCueAtMs = wallMs + 1400;
@@ -905,6 +917,14 @@ export default function App() {
               }}
               onSetStorageOrder={(buildingId: string, res: ResourceId, order: StorageOrder) => {
                 if (setStorageOrder(st, buildingId, res, order)) {
+                  refreshHud();
+                }
+              }}
+              onToggleRoadblock={(buildingId) => {
+                const nextOpen = toggleRoadblock(st, buildingId);
+                if (nextOpen !== null) {
+                  audioEngine.playRoadblockToggle(nextOpen);
+                  showToast(nextOpen ? 'Roadblock opened' : 'Roadblock closed');
                   refreshHud();
                 }
               }}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Check, Droplets, Flame, MessageSquareQuote, Shield, Wrench, X } from 'lucide-react';
+import { AlertTriangle, Check, Droplets, Flame, Lock, MessageSquareQuote, Shield, Unlock, Wrench, X } from 'lucide-react';
 import { BUILDINGS, FOOD_RESOURCES, GOD_TEMPLATES, HOUSING_TIERS, RESOURCE_LIST, RESOURCES } from '../game/catalog';
 import {
   getBuildingLogisticsInfo,
@@ -22,6 +22,7 @@ interface TileInspectorProps {
   onDemolish: (x: number, z: number) => void;
   onDedicateTemple: (buildingId: string, godId: GodId) => void;
   onSetStorageOrder: (buildingId: string, resource: ResourceId, order: StorageOrder) => void;
+  onToggleRoadblock: (buildingId: string) => void;
 }
 
 const STORAGE_ORDER_CYCLE: StorageOrder[] = ['accept', 'get', 'refuse', 'empty'];
@@ -64,6 +65,7 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
   onDemolish,
   onDedicateTemple,
   onSetStorageOrder,
+  onToggleRoadblock,
 }) => {
   if (selectedWalkerId) {
     const walker = state.walkers.find((w) => w.id === selectedWalkerId && !w.koTimer);
@@ -208,6 +210,12 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                 const roadOptional = ROAD_OPTIONAL_WORKPLACES.has(building.type);
                 const missingRoad = !roadOptional && !building.roadConnected;
                 const missingLabor = !roadOptional && !building.hasLaborAccess;
+                const seekingLabor =
+                  !missingRoad &&
+                  missingLabor &&
+                  state.walkers.some(
+                    (w) => w.role === 'labor_seeker' && w.homeBuildingId === building.id && !w.koTimer,
+                  );
                 const eff = building.laborEfficiency ?? 1;
                 const effPct = Math.round(eff * 100);
                 const dist = building.laborDistance ?? 0;
@@ -217,18 +225,22 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                       <span className="text-[#b7aa94]">Employees</span>
                       <span
                         className={
-                          missingRoad || missingLabor || (roadOptional && building.workers === 0)
-                            ? 'text-[#e0665e] font-semibold'
-                            : building.workers < def.workersRequired
-                              ? 'text-[#e4bc69] font-medium'
-                              : 'text-[#7ac479] font-medium'
+                          seekingLabor
+                            ? 'text-[#e4bc69] font-medium'
+                            : missingRoad || missingLabor || (roadOptional && building.workers === 0)
+                              ? 'text-[#e0665e] font-semibold'
+                              : building.workers < def.workersRequired
+                                ? 'text-[#e4bc69] font-medium'
+                                : 'text-[#7ac479] font-medium'
                         }
                       >
                         {missingRoad
                           ? 'No Road'
-                          : missingLabor
-                            ? 'No Labor Access'
-                            : `${building.workers} / ${def.workersRequired}`}
+                          : seekingLabor
+                            ? 'Seeking Workers…'
+                            : missingLabor
+                              ? 'No Labor Access'
+                              : `${building.workers} / ${def.workersRequired}`}
                       </span>
                     </div>
                     {!roadOptional && !missingRoad && !missingLabor && (
@@ -471,6 +483,49 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {building.type === 'roadblock' && (
+                <div className="bg-[#16120e] border border-[#c89d4a]/25 rounded-sm p-2.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-[11px] font-mono-num">
+                    <span className="text-[#b7aa94]">Gate Status</span>
+                    <span
+                      data-testid="roadblock-status"
+                      className={`font-semibold ${
+                        building.roadblockOpen ? 'text-[#7ac479]' : 'text-[#e4bc69]'
+                      }`}
+                    >
+                      {building.roadblockOpen ? 'Open — Passing' : 'Closed — Blocking'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#a89a82] leading-snug">
+                    {building.roadblockOpen
+                      ? 'Gate is raised — service patrols and labor seekers pass freely.'
+                      : 'Gate is lowered — turns back service patrols and labor seekers; carts & military pass.'}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="roadblock-toggle-btn"
+                    onClick={() => onToggleRoadblock(building.id)}
+                    className={`w-full py-1.5 px-2.5 rounded-sm text-xs font-medium flex items-center justify-center gap-1.5 border cursor-pointer transition-colors ${
+                      building.roadblockOpen
+                        ? 'bg-[#3a2b14] hover:bg-[#4d391b] text-[#f3dfb0] border-[#c89d4a]/50'
+                        : 'bg-[#1f3622] hover:bg-[#2a4a2e] text-[#d5f0d4] border-[#7ac479]/50'
+                    }`}
+                  >
+                    {building.roadblockOpen ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                        Close Roadblock
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                        Open Roadblock
+                      </>
+                    )}
+                  </button>
                 </div>
               )}
 

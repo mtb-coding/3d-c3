@@ -43,7 +43,12 @@ function getTerrainFill(terrain: string, biome: string): string {
   }
 }
 
-function getBuildingFill(type: string, houseTier: number, onFire: boolean): string {
+function getBuildingFill(
+  type: string,
+  houseTier: number,
+  onFire: boolean,
+  roadblockOpen?: boolean,
+): string {
   if (onFire) return '#ff4e1c';
   switch (type) {
     case 'road':
@@ -57,7 +62,7 @@ function getBuildingFill(type: string, houseTier: number, onFire: boolean): stri
     case 'plaza':
       return '#d9ceb8';
     case 'roadblock':
-      return '#e0a938';
+      return roadblockOpen ? '#7ac479' : '#e0a938';
     case 'wall':
     case 'gatehouse':
     case 'watchtower':
@@ -138,10 +143,13 @@ export const Minimap: React.FC<MinimapProps> = ({ state, viewport, onPanTo }) =>
     }
 
     let fireCount = 0;
+    let openRoadblocks = 0;
     for (let i = 0; i < state.buildings.length; i++) {
-      if (state.buildings[i].onFire) fireCount++;
+      const b = state.buildings[i];
+      if (b.onFire) fireCount++;
+      if (b.type === 'roadblock' && b.roadblockOpen) openRoadblocks++;
     }
-    const baseSig = `${state.scenarioId}_${n}_${biome}_${state.buildings.length}_${fireCount}`;
+    const baseSig = `${state.scenarioId}_${n}_${biome}_${state.buildings.length}_${fireCount}_${openRoadblocks}`;
     const now = performance.now();
     if (baseSig !== baseSigRef.current || now - lastBaseDrawMsRef.current >= 1000) {
       baseSigRef.current = baseSig;
@@ -169,7 +177,9 @@ export const Minimap: React.FC<MinimapProps> = ({ state, viewport, onPanTo }) =>
             const tx = Math.min(n - 1, Math.floor((px / w) * n));
             const t = tiles[rowOff + tx];
             const b = t.buildingId ? byId.get(t.buildingId) : null;
-            const hex = b ? getBuildingFill(b.type, b.houseTier, b.onFire) : getTerrainFill(t.terrain, biome);
+            const hex = b
+              ? getBuildingFill(b.type, b.houseTier, b.onFire, b.roadblockOpen)
+              : getTerrainFill(t.terrain, biome);
             const [r, g, bl] = getRgb(hex);
             data[ptr++] = r;
             data[ptr++] = g;

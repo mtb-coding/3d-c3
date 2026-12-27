@@ -80,6 +80,7 @@ function resetEngine() {
     cachedAmbienceNoiseBuffer: unknown;
     cachedAmbienceNoiseCtx: unknown;
     lastForegroundSfxMs: number;
+    musicStep: number;
   };
   internal.ctx = null;
   internal.masterGain = null;
@@ -90,6 +91,7 @@ function resetEngine() {
   internal.cachedAmbienceNoiseBuffer = null;
   internal.cachedAmbienceNoiseCtx = null;
   internal.lastForegroundSfxMs = -Infinity;
+  internal.musicStep = 0;
 }
 
 function restoreWindow() {
@@ -114,9 +116,12 @@ function createMockAudioContext(opts?: {
     filtersDisconnected: 0,
     gainsDisconnected: 0,
     oscillatorsStarted: 0,
+    oscillatorsStopped: 0,
     oscillatorsDisconnected: 0,
     oscillatorStartTimes: [] as number[],
+    filtersCreated: [] as { type: string; frequency: number }[],
     gainValues: [] as number[],
+    gainRampPeaks: [] as number[],
     panValues: [] as number[],
     pannersDisconnected: 0,
     buffersCreated: [] as Float32Array[],
@@ -197,14 +202,28 @@ function createMockAudioContext(opts?: {
       return node;
     }
     createBiquadFilter() {
-      return {
-        type: 'lowpass',
-        frequency: { setValueAtTime: () => {} },
+      const rec = { type: 'lowpass', frequency: 0 };
+      stats.filtersCreated.push(rec);
+      const node = {
+        get type() {
+          return rec.type;
+        },
+        set type(val: string) {
+          rec.type = val;
+        },
+        Q: { setValueAtTime: () => {} },
+        frequency: {
+          setValueAtTime: (val: number) => {
+            rec.frequency = val;
+          },
+          exponentialRampToValueAtTime: () => {},
+        },
         connect: () => {},
         disconnect: () => {
           stats.filtersDisconnected++;
         },
       };
+      return node;
     }
     createGain() {
       return {
@@ -212,7 +231,9 @@ function createMockAudioContext(opts?: {
           setValueAtTime: (val: number) => {
             stats.gainValues.push(val);
           },
-          linearRampToValueAtTime: () => {},
+          linearRampToValueAtTime: (val: number) => {
+            stats.gainRampPeaks.push(val);
+          },
           exponentialRampToValueAtTime: () => {},
         },
         connect: () => {},
@@ -237,7 +258,9 @@ function createMockAudioContext(opts?: {
           stats.oscillatorsStarted++;
           stats.oscillatorStartTimes.push(when ?? this.currentTime);
         },
-        stop: () => {},
+        stop: () => {
+          stats.oscillatorsStopped++;
+        },
       };
       return node;
     }
@@ -386,38 +409,67 @@ describe('RomanAudioEngine', () => {
     audioEngine.stopAmbient();
   });
 
-  it('builds a seamless wind ambient buffer at an audible RMS level', () => {
+  it('builds a seamless modulated pink-noise breeze and audible Roman music mix', () => {
     const { MockAudioContext, stats } = createMockAudioContext({ initialState: 'running' });
     (globalThis as Record<string, unknown>).window = { AudioContext: MockAudioContext };
 
     audioEngine.startAmbient();
     assert.ok(stats.buffersCreated.length >= 1, 'Expected ambient wind buffer to be created');
     const windBuf = stats.buffersCreated[0];
-    assert.equal(windBuf.length, 48000 * 4);
+    assert.equal(windBuf.length, 48000 * 6);
 
-    // Check loop seam continuity matches normal interior brown-noise step size (no pop/discontinuity)
+    // Check loop seam continuity matches normal interior pink-noise step size (no pop/discontinuity)
     let maxInteriorStep = 0;
-    for (let i = 1; i < windBuf.length; i++) {
-      const step = Math.abs(windBuf[i] - windBuf[i - 1]);
-      if (step > maxInteriorStep) maxInteriorStep = step;
+    let sum = 0;
+    let sumSq = 0;
+    for (let i = 0; i < windBuf.length; i++) {
+      const sample = windBuf[i];
+      sum += sample;
+      sumSq += sample * sample;
+      if (i > 0) {
+        const step = Math.abs(sample - windBuf[i - 1]);
+        if (step > maxInteriorStep) maxInteriorStep = step;
+      }
     }
+    const mean = sum / windBuf.length;
+    assert.ok(Math.abs(mean) < 0.02, `Expected near-zero DC offset (<0.02), got ${mean.toFixed(4)}`);
+
     const seamDelta = Math.abs(windBuf[windBuf.length - 1] - windBuf[0]);
     assert.ok(
-      seamDelta <= Math.max(0.05, maxInteriorStep * 1.25),
-      `Expected seamless loop boundary (<= ${Math.max(0.05, maxInteriorStep * 1.25).toFixed(4)}), got ${seamDelta.toFixed(4)}`,
+      seamDelta <= Math.max(0.08, maxInteriorStep * 1.25),
+      `Expected seamless loop boundary (<= ${Math.max(0.08, maxInteriorStep * 1.25).toFixed(4)}), got ${seamDelta.toFixed(4)}`,
     );
 
-    // Compute RMS output level after ambientGain (0.095)
-    let sumSq = 0;
-    for (let i = 0; i < windBuf.length; i++) sumSq += windBuf[i] * windBuf[i];
     const bufRms = Math.sqrt(sumSq / windBuf.length);
-    const outDbFs = 20 * Math.log10(bufRms * 0.095);
     assert.ok(
-      outDbFs >= -36 && outDbFs <= -22,
-      `Expected audible ambient RMS between -36 and -22 dBFS, got ${outDbFs.toFixed(1)} dBFS`,
+      bufRms >= 0.25 && bufRms <= 0.35,
+      `Expected normalized pink-noise RMS near 0.30, got ${bufRms.toFixed(3)}`,
     );
 
+    // Wind chain must use highpass + bandpass filters (no sub-bass lowpass rumble)
+    const hpFilter = stats.filtersCreated.find((f) => f.type === 'highpass');
+    const bpFilter = stats.filtersCreated.find((f) => f.type === 'bandpass');
+    assert.ok(hpFilter && hpFilter.frequency >= 300, 'Expected highpass filter >= 300 Hz to cut rumble');
+    assert.ok(
+      bpFilter && bpFilter.frequency >= 500 && bpFilter.frequency <= 1000,
+      'Expected bandpass filter between 500 and 1000 Hz for airy breeze',
+    );
+
+    // Music bus and melody peak levels should sit clearly above the gentle breeze
+    assert.ok(
+      stats.gainValues.some((v) => v >= 0.6 && v < 0.75),
+      `Expected music bus gain >= 0.6, got ${stats.gainValues.join(',')}`,
+    );
+    assert.ok(
+      stats.gainRampPeaks.some((v) => v >= 0.3),
+      `Expected melody note peak ramp >= 0.3, got ${stats.gainRampPeaks.join(',')}`,
+    );
+
+    const stopsBefore = stats.oscillatorsStopped;
+    const discBefore = stats.oscillatorsDisconnected;
     audioEngine.stopAmbient();
+    assert.ok(stats.oscillatorsStopped - stopsBefore >= 2, 'Expected both wind LFO oscillators to stop');
+    assert.ok(stats.oscillatorsDisconnected - discBefore >= 2, 'Expected both wind LFO oscillators to disconnect');
   });
 
   it('maps active non-residential buildings to distinct ambience voices and excludes silent structures', () => {
@@ -463,14 +515,14 @@ describe('RomanAudioEngine', () => {
   });
 
   it('rate-limits city ambience delay across small and massive cities', () => {
-    assert.equal(computeNextCityAmbienceDelayMs(0, () => 0.5), 4500);
-    assert.equal(computeNextCityAmbienceDelayMs(2, () => 0), 8000);
-    assert.equal(computeNextCityAmbienceDelayMs(2, () => 1), 14000);
-    assert.equal(computeNextCityAmbienceDelayMs(10, () => 0), 5500);
-    assert.equal(computeNextCityAmbienceDelayMs(10, () => 1), 10500);
+    assert.equal(computeNextCityAmbienceDelayMs(0, () => 0.5), 3500);
+    assert.equal(computeNextCityAmbienceDelayMs(2, () => 0), 6000);
+    assert.equal(computeNextCityAmbienceDelayMs(2, () => 1), 10000);
+    assert.equal(computeNextCityAmbienceDelayMs(10, () => 0), 4500);
+    assert.equal(computeNextCityAmbienceDelayMs(10, () => 1), 8000);
     assert.equal(computeNextCityAmbienceDelayMs(500, () => 0), CITY_AMBIENCE_MIN_DELAY_MS);
     assert.ok(computeNextCityAmbienceDelayMs(500, () => 0.5) >= CITY_AMBIENCE_MIN_DELAY_MS);
-    assert.equal(computeNextCityAmbienceDelayMs(500, () => 1), CITY_AMBIENCE_MIN_DELAY_MS + 3700);
+    assert.equal(computeNextCityAmbienceDelayMs(500, () => 1), CITY_AMBIENCE_MIN_DELAY_MS + 2700);
   });
 
   it('selects visible cues with per-voice cooldowns, sqrt weighting, proximity attenuation, and stereo pan', () => {
@@ -545,11 +597,21 @@ describe('RomanAudioEngine', () => {
       'medical',
     ];
     const oscBefore = stats.oscillatorsStarted;
+    const gainsBefore = stats.gainValues.length;
+    const rampsBefore = stats.gainRampPeaks.length;
     for (let i = 0; i < voices.length; i++) {
       audioEngine.playBuildingAmbience(voices[i], { intensity: 0.7, pan: i % 2 === 0 ? 0.35 : -0.35 });
     }
     assert.ok(stats.oscillatorsStarted - oscBefore >= voices.length, 'Every ambience voice must schedule oscillators');
     assert.ok(stats.panValues.some((p) => p > 0) && stats.panValues.some((p) => p < 0), 'Stereo panner should apply pan');
+    assert.ok(
+      stats.gainValues.slice(gainsBefore).some((v) => v >= 0.6 && v <= 0.7),
+      'Building ambience cueGain at intensity 0.7 should be ~0.665 (0.95 * 0.7)',
+    );
+    assert.ok(
+      stats.gainRampPeaks.slice(rampsBefore).some((v) => v >= 0.25),
+      'Building ambience voices should ramp tones to >= 0.25 peak',
+    );
 
     // Foreground SFX suppresses city ambience briefly
     const nowMs = Date.now();
@@ -563,5 +625,33 @@ describe('RomanAudioEngine', () => {
     audioEngine.playBuildingAmbience('temple', { intensity: 1, pan: 0 });
     assert.equal(stats.oscillatorsStarted, oscMuted, 'Muted engine must not schedule building ambience');
     assert.equal(audioEngine.canPlayCityAmbience(nowMs + 5000), false);
+  });
+
+  it('plays roadblock open and close toggle SFX cleanly and skips when muted', () => {
+    const { MockAudioContext, stats } = createMockAudioContext({ initialState: 'running' });
+    (globalThis as Record<string, unknown>).window = { AudioContext: MockAudioContext };
+
+    audioEngine.setMuted(false);
+    const oscBefore = stats.oscillatorsStarted;
+    const gainsBefore = stats.gainValues.length;
+    audioEngine.playRoadblockToggle(true);
+    audioEngine.playRoadblockToggle(false);
+    assert.equal(
+      stats.oscillatorsStarted - oscBefore,
+      4,
+      'Open and close roadblock cues should each schedule a boom and latch oscillator',
+    );
+    assert.ok(
+      stats.gainValues.slice(gainsBefore).some((v) => v >= 0.14),
+      'Roadblock toggle SFX should schedule audible gain peaks',
+    );
+
+    audioEngine.setMuted(true);
+    const oscMuted = stats.oscillatorsStarted;
+    assert.doesNotThrow(() => {
+      audioEngine.playRoadblockToggle(true);
+      audioEngine.playRoadblockToggle(false);
+    });
+    assert.equal(stats.oscillatorsStarted, oscMuted, 'Muted engine must not schedule roadblock toggle SFX');
   });
 });

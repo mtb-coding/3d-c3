@@ -291,6 +291,12 @@ function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<string, 
   return mask;
 }
 
+const ROADBLOCK_OPEN_ANGLE = Math.PI * 0.44;
+
+function easeCubicInOut(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
 export class RomanSceneController {
   private container: HTMLElement;
   private callbacks: SceneCallbacks;
@@ -353,6 +359,7 @@ export class RomanSceneController {
         venueLions: THREE.Object3D[];
         venueChariots: THREE.Object3D[];
         venueCrowd: THREE.Object3D[];
+        roadblockArm: THREE.Object3D | null;
       };
       type: BuildingType;
       x: number;
@@ -2528,6 +2535,14 @@ export class RomanSceneController {
           this.animatedBuildings.delete(b.id);
         }
 
+        const roadblockArm = dynamicGroup?.getObjectByName('roadblockArm') ?? null;
+        if (roadblockArm) {
+          const prevProg = existing?.animRefs.roadblockArm?.userData?.animProgress as number | undefined;
+          const initProg = prevProg !== undefined ? prevProg : b.roadblockOpen ? 1 : 0;
+          roadblockArm.userData.animProgress = initProg;
+          roadblockArm.rotation.z = easeCubicInOut(initProg) * ROADBLOCK_OPEN_ANGLE;
+        }
+
         const animRefs = {
           waterJet: dynamicGroup?.getObjectByName('waterJet') ?? null,
           smokePuff: dynamicGroup?.getObjectByName('smokePuff') ?? null,
@@ -2544,6 +2559,7 @@ export class RomanSceneController {
           venueLions,
           venueChariots,
           venueCrowd,
+          roadblockArm,
         };
 
         let chunk = this.staticChunks.get(chunkKey);
@@ -3832,6 +3848,16 @@ export class RomanSceneController {
 
       const b = this.buildingStateMap.get(id);
       if (b) {
+        if (ar.roadblockArm) {
+          const target = b.roadblockOpen ? 1 : 0;
+          let prog = (ar.roadblockArm.userData.animProgress as number | undefined) ?? target;
+          if (prog !== target) {
+            const step = Math.min(0.1, wallDt) / 0.38;
+            prog = target > prog ? Math.min(1, prog + step) : Math.max(0, prog - step);
+            ar.roadblockArm.userData.animProgress = prog;
+            ar.roadblockArm.rotation.z = easeCubicInOut(prog) * ROADBLOCK_OPEN_ANGLE;
+          }
+        }
         const def = BUILDINGS[b.type];
         const staffRatio = def.workersRequired > 0 ? b.workers / def.workersRequired : 1;
         const employed = staffRatio > 0.15 && !b.onFire;

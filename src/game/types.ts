@@ -220,6 +220,7 @@ export interface BuildingEntity {
   roadConnected?: boolean;
   hasLaborAccess?: boolean;
   laborAccessTimer?: number;
+  laborSeekerCooldown?: number;
   laborDistance?: number; // shortest road-network steps to populated housing
   laborEfficiency?: number; // 0.35..1.00 efficiency scaled by road distance to workers
   watered?: boolean; // true for river-fed reservoirs, piped fountains, watered bathhouses
@@ -243,11 +244,14 @@ export interface BuildingEntity {
   inputBuffer: number;
   outputBuffer: number;
   walkerCooldown: number;
+  patrolSeq?: number;
   localInventory?: Partial<Record<ResourceId, number>>;
   storageOrders?: Partial<Record<ResourceId, StorageOrder>>;
   logisticsStatus?: BuildingLogisticsStatus;
   // Temple specific
   dedicatedGod?: GodId;
+  // Roadblock specific
+  roadblockOpen?: boolean; // false/undefined = closed (blocks service walkers), true = open (all walkers pass)
 }
 
 export type WalkerRole =
@@ -290,6 +294,8 @@ export interface WalkerEntity {
   speed: number;
   stepsRemaining: number;
   maxSteps?: number;
+  visitedTiles?: number[];
+  patrolSeed?: number;
   partySize?: number;
   carryingResource?: ResourceId;
   carryingAmount?: number;

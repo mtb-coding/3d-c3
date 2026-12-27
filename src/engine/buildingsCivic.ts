@@ -674,7 +674,7 @@ export function buildCivicBuildingMesh(
     }
 
     case 'roadblock': {
-      // Roman Toll & Walker Gate: dressed stone toll piers, iron-spiked timber crossbar, brazier & pennant
+      // Roman Toll & Walker Gate: dressed stone toll piers, hinged boom-gate arm, brazier & pennant
       g.add(box(S * 0.66, 0.09, S * 0.98, mat.roadStone, 0, 0.045, 0, false));
       // Twin dressed travertine toll piers
       for (const px of [-0.72, 0.72]) {
@@ -682,10 +682,22 @@ export function buildCivicBuildingMesh(
         g.add(box(0.34, 0.78, 0.36, mat.travertine, px, 0.62, 0));
         g.add(box(0.42, 0.12, 0.44, mat.marble, px, 1.05, 0));
       }
-      // Heavy timber toll barrier with crimson stripes & iron studs
-      g.add(box(1.48, 0.14, 0.12, mat.crimson, 0, 0.56, 0));
-      g.add(box(0.28, 0.15, 0.13, mat.clothCream, -0.34, 0.56, 0));
-      g.add(box(0.28, 0.15, 0.13, mat.clothCream, 0.34, 0.56, 0));
+      // Static bronze hinge bracket (left pier) & iron catch rest (right pier)
+      g.add(box(0.14, 0.22, 0.22, mat.bronze, -0.54, 0.58, 0));
+      g.add(box(0.10, 0.14, 0.20, mat.ironMetal, 0.54, 0.52, 0));
+      // Hinged timber toll barrier arm pivoted at left pier bracket
+      const arm = new THREE.Group();
+      arm.name = 'roadblockArm';
+      arm.position.set(-0.54, 0.58, 0);
+      const axle = cyl(0.055, 0.055, 0.26, 8, mat.ironMetal, 0, 0, 0);
+      axle.rotation.x = Math.PI / 2;
+      arm.add(axle);
+      arm.add(box(0.24, 0.16, 0.14, mat.timberDark, -0.10, 0, 0));
+      arm.add(box(1.16, 0.14, 0.11, mat.crimson, 0.56, 0, 0));
+      arm.add(box(0.24, 0.15, 0.125, mat.clothCream, 0.28, 0, 0));
+      arm.add(box(0.24, 0.15, 0.125, mat.clothCream, 0.82, 0, 0));
+      arm.add(box(0.08, 0.15, 0.13, mat.ironMetal, 1.12, 0, 0));
+      g.add(arm);
       // Bronze toll lantern & crimson pennant
       addBrazier(g, mat, -0.72, 1.1, 0, 0.65);
       addBanner(g, mat, 0.72, 1.1, 0, 0.82, mat.crimson);

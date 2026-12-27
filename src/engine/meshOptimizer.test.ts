@@ -124,6 +124,14 @@ describe('Spatial chunk mesh optimizer', () => {
     const thData = extractBuildingRenderData(theater);
     assert.ok(thData.dynamicGroup?.getObjectByName('venueShow')?.getObjectByName('venueActors'));
     disposeStaticBuckets(thData.staticBuckets);
+
+    const roadblock = createBuildingMesh('roadblock', mat, 1, undefined, 0, 0, 1);
+    const rbData = extractBuildingRenderData(roadblock);
+    assert.ok(rbData.staticBuckets.length >= 1, 'roadblock should retain static pier/road buckets');
+    const rbArm = rbData.dynamicGroup?.getObjectByName('roadblockArm');
+    assert.ok(rbArm, 'roadblockArm must be preserved in dynamicGroup');
+    assert.ok(Math.abs(rbArm.position.x - -0.54) < 1e-4 && Math.abs(rbArm.position.y - 0.58) < 1e-4, 'roadblockArm pivot must stay at left pier hinge');
+    disposeStaticBuckets(rbData.staticBuckets);
   });
 
   it('merges 12 buildings into a single spatial chunk with valid bounding spheres', () => {
