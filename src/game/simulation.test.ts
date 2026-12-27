@@ -19,14 +19,17 @@ import {
   exportSaveFileJson,
   findHarborWaterRoute,
   fulfillEmperorRequest,
+  getAdjacentLowTierDesirabilityPenalty,
   getBuildingLogisticsInfo,
   getCityAlerts,
   getGovernorRankIndex,
+  getHouseCoverage,
   getHouseDowngradeRisks,
   getHouseMaxResidents,
   getMaxLaborWalkSteps,
   getNextCareerScenarioId,
   getNextHouseRequirements,
+  ULTRA_LOW_HOUSING_MAX_TIER,
   holdFestival,
   HOUSE_DOWNGRADE_CASCADE_SEC,
   HOUSE_DOWNGRADE_GRACE_SEC,
@@ -4777,6 +4780,109 @@ test('Toggleable roadblocks: opening lets service walkers and labor seekers pass
     'Re-closed roadblock must turn back patrolling prefect again',
   );
 });
+
+test('Ultra-low-tier housing applies relative negative desirability impact on directly adjacent higher-tier housing', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 50000;
+  clearGrassPatch(s, 12, 12, 16, 16);
+  for (let x = 14; x <= 24; x++) {
+    assert.equal(placeBuilding(s, 'road', x, 20).ok, true);
+  }
+
+  // Place a central house and adjacent neighbors
+  const mainHouse = placeBuilding(s, 'house', 18, 19).building!;
+  const adjLeft = placeBuilding(s, 'house', 17, 19).building!;
+  const adjDiag = placeBuilding(s, 'house', 19, 18).building!;
+  const farTent = placeBuilding(s, 'house', 21, 19).building!; // 2 tiles away (not directly adjacent)
+
+  // Vacant lots (tier 0) must not penalize higher-tier neighbors
+  mainHouse.houseTier = 6;
+  adjLeft.houseTier = 0;
+  adjDiag.houseTier = 0;
+  farTent.houseTier = 1;
+  assert.deepEqual(
+    getAdjacentLowTierDesirabilityPenalty(s, mainHouse),
+    { penalty: 0, neighborCount: 0 },
+    'Vacant lots and non-adjacent tents (2+ tiles away) must incur zero penalty',
+  );
+
+  // Equal-tier ultra-low housing does not penalize itself or peers of the same tier
+  mainHouse.houseTier = 1;
+  adjLeft.houseTier = 1;
+  adjDiag.houseTier = 1;
+  assert.equal(
+    getAdjacentLowTierDesirabilityPenalty(s, mainHouse).penalty,
+    0,
+    'Tier 1 Small Tent next to Tier 1 Small Tents must incur zero penalty',
+  );
+
+  // Pioneer Tent block (Tier 1 upgrading to Tier 2, minDesirability -10) is NOT deadlocked
+  const upgradeToT2Penalty = getAdjacentLowTierDesirabilityPenalty(s, mainHouse, 2).penalty;
+  assert.ok(
+    upgradeToT2Penalty > 0 && upgradeToT2Penalty < 10,
+    `Tier 2 next to 2 Small Tents should have modest relative penalty (<10), got ${upgradeToT2Penalty}`,
+  );
+
+  // Higher-tier housing takes progressively larger relative penalties from adjacent ultra-low tiers
+  mainHouse.houseTier = 5; // Small Casa
+  adjLeft.houseTier = 1; // Small Tent (gap 4)
+  adjDiag.houseTier = 0;
+  const casaVsTent = getAdjacentLowTierDesirabilityPenalty(s, mainHouse);
+  assert.equal(casaVsTent.neighborCount, 1);
+  assert.ok(casaVsTent.penalty >= 5, `Small Casa next to Small Tent should lose >= 5 appeal, got ${casaVsTent.penalty}`);
+
+  // Diagonal adjacency also counts, and Tier 1 Small Tent hurts more than Tier 3 Small Shack
+  adjDiag.houseTier = ULTRA_LOW_HOUSING_MAX_TIER; // Small Shack (tier 3)
+  const casaVsTentAndShack = getAdjacentLowTierDesirabilityPenalty(s, mainHouse);
+  assert.equal(casaVsTentAndShack.neighborCount, 2);
+  assert.ok(casaVsTentAndShack.penalty > casaVsTent.penalty);
+
+  adjLeft.houseTier = ULTRA_LOW_HOUSING_MAX_TIER + 1; // Tier 4 Large Shack is NOT ultra-low
+  adjDiag.houseTier = ULTRA_LOW_HOUSING_MAX_TIER + 1;
+  assert.equal(
+    getAdjacentLowTierDesirabilityPenalty(s, mainHouse).penalty,
+    0,
+    'Tier 4+ neighbors must not impose ultra-low-tier slum penalty',
+  );
+
+  // Tier 10 Villa suffers a much heavier penalty from an adjacent Small Tent than a Small Casa
+  mainHouse.houseTier = 10;
+  adjLeft.houseTier = 1;
+  adjDiag.houseTier = 0;
+  const villaVsTent = getAdjacentLowTierDesirabilityPenalty(s, mainHouse);
+  assert.ok(
+    villaVsTent.penalty > casaVsTent.penalty,
+    `Villa penalty (${villaVsTent.penalty}) must exceed Small Casa penalty (${casaVsTent.penalty}) next to a Small Tent`,
+  );
+
+  // Coverage, next-tier requirements, and downgrade risks all reflect the relative penalty
+  const tile = s.tiles[tileIndex(mainHouse.x, mainHouse.z, s.gridSize)];
+  tile.desirability = 28; // Normally enough for Tier 10 Small Villa (minDesirability 26)
+  const cov = getHouseCoverage(s, mainHouse);
+  assert.equal(cov.baseDesirability, 28);
+  assert.equal(cov.lowTierNeighborPenalty, villaVsTent.penalty);
+  assert.equal(cov.desirability, 28 - villaVsTent.penalty);
+
+  // With 2 adjacent Small Tents, Villa appeal drops well below minDesirability - 8 (18) and triggers downgrade risk
+  adjDiag.houseTier = 1;
+  const risks = getHouseDowngradeRisks(s, mainHouse);
+  assert.ok(
+    risks.some((r) => r.includes('Low appeal (nearby tents/shacks)')),
+    `Expected adjacent tents to trigger low appeal downgrade risk, got: ${risks.join(', ')}`,
+  );
+
+  // Next-tier requirement check blocks evolution when adjacent tent drags appeal below next.minDesirability
+  mainHouse.houseTier = 4; // Large Shack -> Small Casa needs Appeal 6+
+  adjLeft.houseTier = 1;
+  adjDiag.houseTier = 0;
+  tile.desirability = 8; // Base 8 >= 6, but Tier 5 vs Tier 1 penalty (-6) leaves effective appeal 2 < 6
+  const reqs = getNextHouseRequirements(s, mainHouse);
+  const appealCheck = reqs.checks.find((c) => c.label.startsWith('Appeal'));
+  assert.ok(appealCheck, 'Expected Appeal requirement check');
+  assert.equal(appealCheck!.met, false, 'Adjacent Small Tent must block Small Casa Appeal 6+ requirement');
+});
+
 
 
 

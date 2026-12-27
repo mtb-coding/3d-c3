@@ -70,6 +70,7 @@ function resetEngine() {
   audioEngine.stopAmbient();
   audioEngine.setMuted(false);
   audioEngine.setVolume(0.75);
+  audioEngine.setMusicVolume(0.75);
   const internal = audioEngine as unknown as {
     ctx: unknown;
     masterGain: unknown;
@@ -653,5 +654,69 @@ describe('RomanAudioEngine', () => {
       audioEngine.playRoadblockToggle(false);
     });
     assert.equal(stats.oscillatorsStarted, oscMuted, 'Muted engine must not schedule roadblock toggle SFX');
+  });
+
+  it('controls music volume independently from sound/ambience volume and persists both separately', () => {
+    const { MockAudioContext, stats } = createMockAudioContext({ initialState: 'running' });
+    const mockLs = createMockStorage();
+    (globalThis as Record<string, unknown>).window = {
+      AudioContext: MockAudioContext,
+      localStorage: mockLs.storage,
+    };
+
+    // Music volume updates and persists independently of sound volume
+    audioEngine.setVolume(0.5);
+    audioEngine.setMusicVolume(0.25);
+    assert.equal(audioEngine.getVolume(), 0.5);
+    assert.equal(audioEngine.getMusicVolume(), 0.25);
+    assert.equal(mockLs.map.get('aurelia_audio_volume_v1'), '0.500');
+    assert.equal(mockLs.map.get('aurelia_music_volume_v1'), '0.250');
+
+    // Music bus connects directly to limiter (not masterGain), so setting sound volume to 0 does not silence music
+    audioEngine.startAmbient();
+    const internal = audioEngine as unknown as {
+      masterGain: { gain: unknown } | null;
+      musicGain: { gain: unknown } | null;
+      tickMusic: () => void;
+    };
+    assert.ok(internal.masterGain && internal.musicGain, 'Both sound and music buses must exist');
+
+    const gainsBeforeSoundZero = stats.gainValues.length;
+    audioEngine.setVolume(0);
+    assert.equal(audioEngine.getVolume(), 0);
+    assert.equal(audioEngine.getMusicVolume(), 0.25, 'Zeroing sound must not change music volume');
+    assert.equal(audioEngine.canPlayCityAmbience(Date.now() + 5000), false, 'City ambience pauses when sound volume is 0');
+    assert.ok(stats.gainValues.slice(gainsBeforeSoundZero).includes(0), 'Sound bus gain should drop to 0');
+
+    const oscBeforeMusicTick = stats.oscillatorsStarted;
+    internal.tickMusic();
+    assert.ok(
+      stats.oscillatorsStarted > oscBeforeMusicTick,
+      'Music must keep playing even when sound volume is 0',
+    );
+
+    // Zeroing music volume silences music ticks while leaving sound/SFX audible
+    audioEngine.setVolume(0.8);
+    const gainsBeforeMusicZero = stats.gainValues.length;
+    audioEngine.setMusicVolume(0);
+    assert.equal(audioEngine.getMusicVolume(), 0);
+    assert.equal(audioEngine.getVolume(), 0.8, 'Zeroing music must not change sound volume');
+    assert.ok(stats.gainValues.slice(gainsBeforeMusicZero).includes(0), 'Music bus gain should drop to 0');
+
+    const oscMutedMusic = stats.oscillatorsStarted;
+    internal.tickMusic();
+    assert.equal(stats.oscillatorsStarted, oscMutedMusic, 'Music volume 0 must skip scheduling lyre notes');
+
+    audioEngine.playClick();
+    assert.equal(stats.oscillatorsStarted, oscMutedMusic + 1, 'SFX must still play when music volume is 0');
+
+    // Global mute silences both; raising music volume while muted unmutes cleanly
+    audioEngine.setMuted(true);
+    assert.equal(audioEngine.muted, true);
+    audioEngine.setMusicVolume(0.6);
+    assert.equal(audioEngine.muted, false, 'Raising music volume while muted should unmute');
+    assert.equal(audioEngine.getMusicVolume(), 0.6);
+
+    audioEngine.stopAmbient();
   });
 });

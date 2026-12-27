@@ -124,6 +124,8 @@ export default function App() {
   const [advisorTab, setAdvisorTab] = useState<AdvisorTab>('chief');
   const [muted, setMuted] = useState(() => audioEngine.muted);
   const [volume, setVolume] = useState(() => audioEngine.getVolume());
+  const [musicVolume, setMusicVolume] = useState(() => audioEngine.getMusicVolume());
+  const lastMusicVolumeRef = useRef(audioEngine.getMusicVolume() > 0 ? audioEngine.getMusicVolume() : 0.75);
   const lastClashMsRef = useRef(0);
   const viewportRef = useRef<CameraViewportInfo | null>(null);
   const cityAmbienceRef = useRef<{
@@ -652,6 +654,7 @@ export default function App() {
         audioEngine.setMuted(!audioEngine.muted);
         setMuted(audioEngine.muted);
         setVolume(audioEngine.getVolume());
+        setMusicVolume(audioEngine.getMusicVolume());
       } else if (e.code === 'KeyP') {
         st.screen = 'paused';
         refreshHud();
@@ -849,6 +852,7 @@ export default function App() {
             lightingMood={lightingMood}
             muted={muted}
             volume={volume}
+            musicVolume={musicVolume}
             onSetSpeed={(sp) => {
               audioEngine.playClick();
               st.speed = sp;
@@ -874,10 +878,28 @@ export default function App() {
               audioEngine.setMuted(!audioEngine.muted);
               setMuted(audioEngine.muted);
               setVolume(audioEngine.getVolume());
+              setMusicVolume(audioEngine.getMusicVolume());
             }}
             onChangeVolume={(v) => {
               audioEngine.setVolume(v);
               setVolume(audioEngine.getVolume());
+              setMuted(audioEngine.muted);
+            }}
+            onToggleMusicMute={() => {
+              if (audioEngine.muted || audioEngine.getMusicVolume() <= 0) {
+                const restored = lastMusicVolumeRef.current > 0 ? lastMusicVolumeRef.current : 0.75;
+                audioEngine.setMusicVolume(restored);
+              } else {
+                lastMusicVolumeRef.current = audioEngine.getMusicVolume();
+                audioEngine.setMusicVolume(0);
+              }
+              setMusicVolume(audioEngine.getMusicVolume());
+              setMuted(audioEngine.muted);
+            }}
+            onChangeMusicVolume={(v) => {
+              if (v > 0) lastMusicVolumeRef.current = v;
+              audioEngine.setMusicVolume(v);
+              setMusicVolume(audioEngine.getMusicVolume());
               setMuted(audioEngine.muted);
             }}
             onOpenPause={() => {
@@ -1131,6 +1153,37 @@ export default function App() {
             saveSlots={saveSlots}
             careerProfile={careerProfile}
             nextScenarioName={nextScenarioName}
+            muted={muted}
+            volume={volume}
+            musicVolume={musicVolume}
+            onToggleMute={() => {
+              audioEngine.setMuted(!audioEngine.muted);
+              setMuted(audioEngine.muted);
+              setVolume(audioEngine.getVolume());
+              setMusicVolume(audioEngine.getMusicVolume());
+            }}
+            onChangeVolume={(v) => {
+              audioEngine.setVolume(v);
+              setVolume(audioEngine.getVolume());
+              setMuted(audioEngine.muted);
+            }}
+            onToggleMusicMute={() => {
+              if (audioEngine.muted || audioEngine.getMusicVolume() <= 0) {
+                const restored = lastMusicVolumeRef.current > 0 ? lastMusicVolumeRef.current : 0.75;
+                audioEngine.setMusicVolume(restored);
+              } else {
+                lastMusicVolumeRef.current = audioEngine.getMusicVolume();
+                audioEngine.setMusicVolume(0);
+              }
+              setMusicVolume(audioEngine.getMusicVolume());
+              setMuted(audioEngine.muted);
+            }}
+            onChangeMusicVolume={(v) => {
+              if (v > 0) lastMusicVolumeRef.current = v;
+              audioEngine.setMusicVolume(v);
+              setMusicVolume(audioEngine.getMusicVolume());
+              setMuted(audioEngine.muted);
+            }}
             savedSlotMessage={savedSlotMessage}
             savedSlotIsError={savedSlotIsError}
             onResume={() => {

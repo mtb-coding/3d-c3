@@ -35,12 +35,14 @@ export interface AmbientCityCue {
 
 const AUDIO_MUTED_KEY = 'aurelia_audio_muted_v1';
 const AUDIO_VOLUME_KEY = 'aurelia_audio_volume_v1';
+const AUDIO_MUSIC_VOLUME_KEY = 'aurelia_music_volume_v1';
 const DEFAULT_VOLUME = 0.75;
+const DEFAULT_MUSIC_VOLUME = 0.75;
 
 const AMBIENT_GAIN = 0.13;
 const AMBIENT_GUST_DEPTH = 0.075;
 const AMBIENT_TARGET_RMS = 0.30;
-const MUSIC_GAIN = 0.68;
+const MUSIC_GAIN = 0.85;
 const MUSIC_STEP_MS = 900;
 
 // D Dorian / Aeolian Roman pastoral scale
@@ -70,8 +72,8 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function clampVolume(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_VOLUME;
+function clampVolume(value: number, fallback = DEFAULT_VOLUME): number {
+  if (!Number.isFinite(value)) return fallback;
   return clamp(value, 0, 1);
 }
 
@@ -313,6 +315,7 @@ class RomanAudioEngine {
   private resumeCtx: AudioContext | null = null;
   private pendingResumeCallbacks: (() => void)[] = [];
   private volume = DEFAULT_VOLUME;
+  private musicVolume = DEFAULT_MUSIC_VOLUME;
   public muted = false;
 
   constructor() {
@@ -321,12 +324,21 @@ class RomanAudioEngine {
     const savedVol = readStorage(AUDIO_VOLUME_KEY);
     if (savedVol !== null) {
       const parsed = Number(savedVol);
-      if (Number.isFinite(parsed)) this.volume = clampVolume(parsed);
+      if (Number.isFinite(parsed)) this.volume = clampVolume(parsed, DEFAULT_VOLUME);
+    }
+    const savedMusicVol = readStorage(AUDIO_MUSIC_VOLUME_KEY);
+    if (savedMusicVol !== null) {
+      const parsed = Number(savedMusicVol);
+      if (Number.isFinite(parsed)) this.musicVolume = clampVolume(parsed, DEFAULT_MUSIC_VOLUME);
     }
   }
 
   getVolume(): number {
     return this.volume;
+  }
+
+  getMusicVolume(): number {
+    return this.musicVolume;
   }
 
   isUnlocked(): boolean {
@@ -336,6 +348,7 @@ class RomanAudioEngine {
   canPlayCityAmbience(nowMs = Date.now()): boolean {
     return (
       !this.muted &&
+      this.volume > 0 &&
       this.isUnlocked() &&
       nowMs - this.lastForegroundSfxMs >= FOREGROUND_SFX_QUIET_MS
     );
@@ -399,6 +412,11 @@ class RomanAudioEngine {
       this.compressor = comp;
     }
     return this.masterGain;
+  }
+
+  private getLimiterDestination(ctx: AudioContext): AudioNode {
+    this.ensureOutputNode(ctx);
+    return this.compressor ?? ctx.destination;
   }
 
   private getShortNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
@@ -502,6 +520,9 @@ class RomanAudioEngine {
     if (this.ctx && this.masterGain && this.masterGainCtx === this.ctx) {
       this.masterGain.gain.setValueAtTime(nextMuted ? 0 : this.volume, this.ctx.currentTime);
     }
+    if (this.ctx && this.musicGain) {
+      this.musicGain.gain.setValueAtTime(nextMuted ? 0 : MUSIC_GAIN * this.musicVolume, this.ctx.currentTime);
+    }
     if (nextMuted) {
       this.stopAmbientNodes();
     } else {
@@ -513,7 +534,7 @@ class RomanAudioEngine {
   }
 
   setVolume(nextVolume: number): void {
-    const clamped = clampVolume(nextVolume);
+    const clamped = clampVolume(nextVolume, DEFAULT_VOLUME);
     this.volume = clamped;
     writeStorage(AUDIO_VOLUME_KEY, clamped.toFixed(3));
     if (clamped > 0 && this.muted) {
@@ -522,6 +543,22 @@ class RomanAudioEngine {
     }
     if (this.ctx && this.masterGain && this.masterGainCtx === this.ctx) {
       this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime);
+    }
+  }
+
+  setMusicVolume(nextVolume: number): void {
+    const clamped = clampVolume(nextVolume, DEFAULT_MUSIC_VOLUME);
+    this.musicVolume = clamped;
+    writeStorage(AUDIO_MUSIC_VOLUME_KEY, clamped.toFixed(3));
+    if (clamped > 0 && this.muted) {
+      this.setMuted(false);
+      return;
+    }
+    if (this.ctx && this.musicGain) {
+      this.musicGain.gain.setValueAtTime(this.muted ? 0 : MUSIC_GAIN * this.musicVolume, this.ctx.currentTime);
+    }
+    if (clamped > 0 && !this.muted && this.ambientWanted && !this.ambientSource) {
+      this.startAmbient();
     }
   }
 
@@ -629,7 +666,7 @@ class RomanAudioEngine {
   }
 
   private tickMusic(): void {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running' || !this.musicGain) return;
+    if (this.muted || this.musicVolume <= 0 || !this.ctx || this.ctx.state !== 'running' || !this.musicGain) return;
     if (typeof document !== 'undefined' && document.hidden) return;
     const ctx = this.ctx;
     const dest = this.musicGain;
@@ -719,10 +756,10 @@ class RomanAudioEngine {
       this.ambientGustLfo = gustLfo;
       this.ambientGustLfoGain = gustLfoGain;
 
-      // Soft procedural Roman cithara (lyre) & drone ambient music bed
+      // Soft procedural Roman cithara (lyre) & drone ambient music bed (independent of SFX/ambience volume)
       const musicBus = ctx.createGain();
-      musicBus.gain.setValueAtTime(MUSIC_GAIN, now);
-      musicBus.connect(out);
+      musicBus.gain.setValueAtTime(this.muted ? 0 : MUSIC_GAIN * this.musicVolume, now);
+      musicBus.connect(this.getLimiterDestination(ctx));
       this.musicGain = musicBus;
       this.tickMusic();
       this.musicTimerId = globalThis.setInterval(() => this.tickMusic(), MUSIC_STEP_MS);

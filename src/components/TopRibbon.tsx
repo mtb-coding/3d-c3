@@ -2,6 +2,7 @@ import React from 'react';
 import {
   CloudRain,
   Moon,
+  Music,
   Pause,
   Play,
   ShieldAlert,
@@ -20,12 +21,15 @@ interface TopRibbonProps {
   lightingMood: LightingMood;
   muted: boolean;
   volume: number;
+  musicVolume: number;
   onSetSpeed: (speed: 0 | 1 | 2 | 4) => void;
   onCycleLighting: () => void;
   onOpenAdvisors: () => void;
   onOpenTradeMap: () => void;
   onToggleMute: () => void;
   onChangeVolume: (volume: number) => void;
+  onToggleMusicMute: () => void;
+  onChangeMusicVolume: (volume: number) => void;
   onOpenPause: () => void;
 }
 
@@ -34,12 +38,15 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
   lightingMood,
   muted,
   volume,
+  musicVolume,
   onSetSpeed,
   onCycleLighting,
   onOpenAdvisors,
   onOpenTradeMap,
   onToggleMute,
   onChangeVolume,
+  onToggleMusicMute,
+  onChangeMusicVolume,
   onOpenPause,
 }) => {
   const activeHostiles = state.walkers.filter((w) => isHostileRole(w.role) && !w.koTimer).length;
@@ -222,12 +229,12 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
           )}
         </button>
 
-        <div className="flex items-center gap-1 c3-recess rounded-sm px-1 py-0.5">
+        <div className="flex items-center gap-1 c3-recess rounded-sm px-1.5 py-0.5" data-testid="audio-controls">
           <button
             type="button"
             tabIndex={-1}
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-            title={muted ? 'Unmute audio (M)' : 'Mute audio (M)'}
+            title={muted ? 'Unmute audio (M)' : 'Mute all audio (M)'}
             onClick={(e) => {
               onToggleMute();
               e.currentTarget.blur();
@@ -246,13 +253,52 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
             max={100}
             step={1}
             value={muted ? 0 : Math.round(volume * 100)}
-            aria-label="Master volume"
-            title={`Volume: ${muted ? 0 : Math.round(volume * 100)}%`}
+            aria-label="Sound volume"
+            data-testid="sound-volume-slider"
+            title={`Sound & Ambience: ${muted ? 0 : Math.round(volume * 100)}%`}
             tabIndex={-1}
             onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
             onPointerUp={(e) => e.currentTarget.blur()}
             onMouseUp={(e) => e.currentTarget.blur()}
-            className="w-14 h-1 accent-[#c89d4a] cursor-pointer hidden sm:block"
+            className="w-12 h-1 accent-[#c89d4a] cursor-pointer hidden sm:block"
+          />
+          <span className="w-px h-3.5 bg-[#c89d4a]/25 mx-0.5" aria-hidden="true" />
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={muted || musicVolume <= 0 ? 'Unmute music' : 'Mute music'}
+            data-testid="music-mute-btn"
+            title={
+              muted || musicVolume <= 0
+                ? 'Unmute music'
+                : `Mute music (${Math.round(musicVolume * 100)}%)`
+            }
+            onClick={(e) => {
+              onToggleMusicMute();
+              e.currentTarget.blur();
+            }}
+            className={`p-0.5 rounded-[2px] cursor-pointer transition-opacity ${
+              muted || musicVolume <= 0
+                ? 'text-[#8e806b] hover:text-[#d7cab4] opacity-70'
+                : 'text-[#e4bc69] hover:text-[#f5ebd6]'
+            }`}
+          >
+            <Music className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={muted ? 0 : Math.round(musicVolume * 100)}
+            aria-label="Music volume"
+            data-testid="music-volume-slider"
+            title={`Music: ${muted ? 0 : Math.round(musicVolume * 100)}%`}
+            tabIndex={-1}
+            onChange={(e) => onChangeMusicVolume(Number(e.target.value) / 100)}
+            onPointerUp={(e) => e.currentTarget.blur()}
+            onMouseUp={(e) => e.currentTarget.blur()}
+            className="w-12 h-1 accent-[#c89d4a] cursor-pointer hidden sm:block"
           />
         </div>
       </div>

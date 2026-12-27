@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Download, Trash2, Upload } from 'lucide-react';
+import { Download, Music, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
 import type { SaveSlotId } from '../game/simulation';
 import type { CareerProfile, GameState, SaveSlotMeta } from '../game/types';
 
@@ -8,6 +8,13 @@ interface StatusModalProps {
   saveSlots: SaveSlotMeta[];
   careerProfile?: CareerProfile;
   nextScenarioName?: string | null;
+  muted?: boolean;
+  volume?: number;
+  musicVolume?: number;
+  onToggleMute?: () => void;
+  onChangeVolume?: (volume: number) => void;
+  onToggleMusicMute?: () => void;
+  onChangeMusicVolume?: (volume: number) => void;
   onResume: () => void;
   onSaveSlot: (slotId: SaveSlotId) => void;
   onLoadSlot: (slotId: SaveSlotId) => void;
@@ -33,6 +40,13 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   saveSlots,
   careerProfile,
   nextScenarioName,
+  muted = false,
+  volume = 0.75,
+  musicVolume = 0.75,
+  onToggleMute,
+  onChangeVolume,
+  onToggleMusicMute,
+  onChangeMusicVolume,
   onResume,
   onSaveSlot,
   onLoadSlot,
@@ -96,6 +110,80 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Audio Mix Controls (Pause Menu — accessible on all viewports) */}
+        {state.screen === 'paused' && onChangeVolume && onChangeMusicVolume && (
+          <div className="bg-[#16120e] border border-[#c89d4a]/28 rounded p-3 flex flex-col gap-2" data-testid="pause-audio-controls">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-display font-semibold text-[#e4bc69] tracking-wide">Audio Mix</span>
+              {onToggleMute && (
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className="text-[11px] font-medium text-[#b7aa94] hover:text-[#f3ece1] cursor-pointer"
+                >
+                  {muted ? 'Unmute All' : 'Mute All'}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <label className="flex items-center gap-2 bg-[#1e1812] border border-[#c89d4a]/20 rounded px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+                  className="text-[#e4bc69] hover:text-[#f5ebd6] cursor-pointer shrink-0"
+                >
+                  {muted || volume <= 0 ? (
+                    <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+                <span className="text-[#d7cab4] w-11 shrink-0">Sound</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={muted ? 0 : Math.round(volume * 100)}
+                  aria-label="Pause sound volume"
+                  onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
+                  className="flex-1 min-w-0 h-1 accent-[#c89d4a] cursor-pointer"
+                />
+                <span className="font-mono-num text-[11px] text-[#b7aa94] w-8 text-right shrink-0">
+                  {muted ? 0 : Math.round(volume * 100)}%
+                </span>
+              </label>
+              <label className="flex items-center gap-2 bg-[#1e1812] border border-[#c89d4a]/20 rounded px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleMusicMute}
+                  aria-label={muted || musicVolume <= 0 ? 'Unmute music' : 'Mute music'}
+                  className={`cursor-pointer shrink-0 ${
+                    muted || musicVolume <= 0 ? 'text-[#8e806b]' : 'text-[#e4bc69] hover:text-[#f5ebd6]'
+                  }`}
+                >
+                  <Music className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <span className="text-[#d7cab4] w-11 shrink-0">Music</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={muted ? 0 : Math.round(musicVolume * 100)}
+                  aria-label="Pause music volume"
+                  onChange={(e) => onChangeMusicVolume(Number(e.target.value) / 100)}
+                  className="flex-1 min-w-0 h-1 accent-[#c89d4a] cursor-pointer"
+                />
+                <span className="font-mono-num text-[11px] text-[#b7aa94] w-8 text-right shrink-0">
+                  {muted ? 0 : Math.round(musicVolume * 100)}%
+                </span>
+              </label>
+            </div>
+          </div>
+        )}
 
         {/* Multi-Slot Save & Load Archives (Pause Menu) */}
         {state.screen === 'paused' && (

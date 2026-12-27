@@ -4,6 +4,7 @@ import { BUILDINGS, FOOD_RESOURCES, GOD_TEMPLATES, HOUSING_TIERS, RESOURCE_LIST,
 import {
   getBuildingLogisticsInfo,
   getGovernorRank,
+  getHouseCoverage,
   getHouseDowngradeRisks,
   getHouseMaxResidents,
   getNextHouseRequirements,
@@ -123,6 +124,9 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
     : null;
   const def = building ? BUILDINGS[building.type] : null;
   const isVacantLot = building?.type === 'house' && building.houseTier === 0;
+  const houseCov =
+    building?.type === 'house' && building.houseTier >= 1 ? getHouseCoverage(state, building) : null;
+  const effectiveDesirability = houseCov ? houseCov.desirability : tile.desirability;
   const houseNext =
     building?.type === 'house' && building.houseTier >= 1 ? getNextHouseRequirements(state, building) : null;
   const houseRisks =
@@ -191,15 +195,24 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
             <div className="text-[10px] text-[#a89a82] uppercase">Desirability</div>
             <div
               className={`text-xs font-semibold ${
-                tile.desirability >= 6
+                effectiveDesirability >= 6
                   ? 'text-[#7ac479]'
-                  : tile.desirability < 0
+                  : effectiveDesirability < 0
                     ? 'text-[#e0665e]'
                     : 'text-[#e4bc69]'
               }`}
             >
-              {tile.desirability >= 0 ? `+${tile.desirability}` : tile.desirability}
+              {effectiveDesirability >= 0 ? `+${effectiveDesirability}` : effectiveDesirability}
             </div>
+            {houseCov && houseCov.lowTierNeighborPenalty > 0 && (
+              <div
+                className="text-[10px] text-[#e0665e] leading-tight mt-0.5"
+                data-testid="low-tier-appeal-penalty"
+              >
+                -{houseCov.lowTierNeighborPenalty} nearby{' '}
+                {houseCov.lowTierNeighborCount === 1 ? 'tent/shack' : 'tents/shacks'}
+              </div>
+            )}
           </div>
         </div>
 

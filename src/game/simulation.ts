@@ -581,11 +581,76 @@ export function getServedGodsCount(state: GameState): number {
   return count;
 }
 
-export function getHouseCoverage(state: GameState, house: BuildingEntity) {
+export const ULTRA_LOW_HOUSING_MAX_TIER = 3;
+const MAX_LOW_TIER_NEIGHBOR_PENALTY = 30;
+
+/**
+ * Ultra-low-tier housing (Tiers 1–3: Small Tent, Large Tent, Small Shack)
+ * reduces desirability for directly adjacent higher-tier housing relative to
+ * the lower-tier neighbor, without penalizing equal or lower tiers.
+ */
+export function getAdjacentLowTierDesirabilityPenalty(
+  state: GameState,
+  house: BuildingEntity,
+  evalTier: number = house.houseTier,
+  buildingMap?: ReadonlyMap<string, BuildingEntity>,
+): { penalty: number; neighborCount: number } {
+  if (house.type !== 'house' || evalTier <= 1) {
+    return { penalty: 0, neighborCount: 0 };
+  }
+  const sz = house.size ?? 1;
+  const n = state.gridSize;
+  const seen = new Set<string>([house.id]);
+  let rawPenalty = 0;
+  let neighborCount = 0;
+
+  const minX = Math.max(0, house.x - 1);
+  const maxX = Math.min(n - 1, house.x + sz);
+  const minZ = Math.max(0, house.z - 1);
+  const maxZ = Math.min(n - 1, house.z + sz);
+
+  for (let tz = minZ; tz <= maxZ; tz++) {
+    for (let tx = minX; tx <= maxX; tx++) {
+      if (tx >= house.x && tx < house.x + sz && tz >= house.z && tz < house.z + sz) {
+        continue;
+      }
+      const bId = state.tiles[tileIndex(tx, tz, n)]?.buildingId;
+      if (!bId || seen.has(bId)) continue;
+      seen.add(bId);
+      const nb = buildingMap ? buildingMap.get(bId) : state.buildings.find((b) => b.id === bId);
+      if (
+        !nb ||
+        nb.type !== 'house' ||
+        nb.onFire ||
+        nb.houseTier < 1 ||
+        nb.houseTier > ULTRA_LOW_HOUSING_MAX_TIER ||
+        evalTier <= nb.houseTier
+      ) {
+        continue;
+      }
+      const gap = evalTier - nb.houseTier;
+      const tierWeight = nb.houseTier === 1 ? 1.5 : nb.houseTier === 2 ? 1.0 : 0.75;
+      rawPenalty += tierWeight * gap;
+      neighborCount += 1;
+    }
+  }
+
+  return {
+    penalty: Math.min(MAX_LOW_TIER_NEIGHBOR_PENALTY, Math.round(rawPenalty)),
+    neighborCount,
+  };
+}
+
+export function getHouseCoverage(
+  state: GameState,
+  house: BuildingEntity,
+  evalTier: number = house.houseTier,
+  buildingMap?: ReadonlyMap<string, BuildingEntity>,
+) {
   const sz = house.size ?? 1;
   const n = state.gridSize;
   let waterCoverage = 0;
-  let desirability = -999;
+  let baseDesirability = -999;
   let religionCoverage = false;
   let bathCoverage = false;
   let barberCoverage = false;
@@ -604,7 +669,7 @@ export function getHouseCoverage(state: GameState, house: BuildingEntity) {
       if (!inBounds(tx, tz, n)) continue;
       const t = state.tiles[tileIndex(tx, tz, n)];
       waterCoverage = Math.max(waterCoverage, t.waterCoverage);
-      desirability = Math.max(desirability, t.desirability);
+      baseDesirability = Math.max(baseDesirability, t.desirability);
       if (t.religionCoverage) religionCoverage = true;
       if (t.bathCoverage) bathCoverage = true;
       if (t.barberCoverage) barberCoverage = true;
@@ -617,10 +682,16 @@ export function getHouseCoverage(state: GameState, house: BuildingEntity) {
       if (t.marketCoverage) marketCoverage = true;
     }
   }
-  if (desirability === -999) desirability = 0;
+  if (baseDesirability === -999) baseDesirability = 0;
+  const { penalty: lowTierNeighborPenalty, neighborCount: lowTierNeighborCount } =
+    getAdjacentLowTierDesirabilityPenalty(state, house, evalTier, buildingMap);
+  const desirability = baseDesirability - lowTierNeighborPenalty;
   return {
     waterCoverage,
     desirability,
+    baseDesirability,
+    lowTierNeighborPenalty,
+    lowTierNeighborCount,
     religionCoverage,
     bathCoverage,
     barberCoverage,
@@ -2120,7 +2191,7 @@ export function getNextHouseRequirements(state: GameState, house: BuildingEntity
   }
   const next = HOUSING_TIERS.find((t) => t.tier === house.houseTier + 1);
   if (!next) return { nextTierName: null, checks: [] };
-  const cov = getHouseCoverage(state, house);
+  const cov = getHouseCoverage(state, house, next.tier);
   const servedGods = getServedGodsCount(state);
   const checks: { label: string; met: boolean }[] = [
     { label: `Appeal ${next.minDesirability}+`, met: cov.desirability >= next.minDesirability },
@@ -2189,7 +2260,9 @@ export function getHouseDowngradeRisks(state: GameState, house: BuildingEntity):
   if (curr.needsEducation && !cov.educationCoverage) risks.push('Lost Academy');
   if (curr.needsEntertainment && !cov.entertainmentCoverage) risks.push('Lost Entertainment');
   if (curr.needsGrandEntertainment && !cov.grandEntertainmentCoverage) risks.push('Lost Grand Venue');
-  if (cov.desirability < curr.minDesirability - 8) risks.push('Low appeal');
+  if (cov.desirability < curr.minDesirability - 8) {
+    risks.push(cov.lowTierNeighborPenalty > 0 ? 'Low appeal (nearby tents/shacks)' : 'Low appeal');
+  }
   if (house.crimeRisk >= 78) risks.push('High crime');
   if (house.happiness < 26) risks.push('Low happiness');
   return risks;
@@ -4565,8 +4638,10 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
       const next = HOUSING_TIERS[b.houseTier];
       if (next) {
         const servedGods = getServedGodsCount(state);
+        const nextLowTierPenalty = getAdjacentLowTierDesirabilityPenalty(state, b, next.tier).penalty;
+        const nextDesirability = cov.baseDesirability - nextLowTierPenalty;
         const meetsAll =
-          cov.desirability >= next.minDesirability &&
+          nextDesirability >= next.minDesirability &&
           (!next.needsWater || cov.waterCoverage > 15) &&
           (!next.needsFountainWater || cov.waterCoverage >= 55) &&
           (!next.needsFood || b.foodStock >= 20) &&
