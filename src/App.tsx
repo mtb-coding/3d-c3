@@ -115,7 +115,9 @@ export default function App() {
   const selectedTempleGodRef = useRef<GodId>('jupiter');
   const [advisorsOpen, setAdvisorsOpen] = useState(false);
   const [advisorTab, setAdvisorTab] = useState<AdvisorTab>('chief');
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(() => audioEngine.muted);
+  const [volume, setVolume] = useState(() => audioEngine.getVolume());
+  const lastClashMsRef = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
   const [savedSlotMessage, setSavedSlotMessage] = useState<string | null>(null);
   const [savedSlotIsError, setSavedSlotIsError] = useState(false);
@@ -134,7 +136,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onGestureUnlock = () => {
+      audioEngine.unlock();
+    };
+    window.addEventListener('pointerdown', onGestureUnlock, { passive: true });
+    window.addEventListener('keydown', onGestureUnlock, { passive: true });
     return () => {
+      window.removeEventListener('pointerdown', onGestureUnlock);
+      window.removeEventListener('keydown', onGestureUnlock);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       audioEngine.stopAmbient();
     };
@@ -185,6 +194,9 @@ export default function App() {
   }, []);
 
   const selectTool = useCallback((tool: ActiveTool) => {
+    if (stateRef.current.screen === 'playing' && activeToolRef.current !== tool) {
+      audioEngine.playClick();
+    }
     activeToolRef.current = tool;
     setActiveTool(tool);
     manualRotationRef.current = false;
@@ -412,6 +424,12 @@ export default function App() {
           audioEngine.playHorn();
         } else if (nowFires > prevFires) {
           audioEngine.playAlarm();
+        } else if (st.screen === 'playing' && st.walkers.some((w) => w.state === 'fighting' && !w.koTimer)) {
+          const nowMs = performance.now();
+          if (nowMs - lastClashMsRef.current >= 900) {
+            lastClashMsRef.current = nowMs;
+            audioEngine.playClash();
+          }
         }
         if (st.screen !== prevScreen) {
           if (st.screen === 'victory') {
@@ -453,6 +471,7 @@ export default function App() {
     st.speed = 1;
     setSavedSlotMessage(null);
     setSavedSlotIsError(false);
+    audioEngine.unlock();
     audioEngine.startAmbient();
     syncBodyState(st);
     if (document.activeElement instanceof HTMLElement) {
@@ -478,8 +497,12 @@ export default function App() {
       selectTool('inspect');
       sceneRef.current?.syncBuildings(next);
       sceneRef.current?.resetCamera();
-      if (autoPlay) audioEngine.startAmbient();
-      else audioEngine.stopAmbient();
+      if (autoPlay) {
+        audioEngine.unlock();
+        audioEngine.startAmbient();
+      } else {
+        audioEngine.stopAmbient();
+      }
       refreshHud();
     },
     [clearUndo, refreshHud, selectTool],
@@ -564,6 +587,7 @@ export default function App() {
       } else if (e.code === 'KeyM') {
         audioEngine.setMuted(!audioEngine.muted);
         setMuted(audioEngine.muted);
+        setVolume(audioEngine.getVolume());
       } else if (e.code === 'KeyP') {
         st.screen = 'paused';
         refreshHud();
@@ -612,6 +636,7 @@ export default function App() {
 
   const handleLoadSlot = useCallback(
     (slotId: SaveSlotId) => {
+      audioEngine.unlock();
       loadGameFromSlotAsync(slotId).then((loaded) => {
         if (loaded) {
           applyLoadedState(loaded);
@@ -641,6 +666,7 @@ export default function App() {
 
   const handleImportSaveFile = useCallback(
     (file: File) => {
+      audioEngine.unlock();
       file
         .text()
         .then((text) => {
@@ -756,23 +782,36 @@ export default function App() {
             state={st}
             lightingMood={lightingMood}
             muted={muted}
+            volume={volume}
             onSetSpeed={(sp) => {
+              audioEngine.playClick();
               st.speed = sp;
               refreshHud();
             }}
             onCycleLighting={() => {
+              audioEngine.playClick();
               const order: LightingMood[] = ['golden', 'noon', 'dusk'];
               const next = order[(order.indexOf(lightingMoodRef.current) + 1) % order.length];
               lightingMoodRef.current = next;
               setLightingMood(next);
             }}
-            onOpenAdvisors={() => setAdvisorsOpen(true)}
+            onOpenAdvisors={() => {
+              audioEngine.playClick();
+              setAdvisorsOpen(true);
+            }}
             onOpenTradeMap={() => {
+              audioEngine.playClick();
               setAdvisorTab('trade');
               setAdvisorsOpen(true);
             }}
             onToggleMute={() => {
               audioEngine.setMuted(!audioEngine.muted);
+              setMuted(audioEngine.muted);
+              setVolume(audioEngine.getVolume());
+            }}
+            onChangeVolume={(v) => {
+              audioEngine.setVolume(v);
+              setVolume(audioEngine.getVolume());
               setMuted(audioEngine.muted);
             }}
             onOpenPause={() => {
@@ -836,8 +875,12 @@ export default function App() {
               onPanTo={(gx, gz) => {
                 sceneRef.current?.focusOnWorld(gx, gz);
               }}
-              onOpenAdvisors={() => setAdvisorsOpen(true)}
+              onOpenAdvisors={() => {
+                audioEngine.playClick();
+                setAdvisorsOpen(true);
+              }}
               onOpenTradeMap={() => {
+                audioEngine.playClick();
                 setAdvisorTab('trade');
                 setAdvisorsOpen(true);
               }}

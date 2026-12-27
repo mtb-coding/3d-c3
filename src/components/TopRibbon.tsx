@@ -19,11 +19,13 @@ interface TopRibbonProps {
   state: GameState;
   lightingMood: LightingMood;
   muted: boolean;
+  volume: number;
   onSetSpeed: (speed: 0 | 1 | 2 | 4) => void;
   onCycleLighting: () => void;
   onOpenAdvisors: () => void;
   onOpenTradeMap: () => void;
   onToggleMute: () => void;
+  onChangeVolume: (volume: number) => void;
   onOpenPause: () => void;
 }
 
@@ -31,11 +33,13 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
   state,
   lightingMood,
   muted,
+  volume,
   onSetSpeed,
   onCycleLighting,
   onOpenAdvisors,
   onOpenTradeMap,
   onToggleMute,
+  onChangeVolume,
   onOpenPause,
 }) => {
   const activeHostiles = state.walkers.filter((w) => isHostileRole(w.role) && !w.koTimer).length;
@@ -218,22 +222,39 @@ export const TopRibbon: React.FC<TopRibbonProps> = ({
           )}
         </button>
 
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-          onClick={(e) => {
-            onToggleMute();
-            e.currentTarget.blur();
-          }}
-          className="c3-stone-btn p-1 rounded-sm cursor-pointer"
-        >
-          {muted ? (
-            <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
-          ) : (
-            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-          )}
-        </button>
+        <div className="flex items-center gap-1 c3-recess rounded-sm px-1 py-0.5">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            title={muted ? 'Unmute audio (M)' : 'Mute audio (M)'}
+            onClick={(e) => {
+              onToggleMute();
+              e.currentTarget.blur();
+            }}
+            className="p-0.5 rounded-[2px] text-[#e4bc69] hover:text-[#f5ebd6] cursor-pointer"
+          >
+            {muted || volume <= 0 ? (
+              <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={muted ? 0 : Math.round(volume * 100)}
+            aria-label="Master volume"
+            title={`Volume: ${muted ? 0 : Math.round(volume * 100)}%`}
+            tabIndex={-1}
+            onChange={(e) => onChangeVolume(Number(e.target.value) / 100)}
+            onPointerUp={(e) => e.currentTarget.blur()}
+            onMouseUp={(e) => e.currentTarget.blur()}
+            className="w-14 h-1 accent-[#c89d4a] cursor-pointer hidden sm:block"
+          />
+        </div>
       </div>
     </header>
   );
