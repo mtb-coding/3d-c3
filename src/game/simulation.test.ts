@@ -5979,6 +5979,182 @@ test('Roadblocks can be built on 1x1 and 2x2 plazas (preserving plaza appeal and
   assert.equal(placeBuilding(s, 'roadblock', 15, y0 + 4).ok, false, 'Roadblock must be rejected on aqueduct-crossed plaza');
 });
 
+test('Market walkers avoid single-tile oscillation, partial-staffing empty buyer loops, and disconnected buyer pacing', () => {
+  // 1. Market trader with scarce/bread stock beside houses above rationing/delivery thresholds never ping-pongs A -> B -> A on interior tiles
+  for (const inv of [
+    { bread: 2, pottery: 3 },
+    { bread: 10, pottery: 3 },
+  ]) {
+    const s = createInitialGameState('lugdunum');
+    s.screen = 'playing';
+    s.denarii = 30000;
+    s.immigrantSpawnTimer = 999;
+    clearGrassPatch(s, 10, 10, 28, 18);
+    for (let x = 12; x <= 26; x++) assert.equal(placeBuilding(s, 'road', x, 14).ok, true);
+    const mkt = placeBuilding(s, 'market', 14, 15).building!;
+    mkt.workers = BUILDINGS.market.workersRequired;
+    mkt.hasLaborAccess = true;
+    mkt.laborAccessTimer = 999;
+    mkt.localInventory = { ...inv };
+    mkt.walkerCooldown = 0;
+    mkt.buyerCooldown = 999;
+
+    const h1 = placeBuilding(s, 'house', 16, 13).building!;
+    h1.houseTier = 4;
+    h1.residents = 8;
+    h1.foodStock = inv.bread <= 2 ? 40 : 52;
+    h1.foodTypes = ['bread'];
+    h1.potteryStock = 22;
+
+    const h2 = placeBuilding(s, 'house', 24, 13).building!;
+    h2.houseTier = 1;
+    h2.residents = 5;
+    h2.foodStock = 80;
+    h2.foodTypes = ['bread'];
+
+    const recentByTrader = new Map<string, string[]>();
+    for (let i = 0; i < 600; i++) {
+      stepSimulation(s, 0.05);
+      const tr = s.walkers.find((w) => w.role === 'market_trader' && w.homeBuildingId === mkt.id);
+      if (!tr) continue;
+      const curX = Math.round(tr.x);
+      const curZ = Math.round(tr.z);
+      const key = `${curX},${curZ}`;
+      const hist = recentByTrader.get(tr.id) ?? [];
+      if (hist[hist.length - 1] !== key) {
+        hist.push(key);
+        recentByTrader.set(tr.id, hist);
+        if (hist.length >= 3) {
+          const [a, b, c] = hist.slice(-3);
+          const [bx] = b.split(',').map(Number);
+          const isDeadEnd = bx === 12 || bx === 26;
+          if (!isDeadEnd) {
+            assert.notEqual(
+              a,
+              c,
+              `Market trader (${JSON.stringify(inv)}) oscillated ${a} -> ${b} -> ${c} on non-dead-end road`,
+            );
+          }
+        }
+      }
+    }
+    assert.ok(recentByTrader.size >= 1, 'Expected at least one market_trader to patrol');
+  }
+
+  // 2. Partially staffed market (workers = 1) holding { wheat: 6, pottery: 4 } does not spawn empty-handed market_buyer loops
+  {
+    const s = createInitialGameState('lugdunum');
+    s.screen = 'playing';
+    s.denarii = 30000;
+    s.immigrantSpawnTimer = 999;
+    clearGrassPatch(s, 8, 8, 28, 20);
+    for (let x = 10; x <= 24; x++) assert.equal(placeBuilding(s, 'road', x, 14).ok, true);
+    const mkt = placeBuilding(s, 'market', 12, 15).building!;
+    mkt.hasLaborAccess = true;
+    mkt.laborAccessTimer = 999;
+    mkt.localInventory = { wheat: 6, pottery: 4 };
+    mkt.walkerCooldown = 999;
+    mkt.buyerCooldown = 999;
+
+    const h = placeBuilding(s, 'house', 14, 13).building!;
+    h.houseTier = 4;
+    h.residents = 3;
+    h.foodStock = 80;
+    h.potteryStock = 80;
+
+    const gran = placeBuilding(s, 'granary', 16, 15).building!;
+    gran.localInventory = { wheat: 20 };
+    const wh = placeBuilding(s, 'warehouse', 20, 15).building!;
+    wh.localInventory = { pottery: 20 };
+    s.stockpile.wheat = 20;
+    s.stockpile.pottery = 20;
+
+    // placeBuilding('granary'/'warehouse') resets market buyerCooldown to 0, so pause it after placement
+    // and warm up one tick so workforce allocation stabilizes mkt.workers at 1 (stallFoodCap=6, stallGoodCap=4).
+    mkt.buyerCooldown = 999;
+    stepSimulation(s, 0.05);
+    assert.equal(mkt.workers, 1, `Expected partially staffed market at 1 worker, got ${mkt.workers}`);
+    assert.equal(
+      s.walkers.filter((w) => w.role === 'market_buyer' && w.homeBuildingId === mkt.id).length,
+      0,
+      'Expected no market_buyer out after warmup tick',
+    );
+    mkt.buyerCooldown = 0;
+
+    let spawnedBuyer = false;
+    for (let i = 0; i < 60; i++) {
+      stepSimulation(s, 0.05);
+      if (s.walkers.some((w) => w.role === 'market_buyer' && w.homeBuildingId === mkt.id)) {
+        spawnedBuyer = true;
+      }
+    }
+    assert.equal(
+      spawnedBuyer,
+      false,
+      'Partially staffed market already at stallFoodCap=6/stallGoodCap=4 must not spawn empty market_buyer loops',
+    );
+  }
+
+  // 3. Returning market_buyer whose road is severed mid-trip rescues cargo and despawns cleanly instead of pacing
+  {
+    const s = createInitialGameState('lugdunum');
+    s.screen = 'playing';
+    s.denarii = 30000;
+    s.immigrantSpawnTimer = 999;
+    clearGrassPatch(s, 8, 8, 28, 20);
+    for (let x = 10; x <= 24; x++) assert.equal(placeBuilding(s, 'road', x, 14).ok, true);
+    const mkt = placeBuilding(s, 'market', 12, 15).building!;
+    mkt.workers = BUILDINGS.market.workersRequired;
+    mkt.walkerCooldown = 999;
+    mkt.buyerCooldown = 999;
+
+    const gran = placeBuilding(s, 'granary', 21, 15).building!;
+    gran.localInventory = { wheat: 0 };
+    const wheatBefore = s.stockpile.wheat ?? 0;
+
+    s.walkers.push({
+      id: 'w_stranded_buyer',
+      role: 'market_buyer',
+      x: 20,
+      z: 14,
+      targetX: 20,
+      targetZ: 14,
+      prevX: 21,
+      prevZ: 14,
+      homeBuildingId: mkt.id,
+      destBuildingId: mkt.id,
+      destX: mkt.x,
+      destZ: mkt.z,
+      speed: 2.25,
+      stepsRemaining: 40,
+      hp: 40,
+      maxHp: 40,
+      attack: 0,
+      attackCooldown: 0,
+      state: 'returning',
+      carryingBundle: { wheat: 6 },
+      carryingAmount: 6,
+      thought: 'Returning',
+    });
+
+    // Sever road at x = 17
+    demolishTile(s, 17, 14);
+    for (let i = 0; i < 40; i++) {
+      stepSimulation(s, 0.1);
+    }
+    assert.equal(
+      s.walkers.some((w) => w.id === 'w_stranded_buyer'),
+      false,
+      'Disconnected returning market_buyer must despawn cleanly instead of pacing',
+    );
+    assert.equal(
+      s.stockpile.wheat,
+      wheatBefore + 6,
+      'Disconnected returning market_buyer must rescue its carryingBundle back into storage',
+    );
+  }
+});
+
 
 
 

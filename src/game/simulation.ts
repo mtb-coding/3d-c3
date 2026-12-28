@@ -3234,7 +3234,7 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
         byId,
         false,
       );
-      if (step) return step;
+      return step;
     }
     let best = pool[0];
     let bestDist = Math.abs(best.x - w.destX) + Math.abs(best.z - w.destZ);
@@ -3369,18 +3369,9 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
               } else if (maxTimer < 50) {
                 branchNeed += (((50 - maxTimer) / 50) * 2.0) / (1 + node.d * 0.35);
               }
-              // For Market Traders, also steer toward houses that need food or eligible goods the Market actually stocks
+              // For Market Traders, also steer toward houses eligible for actual delivery from the Market's inventory
               if (needKey === 'market' && homeB?.localInventory) {
-                const mInv = homeB.localInventory;
-                const hasFoodInMarket = FOOD_RESOURCES.some((f) => (mInv[f] ?? 0) >= 1);
-                if (hb.foodStock < 40 && hasFoodInMarket) {
-                  branchNeed += 3.5 / (1 + node.d * 0.35);
-                }
-                const needsPot = hb.houseTier >= 4 && hb.potteryStock < 25 && (mInv.pottery ?? 0) >= 1;
-                const needsFurn = hb.houseTier >= 7 && (hb.furnitureStock ?? 0) < 25 && (mInv.furniture ?? 0) >= 1;
-                const needsOil = hb.houseTier >= 8 && hb.oilStock < 25 && (mInv.olive_oil ?? 0) >= 1;
-                const needsWine = hb.houseTier >= 9 && hb.wineStock < 25 && (mInv.wine ?? 0) >= 1;
-                if (needsPot || needsFurn || needsOil || needsWine) {
+                if (getHouseMarketNeedScore(state, hb, homeB.localInventory) > 0) {
                   branchNeed += 3.5 / (1 + node.d * 0.35);
                 }
               }
@@ -3452,6 +3443,58 @@ export function chooseNextRoadTile(state: GameState, w: WalkerEntity): { x: numb
   return bestCand;
 }
 
+function getMarketHouseFoodDeliveryParams(
+  b: BuildingEntity,
+  fRes: ResourceId,
+  avail: number,
+  totalMarketFood: number,
+) {
+  const popScale = getHouseDemandScale(b.residents);
+  const baseFoodGain = fRes === 'bread' || fRes === 'meat' ? 75 : 60;
+  const foodGain = Math.max(15, Math.round(baseFoodGain / popScale));
+  const foodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(foodGain * 0.75)));
+  const currDef = HOUSING_TIERS[b.houseTier - 1];
+  const nextDef = HOUSING_TIERS[b.houseTier];
+  const wantedFoodTypes = Math.max(currDef?.minFoodTypes ?? 1, nextDef?.minFoodTypes ?? 1);
+  const needsVarietyNow =
+    totalMarketFood >= 6 &&
+    avail > 3 &&
+    !b.foodTypes.includes(fRes) &&
+    b.foodTypes.length < wantedFoodTypes &&
+    b.foodStock < 90;
+  const needsBonusVariety = !b.foodTypes.includes(fRes) && avail > 5 && b.foodStock < 85;
+  const effectiveFoodRefillAt =
+    totalMarketFood < 6 || avail <= 3
+      ? Math.min(25, foodRefillAt)
+      : totalMarketFood < 10 || avail <= 5
+        ? Math.min(45, foodRefillAt)
+        : foodRefillAt;
+  const canDeliver =
+    avail >= 1 && (b.foodStock <= effectiveFoodRefillAt || needsVarietyNow || needsBonusVariety);
+  return {
+    foodGain,
+    foodRefillAt,
+    effectiveFoodRefillAt,
+    wantedFoodTypes,
+    needsVarietyNow,
+    needsBonusVariety,
+    canDeliver,
+  };
+}
+
+function getMarketHouseGoodDeliveryParams(b: BuildingEntity, avail: number) {
+  const popScale = getHouseDemandScale(b.residents);
+  const goodGain = Math.max(15, Math.round(60 / popScale));
+  const goodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(goodGain * 0.75)));
+  const threshold =
+    avail <= 4
+      ? Math.min(15, goodRefillAt)
+      : avail <= 8
+        ? Math.min(38, goodRefillAt)
+        : goodRefillAt;
+  return { goodGain, goodRefillAt, threshold };
+}
+
 function getHouseMarketNeedScore(
   state: GameState,
   hb: BuildingEntity,
@@ -3459,28 +3502,38 @@ function getHouseMarketNeedScore(
 ): number {
   if (hb.type !== 'house' || hb.houseTier < 1 || hb.onFire) return 0;
   const n = state.gridSize;
-  const hasFood = FOOD_RESOURCES.some((f) => (mInv[f] ?? 0) >= 1);
+  const totalMarketFood = FOOD_RESOURCES.reduce((sum, f) => sum + (mInv[f] ?? 0), 0);
   let score = 0;
 
-  if (hasFood) {
-    if (hb.foodStock < 20) score += 60 + (20 - hb.foodStock);
-    else if (hb.foodStock < 48) score += 24 + (48 - hb.foodStock) * 0.5;
-    else if (hb.foodStock < 62) score += 4;
-
-    const currDef = HOUSING_TIERS[hb.houseTier - 1];
-    const nextDef = HOUSING_TIERS[hb.houseTier];
-    const wantedFoodTypes = Math.max(currDef?.minFoodTypes ?? 1, nextDef?.minFoodTypes ?? 1);
-    if (hb.foodTypes.length < wantedFoodTypes) {
-      const hasMissingFood = FOOD_RESOURCES.some((f) => !hb.foodTypes.includes(f) && (mInv[f] ?? 0) >= 1);
-      if (hasMissingFood) score += 22;
+  if (totalMarketFood >= 1) {
+    let canDeliverFoodRefill = false;
+    let canDeliverVariety = false;
+    let canDeliverBonusVariety = false;
+    for (const fRes of FOOD_RESOURCES) {
+      const avail = mInv[fRes] ?? 0;
+      if (avail < 1) continue;
+      const fp = getMarketHouseFoodDeliveryParams(hb, fRes, avail, totalMarketFood);
+      if (hb.foodStock <= fp.effectiveFoodRefillAt) canDeliverFoodRefill = true;
+      if (fp.needsVarietyNow) canDeliverVariety = true;
+      if (fp.needsBonusVariety) canDeliverBonusVariety = true;
     }
+    if (canDeliverFoodRefill) {
+      if (hb.foodStock < 20) score += 60 + (20 - hb.foodStock);
+      else if (hb.foodStock < 48) score += 24 + (48 - hb.foodStock) * 0.5;
+      else score += 4;
+    }
+    if (canDeliverVariety) score += 22;
+    else if (canDeliverBonusVariety) score += 8;
   }
 
   const scoreGood = (tierReq: number, stock: number, res: ResourceId) => {
-    if (hb.houseTier < tierReq || (mInv[res] ?? 0) < 1) return;
+    const avail = mInv[res] ?? 0;
+    if (hb.houseTier < tierReq || avail < 1) return;
+    const { threshold } = getMarketHouseGoodDeliveryParams(hb, avail);
+    if (stock > threshold) return;
     if (stock < 15) score += 48 + (15 - stock);
     else if (stock < 35) score += 22 + (35 - stock) * 0.4;
-    else if (stock < 50) score += 3;
+    else score += 3;
   };
   scoreGood(4, hb.potteryStock, 'pottery');
   scoreGood(7, hb.furnitureStock ?? 0, 'furniture');
@@ -3523,6 +3576,18 @@ function findBestMarketTraderStep(
       ow.homeBuildingId === homeB.id &&
       !ow.koTimer,
   );
+  const alreadyInRangeIds = new Set<string>();
+  if (w.id !== '__spawn__') {
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const hx = gx + dx;
+        const hz = gz + dz;
+        if (!inBounds(hx, hz, n)) continue;
+        const bid = state.tiles[tileIndex(hx, hz, n)].buildingId;
+        if (bid) alreadyInRangeIds.add(bid);
+      }
+    }
+  }
   const visited = new Set<number>(w.visitedTiles ?? []);
   const startIdx = tileIndex(gx, gz, n);
   const seenRoads = new Set<number>([startIdx]);
@@ -3544,9 +3609,8 @@ function findBestMarketTraderStep(
 
   while (head < queue.length && head < MAX_NODES) {
     const node = queue[head++];
-    if (node.d >= 1 && node.firstStep) {
-      const isVisited = visited.has(tileIndex(node.x, node.z, n));
-      const visitMult = isVisited ? 0.45 : 1.0;
+    if (node.d >= 1 && node.firstStep && !visited.has(tileIndex(node.x, node.z, n))) {
+      const stepMult = node.firstStep.x === w.prevX && node.firstStep.z === w.prevZ ? 0.92 : 1.0;
       let tileBestWeight = 0;
       for (let dz = -2; dz <= 2; dz++) {
         for (let dx = -2; dx <= 2; dx++) {
@@ -3554,7 +3618,7 @@ function findBestMarketTraderStep(
           const hz = node.z + dz;
           if (!inBounds(hx, hz, n)) continue;
           const bid = state.tiles[tileIndex(hx, hz, n)].buildingId;
-          if (!bid) continue;
+          if (!bid || alreadyInRangeIds.has(bid)) continue;
           const hb = byId.get(bid);
           if (!hb || hb.type !== 'house' || hb.houseTier < 1) continue;
           let need = getHouseMarketNeedScore(state, hb, mInv);
@@ -3569,7 +3633,7 @@ function findBestMarketTraderStep(
               break;
             }
           }
-          const wScore = (need * visitMult) / (1 + node.d * 0.10);
+          const wScore = (need * stepMult) / (1 + node.d * 0.10);
           const prevBest = bestNeedByBuilding.get(bid) ?? 0;
           if (wScore > prevBest) {
             bestNeedByBuilding.set(bid, wScore);
@@ -4158,41 +4222,21 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         };
         const wasStocked = homeBuilding ? hasMarketStock(homeBuilding) : false;
         const totalMarketFood = homeBuilding ? getMarketFoodTotal(homeBuilding) : 0;
-        const popScale = getHouseDemandScale(b.residents);
-        const goodGain = Math.max(15, Math.round(60 / popScale));
-        const goodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(goodGain * 0.75)));
-        const currDef = HOUSING_TIERS[b.houseTier - 1];
-        const nextDef = HOUSING_TIERS[b.houseTier];
-        const wantedFoodTypes = Math.max(currDef?.minFoodTypes ?? 1, nextDef?.minFoodTypes ?? 1);
         for (const fRes of FOOD_RESOURCES) {
           const avail = marketQty(fRes);
           if (avail < 1) continue;
-          const baseFoodGain = fRes === 'bread' || fRes === 'meat' ? 75 : 60;
-          const foodGain = Math.max(15, Math.round(baseFoodGain / popScale));
-          const foodRefillAt = Math.min(72, Math.max(45, 100 - Math.round(foodGain * 0.75)));
-          const needsVarietyNow =
-            totalMarketFood >= 6 &&
-            avail > 3 &&
-            !b.foodTypes.includes(fRes) &&
-            b.foodTypes.length < wantedFoodTypes &&
-            b.foodStock < 90;
-          const effectiveFoodRefillAt =
-            totalMarketFood < 6 || avail <= 3
-              ? Math.min(25, foodRefillAt)
-              : totalMarketFood < 10 || avail <= 5
-                ? Math.min(45, foodRefillAt)
-                : foodRefillAt;
-          if (b.foodStock <= effectiveFoodRefillAt || needsVarietyNow || (!b.foodTypes.includes(fRes) && avail > 5 && b.foodStock < 85)) {
+          const fp = getMarketHouseFoodDeliveryParams(b, fRes, avail, totalMarketFood);
+          if (fp.canDeliver) {
             if (takeFromHomeMarket(fRes)) {
-              b.foodStock = Math.min(100, b.foodStock + foodGain);
+              b.foodStock = Math.min(100, b.foodStock + fp.foodGain);
               if (!b.foodTypes.includes(fRes)) {
                 b.foodTypes.push(fRes);
               }
               // Large houses/villas can draw a second unit in one visit only when stall has ample surplus
-              if (marketQty(fRes) >= 6 && totalMarketFood >= 10 && b.foodStock <= Math.min(50, foodRefillAt - 12) && takeFromHomeMarket(fRes)) {
-                b.foodStock = Math.min(100, b.foodStock + foodGain);
+              if (marketQty(fRes) >= 6 && totalMarketFood >= 10 && b.foodStock <= Math.min(50, fp.foodRefillAt - 12) && takeFromHomeMarket(fRes)) {
+                b.foodStock = Math.min(100, b.foodStock + fp.foodGain);
               }
-              if ((b.foodTypes.length >= wantedFoodTypes && b.foodStock >= 68) || (b.foodTypes.length >= 4 && b.foodStock >= 84)) {
+              if ((b.foodTypes.length >= fp.wantedFoodTypes && b.foodStock >= 68) || (b.foodTypes.length >= 4 && b.foodStock >= 84)) {
                 break;
               }
             }
@@ -4203,17 +4247,12 @@ function applyWalkerRoadEffect(state: GameState, w: WalkerEntity): void {
         const topUpGood = (current: number, res: ResourceId): number => {
           const avail = marketQty(res);
           if (avail < 1) return current;
-          const threshold =
-            avail <= 4
-              ? Math.min(15, goodRefillAt)
-              : avail <= 8
-                ? Math.min(38, goodRefillAt)
-                : goodRefillAt;
+          const gp = getMarketHouseGoodDeliveryParams(b, avail);
           let val = current;
-          if (val <= threshold && takeFromHomeMarket(res)) {
-            val = Math.min(100, val + goodGain);
+          if (val <= gp.threshold && takeFromHomeMarket(res)) {
+            val = Math.min(100, val + gp.goodGain);
             if ((b.size ?? 1) >= 2 && val < 20 && marketQty(res) >= 8 && takeFromHomeMarket(res)) {
-              val = Math.min(100, val + goodGain);
+              val = Math.min(100, val + gp.goodGain);
             }
           }
           return val;
@@ -4348,16 +4387,21 @@ function stepWalkers(state: GameState, dt: number): void {
         b.buyerCooldown = Math.max(0, (b.buyerCooldown ?? 0) - dt);
         if (b.buyerCooldown <= 0) {
           const inv = b.localInventory ?? {};
+          const marketStaff = getBuildingStaffRatio(b);
+          const stallFoodCap = Math.max(6, Math.round(18 * marketStaff));
+          const stallGoodCap = Math.max(4, Math.round(12 * marketStaff));
+          const foodLowThresh = Math.min(8, stallFoodCap);
+          const goodLowThresh = Math.min(5, stallGoodCap);
           const totalFood = FOOD_RESOURCES.reduce((sum, f) => sum + (inv[f] ?? 0), 0);
           const neededGoods = getMarketNeededGoodResources(state, b);
           const missingGoods = neededGoods.filter(
             (g) => (inv[g] ?? 0) < 1 && state.stockpile[g] >= 1,
           );
           const lowGoods = neededGoods.filter(
-            (g) => (inv[g] ?? 0) < 5 && state.stockpile[g] >= 1,
+            (g) => (inv[g] ?? 0) < goodLowThresh && state.stockpile[g] >= 1,
           );
           const missingFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 1 && state.stockpile[f] >= 1);
-          const lowFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < 8 && state.stockpile[f] >= 1);
+          const lowFoods = FOOD_RESOURCES.filter((f) => (inv[f] ?? 0) < foodLowThresh && state.stockpile[f] >= 1);
           const needsPickup = lowFoods.length > 0 || lowGoods.length > 0;
           const buyerOut = state.walkers.some(
             (w) => w.homeBuildingId === b.id && w.role === 'market_buyer' && !w.koTimer,
