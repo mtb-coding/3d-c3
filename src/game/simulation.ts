@@ -7,6 +7,7 @@ import {
   DILEMMA_TEMPLATES,
   FESTIVAL_TIERS,
   FOOD_RESOURCES,
+  getBuildingFootprint,
   GOD_TEMPLATES,
   HOUSING_TIERS,
   IMPERIAL_EDICTS,
@@ -131,9 +132,9 @@ function isVenueFeederReady(b: BuildingEntity): boolean {
 }
 
 function isRoadTileAdjacentToBuilding(gx: number, gz: number, b: BuildingEntity): boolean {
-  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
-  const dx = Math.max(0, b.x - gx, gx - (b.x + sz - 1));
-  const dz = Math.max(0, b.z - gz, gz - (b.z + sz - 1));
+  const { w, d } = getBuildingFootprint(b);
+  const dx = Math.max(0, b.x - gx, gx - (b.x + w - 1));
+  const dz = Math.max(0, b.z - gz, gz - (b.z + d - 1));
   return dx + dz === 1;
 }
 
@@ -351,7 +352,7 @@ export function getAdjacentRoadsForBuilding(
   respectRoadblocks = false,
   byId?: Map<string, BuildingEntity>,
 ): { x: number; z: number }[] {
-  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+  const { w, d } = getBuildingFootprint(b);
   const n = state.gridSize;
   const seen = new Set<number>();
   const roads: { x: number; z: number }[] = [];
@@ -367,11 +368,13 @@ export function getAdjacentRoadsForBuilding(
     seen.add(idx);
     roads.push({ x: tx, z: tz });
   };
-  for (let d = 0; d < sz; d++) {
-    checkTile(b.x + d, b.z - 1);
-    checkTile(b.x + d, b.z + sz);
-    checkTile(b.x - 1, b.z + d);
-    checkTile(b.x + sz, b.z + d);
+  for (let dx = 0; dx < w; dx++) {
+    checkTile(b.x + dx, b.z - 1);
+    checkTile(b.x + dx, b.z + d);
+  }
+  for (let dz = 0; dz < d; dz++) {
+    checkTile(b.x - 1, b.z + dz);
+    checkTile(b.x + w, b.z + dz);
   }
   return roads;
 }
@@ -649,15 +652,17 @@ export function withdrawFromSpecificStorage(
 }
 
 export function isBuildingAdjacentToWater(state: GameState, b: BuildingEntity): boolean {
-  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+  const { w, d } = getBuildingFootprint(b);
   const n = state.gridSize;
   const check = (tx: number, tz: number) =>
     inBounds(tx, tz, n) && state.tiles[tileIndex(tx, tz, n)].terrain === 'water';
-  for (let d = 0; d < sz; d++) {
-    if (check(b.x + d, b.z - 1)) return true;
-    if (check(b.x + d, b.z + sz)) return true;
-    if (check(b.x - 1, b.z + d)) return true;
-    if (check(b.x + sz, b.z + d)) return true;
+  for (let dx = 0; dx < w; dx++) {
+    if (check(b.x + dx, b.z - 1)) return true;
+    if (check(b.x + dx, b.z + d)) return true;
+  }
+  for (let dz = 0; dz < d; dz++) {
+    if (check(b.x - 1, b.z + dz)) return true;
+    if (check(b.x + w, b.z + dz)) return true;
   }
   return false;
 }
@@ -949,12 +954,13 @@ export function recomputeCityFields(state: GameState): void {
     const def = BUILDINGS[b.type];
     const staffFactor = getBuildingStaffRatio(b);
     const sz = b.size ?? def.footprint ?? 1;
-    const cx = b.x + (sz - 1) * 0.5;
-    const cz = b.z + (sz - 1) * 0.5;
+    const { w, d } = getBuildingFootprint(b);
+    const cx = b.x + (w - 1) * 0.5;
+    const cz = b.z + (d - 1) * 0.5;
 
     if (b.type === 'house' && (b.plagueSeverity ?? 0) > 10) {
-      for (let dz = 0; dz < sz; dz++) {
-        for (let dx = 0; dx < sz; dx++) {
+      for (let dz = 0; dz < d; dz++) {
+        for (let dx = 0; dx < w; dx++) {
           if (inBounds(b.x + dx, b.z + dz, n)) {
             state.tiles[tileIndex(b.x + dx, b.z + dz, n)].plagueInfected = true;
           }
@@ -968,19 +974,32 @@ export function recomputeCityFields(state: GameState): void {
       for (const g of godIds) state.gods[g].temples += 1;
     }
 
-    // Desirability propagation (merged 2x2 Grand Gardens & Grand Plazas project richer civic appeal; plaza roadblocks keep plaza appeal!)
+    // Desirability propagation (merged 2x1/2x2/3x3 gardens, 2x2 plazas & 2x2 covered viaducts project richer civic appeal!)
     const effAppeal = b.type === 'roadblock' && b.onPlaza ? BUILDINGS.plaza.desirability : def.desirability;
     const effRadius = b.type === 'roadblock' && b.onPlaza ? BUILDINGS.plaza.desirabilityRadius : def.desirabilityRadius;
     if (effAppeal !== 0 && effRadius > 0) {
-      const isMergedDecor = sz === 2 && (b.type === 'garden' || b.type === 'plaza');
-      const r = isMergedDecor ? effRadius + 2 : effRadius;
-      const baseAppeal = isMergedDecor
-        ? b.type === 'garden'
-          ? 14
-          : 10
-        : effAppeal;
-      for (let dz = -r; dz <= r + (sz - 1); dz++) {
-        for (let dx = -r; dx <= r + (sz - 1); dx++) {
+      let r = effRadius;
+      let baseAppeal = effAppeal;
+      if (b.type === 'garden') {
+        if (w === 3 && d === 3) {
+          r = effRadius + 4;
+          baseAppeal = 22;
+        } else if (w === 2 && d === 2) {
+          r = effRadius + 2;
+          baseAppeal = 14;
+        } else if (w * d === 2) {
+          r = effRadius + 1;
+          baseAppeal = 12;
+        }
+      } else if (b.type === 'plaza' && w === 2 && d === 2) {
+        r = effRadius + 2;
+        baseAppeal = 10;
+      } else if (b.type === 'covered_bridge' && w * d >= 2) {
+        r = effRadius + 1;
+        baseAppeal = effAppeal + (w * d >= 4 ? 4 : 2);
+      }
+      for (let dz = -r; dz <= r + (d - 1); dz++) {
+        for (let dx = -r; dx <= r + (w - 1); dx++) {
           const nx = b.x + dx;
           const nz = b.z + dz;
           if (!inBounds(nx, nz, n)) continue;
@@ -1803,6 +1822,62 @@ export function placeBuilding(
     }
   }
 
+  // Splitting a merged multi-tile bridge (2×2, 2×1, or 1×2) when upgrading one of its tiles to a different bridge type
+  if (BRIDGE_TYPES.has(type) && tile.buildingId) {
+    const existingBridge = state.buildings.find((b) => b.id === tile.buildingId);
+    const existingFp = existingBridge ? getBuildingFootprint(existingBridge) : null;
+    if (existingBridge && existingFp && BRIDGE_TYPES.has(existingBridge.type) && existingFp.w * existingFp.d > 1) {
+      const bIdx = state.buildings.findIndex((b) => b.id === existingBridge.id);
+      if (bIdx !== -1) state.buildings.splice(bIdx, 1);
+      const oldDef = BUILDINGS[existingBridge.type];
+      const oldMaxHp = oldDef.maxHp ?? 140;
+      for (let dz = 0; dz < existingFp.d; dz++) {
+        for (let dx = 0; dx < existingFp.w; dx++) {
+          const bx = existingBridge.x + dx;
+          const bz = existingBridge.z + dz;
+          if (!inBounds(bx, bz, state.gridSize)) continue;
+          const bt = state.tiles[tileIndex(bx, bz, state.gridSize)];
+          if (bt.buildingId === existingBridge.id) bt.buildingId = null;
+          if (bx === x && bz === z) continue;
+          const subBridge: BuildingEntity = {
+            id: `b_${state.nextEntitySeq++}`,
+            type: existingBridge.type,
+            x: bx,
+            z: bz,
+            size: 1,
+            rotation: existingBridge.rotation,
+            hp: oldMaxHp,
+            maxHp: oldMaxHp,
+            fireRisk: 0,
+            collapseRisk: 0,
+            crimeRisk: 0,
+            onFire: false,
+            workers: 0,
+            roadConnected: false,
+            hasLaborAccess: false,
+            houseTier: 1,
+            residents: 0,
+            foodStock: 0,
+            foodTypes: [],
+            potteryStock: 0,
+            furnitureStock: 0,
+            oilStock: 0,
+            wineStock: 0,
+            happiness: 75,
+            taxPaidLastCycle: 0,
+            plagueSeverity: 0,
+            productionProgress: 0,
+            inputBuffer: 0,
+            outputBuffer: 0,
+            walkerCooldown: 0,
+          };
+          bt.buildingId = subBridge.id;
+          state.buildings.push(subBridge);
+        }
+      }
+    }
+  }
+
   // Replace underlying road if upgrading road -> plaza/roadblock/gatehouse (or aqueduct -> road/plaza crossing)
   if (footprint === 1 && tile.buildingId) {
     const idx = state.buildings.findIndex((b) => b.id === tile.buildingId);
@@ -2019,8 +2094,25 @@ export function placeBuilding(
 
   if (type === 'garden' || type === 'plaza') {
     tryMergeGardensAndPlazas(state);
+    if (type === 'plaza') tryMergeBridges(state);
+  } else if (type === 'road') {
+    if (
+      [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ].some(([dx, dz]) => {
+        const nb = getBuildingAt(state, x + dx, z + dz);
+        return Boolean(nb && BRIDGE_TYPES.has(nb.type));
+      })
+    ) {
+      tryMergeBridges(state);
+    }
   } else if (type === 'wall' || type === 'ballista_tower') {
     tryMergeWalls(state);
+  } else if (BRIDGE_TYPES.has(type)) {
+    tryMergeBridges(state);
   }
   const resultBuilding = getBuildingAt(state, x, z) ?? building;
 
@@ -2094,12 +2186,12 @@ function destroyBuildingByEnemy(state: GameState, b: BuildingEntity, leaveRuins:
   if (b.type === 'house' && b.residents > 0) {
     spawnEmigrantsFromBuilding(state, b, b.residents);
   }
-  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+  const { w, d } = getBuildingFootprint(b);
   state.buildings.splice(idx, 1);
   deductBuildingStorageFromStockpile(state, b);
   removeBoatsForWharf(state, b);
-  for (let dz = 0; dz < sz; dz++) {
-    for (let dx = 0; dx < sz; dx++) {
+  for (let dz = 0; dz < d; dz++) {
+    for (let dx = 0; dx < w; dx++) {
       if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
         const t = state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)];
         if (t.buildingId === b.id) t.buildingId = null;
@@ -2111,8 +2203,8 @@ function destroyBuildingByEnemy(state: GameState, b: BuildingEntity, leaveRuins:
   }
   state.walkers = state.walkers.filter((w) => w.homeBuildingId !== b.id);
   if (leaveRuins && b.type !== 'ruins') {
-    for (let dz = 0; dz < sz; dz++) {
-      for (let dx = 0; dx < sz; dx++) {
+    for (let dz = 0; dz < d; dz++) {
+      for (let dx = 0; dx < w; dx++) {
         const rx = b.x + dx;
         const rz = b.z + dz;
         if (!inBounds(rx, rz, state.gridSize)) continue;
@@ -2160,12 +2252,12 @@ export function convertBuildingToRuins(state: GameState, b: BuildingEntity, reas
   if (b.type === 'house' && b.residents > 0) {
     spawnEmigrantsFromBuilding(state, b, b.residents);
   }
-  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+  const { w, d } = getBuildingFootprint(b);
   state.buildings.splice(idx, 1);
   deductBuildingStorageFromStockpile(state, b);
   removeBoatsForWharf(state, b);
-  for (let dz = 0; dz < sz; dz++) {
-    for (let dx = 0; dx < sz; dx++) {
+  for (let dz = 0; dz < d; dz++) {
+    for (let dx = 0; dx < w; dx++) {
       if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
         const t = state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)];
         if (t.buildingId === b.id) t.buildingId = null;
@@ -2178,8 +2270,8 @@ export function convertBuildingToRuins(state: GameState, b: BuildingEntity, reas
   state.walkers = state.walkers.filter((w) => w.homeBuildingId !== b.id);
 
   // Fill the burned/collapsed building's footprint with clearable smoldering ruins rubble!
-  for (let dz = 0; dz < sz; dz++) {
-    for (let dx = 0; dx < sz; dx++) {
+  for (let dz = 0; dz < d; dz++) {
+    for (let dx = 0; dx < w; dx++) {
       const rx = b.x + dx;
       const rz = b.z + dz;
       if (!inBounds(rx, rz, state.gridSize)) continue;
@@ -2248,8 +2340,11 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
   if (b.type === 'house' && b.residents > 0) {
     spawnEmigrantsFromBuilding(state, b, b.residents, 40);
   }
-  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
-  const refundMult = b.type === 'garden' || b.type === 'plaza' || b.type === 'wall' ? sz * sz : 1;
+  const { w, d } = getBuildingFootprint(b);
+  const refundMult =
+    b.type === 'garden' || b.type === 'plaza' || b.type === 'wall' || BRIDGE_TYPES.has(b.type)
+      ? w * d
+      : 1;
   let refund = Math.round(BUILDINGS[b.type].cost * 0.4 * refundMult);
   state.denarii += refund;
   state.buildings.splice(idx, 1);
@@ -2258,8 +2353,8 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
   if (b.type === 'ballista_tower') {
     state.walkers = state.walkers.filter((w) => !(w.role === 'sentinel' && w.homeBuildingId === b.id));
   }
-  for (let dz = 0; dz < sz; dz++) {
-    for (let dx = 0; dx < sz; dx++) {
+  for (let dz = 0; dz < d; dz++) {
+    for (let dx = 0; dx < w; dx++) {
       if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
         const t = state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)];
         if (t.buildingId === b.id) t.buildingId = null;
@@ -5745,6 +5840,185 @@ export function tryMergeWalls(state: GameState): boolean {
   return mergedAny;
 }
 
+export function tryMergeBridges(state: GameState): boolean {
+  let mergedAny = false;
+  const n = state.gridSize;
+
+  // Pass 1: Upgrade any 2×2 water block of identical bridge type (including existing 2×1/1×2 spans) into a 2×2 bridge
+  for (let z = 0; z < n - 1; z++) {
+    for (let x = 0; x < n - 1; x++) {
+      const unique = new Map<string, BuildingEntity>();
+      let targetType: BuildingType | null = null;
+      let valid = true;
+      for (let dz = 0; dz < 2 && valid; dz++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const t = state.tiles[tileIndex(x + dx, z + dz, n)];
+          if (t.terrain !== 'water' || t.hasAqueduct) {
+            valid = false;
+            break;
+          }
+          const b = getBuildingAt(state, x + dx, z + dz);
+          if (!b || !BRIDGE_TYPES.has(b.type)) {
+            valid = false;
+            break;
+          }
+          if (targetType === null) targetType = b.type;
+          else if (b.type !== targetType) {
+            valid = false;
+            break;
+          }
+          if (!unique.has(b.id)) {
+            const fp = getBuildingFootprint(b);
+            if (fp.w * fp.d >= 4 || b.x < x || b.z < z || b.x + fp.w > x + 2 || b.z + fp.d > z + 2) {
+              valid = false;
+              break;
+            }
+            unique.set(b.id, b);
+          }
+        }
+      }
+      if (!valid || unique.size < 2) continue;
+
+      const anchor = getBuildingAt(state, x, z)!;
+      anchor.x = x;
+      anchor.z = z;
+      anchor.size = 2;
+      anchor.sizeX = undefined;
+      anchor.sizeZ = undefined;
+      const removeIds = new Set<string>();
+      for (const id of unique.keys()) {
+        if (id !== anchor.id) removeIds.add(id);
+      }
+      state.buildings = state.buildings.filter((b) => !removeIds.has(b.id));
+      for (let dz = 0; dz < 2; dz++) {
+        for (let dx = 0; dx < 2; dx++) {
+          state.tiles[tileIndex(x + dx, z + dz, n)].buildingId = anchor.id;
+        }
+      }
+      mergedAny = true;
+    }
+  }
+
+  // Pass 2: Merge side-by-side 1×1 bridges of the same type perpendicular to their crossing axis into 2×1 (NS) or 1×2 (EW)
+  // Never merges two end-to-end single-lane tiles crossing a river or a narrow canal!
+  const byId = new Map(state.buildings.map((b) => [b.id, b]));
+  const scoreEdgeTile = (
+    nx: number,
+    nz: number,
+    excludeA: string,
+    excludeB: string,
+  ): { total: number; built: number } => {
+    if (!inBounds(nx, nz, n)) return { total: 0, built: 0 };
+    const nt = state.tiles[tileIndex(nx, nz, n)];
+    const nb = nt.buildingId ? byId.get(nt.buildingId) : null;
+    if (nb && nb.id !== excludeA && nb.id !== excludeB) {
+      if (BRIDGE_TYPES.has(nb.type)) return { total: 10, built: 10 };
+      if (nb.type === 'road' || nb.type === 'plaza' || nb.type === 'gatehouse' || nb.type === 'roadblock') {
+        return { total: 6, built: 6 };
+      }
+    }
+    if (nt.terrain !== 'water') return { total: 2, built: 0 };
+    return { total: 0, built: 0 };
+  };
+
+  // Horizontal side-by-side 2×1 (spans N–S across Z)
+  for (let z = 0; z < n; z++) {
+    for (let x = 0; x < n - 1; x++) {
+      const t0 = state.tiles[tileIndex(x, z, n)];
+      const t1 = state.tiles[tileIndex(x + 1, z, n)];
+      if (t0.terrain !== 'water' || t1.terrain !== 'water' || t0.hasAqueduct || t1.hasAqueduct) continue;
+      const b0 = t0.buildingId ? byId.get(t0.buildingId) : null;
+      const b1 = t1.buildingId ? byId.get(t1.buildingId) : null;
+      if (!b0 || !b1 || b0.id === b1.id || b0.type !== b1.type || !BRIDGE_TYPES.has(b0.type)) continue;
+      const fp0 = getBuildingFootprint(b0);
+      const fp1 = getBuildingFootprint(b1);
+      if (fp0.w !== 1 || fp0.d !== 1 || fp1.w !== 1 || fp1.d !== 1) continue;
+
+      const n0 = scoreEdgeTile(x, z - 1, b0.id, b1.id);
+      const n1 = scoreEdgeTile(x + 1, z - 1, b0.id, b1.id);
+      const s0 = scoreEdgeTile(x, z + 1, b0.id, b1.id);
+      const s1 = scoreEdgeTile(x + 1, z + 1, b0.id, b1.id);
+      const w0 = scoreEdgeTile(x - 1, z, b0.id, b1.id);
+      const e1 = scoreEdgeTile(x + 2, z, b0.id, b1.id);
+
+      // Both lanes must participate in the N–S crossing, with at least one full 2-lane edge supported
+      const bothLanesNS =
+        (n0.total > 0 || s0.total > 0) &&
+        (n1.total > 0 || s1.total > 0) &&
+        ((n0.total > 0 && n1.total > 0) || (s0.total > 0 && s1.total > 0));
+      if (!bothLanesNS) continue;
+
+      const nTotal = n0.total + n1.total;
+      const sTotal = s0.total + s1.total;
+      const nsScore = nTotal + sTotal + (nTotal > 0 && sTotal > 0 ? 10 : 0);
+      const ewScore = w0.total + e1.total + (w0.total > 0 && e1.total > 0 ? 5 : 0);
+      if (nsScore <= ewScore) continue;
+
+      // If BOTH narrow E & W ends touch shore/road/bridge, require stronger built N–S road/bridge evidence
+      // so a single-lane E–W bridge in a narrow canal never falsely merges into a 2×1 N–S span!
+      const nsBuilt = n0.built + n1.built + s0.built + s1.built;
+      const ewBuilt = w0.built + e1.built;
+      if (w0.total > 0 && e1.total > 0 && nsBuilt <= ewBuilt) continue;
+
+      b0.size = 1;
+      b0.sizeX = 2;
+      b0.sizeZ = 1;
+      t1.buildingId = b0.id;
+      byId.delete(b1.id);
+      state.buildings = state.buildings.filter((b) => b.id !== b1.id);
+      mergedAny = true;
+    }
+  }
+
+  // Vertical side-by-side 1×2 (spans E–W across X)
+  for (let z = 0; z < n - 1; z++) {
+    for (let x = 0; x < n; x++) {
+      const t0 = state.tiles[tileIndex(x, z, n)];
+      const t1 = state.tiles[tileIndex(x, z + 1, n)];
+      if (t0.terrain !== 'water' || t1.terrain !== 'water' || t0.hasAqueduct || t1.hasAqueduct) continue;
+      const b0 = t0.buildingId ? byId.get(t0.buildingId) : null;
+      const b1 = t1.buildingId ? byId.get(t1.buildingId) : null;
+      if (!b0 || !b1 || b0.id === b1.id || b0.type !== b1.type || !BRIDGE_TYPES.has(b0.type)) continue;
+      const fp0 = getBuildingFootprint(b0);
+      const fp1 = getBuildingFootprint(b1);
+      if (fp0.w !== 1 || fp0.d !== 1 || fp1.w !== 1 || fp1.d !== 1) continue;
+
+      const e0 = scoreEdgeTile(x + 1, z, b0.id, b1.id);
+      const e1 = scoreEdgeTile(x + 1, z + 1, b0.id, b1.id);
+      const w0 = scoreEdgeTile(x - 1, z, b0.id, b1.id);
+      const w1 = scoreEdgeTile(x - 1, z + 1, b0.id, b1.id);
+      const n0 = scoreEdgeTile(x, z - 1, b0.id, b1.id);
+      const s1 = scoreEdgeTile(x, z + 2, b0.id, b1.id);
+
+      const bothLanesEW =
+        (e0.total > 0 || w0.total > 0) &&
+        (e1.total > 0 || w1.total > 0) &&
+        ((e0.total > 0 && e1.total > 0) || (w0.total > 0 && w1.total > 0));
+      if (!bothLanesEW) continue;
+
+      const eTotal = e0.total + e1.total;
+      const wTotal = w0.total + w1.total;
+      const ewScore = eTotal + wTotal + (eTotal > 0 && wTotal > 0 ? 10 : 0);
+      const nsScore = n0.total + s1.total + (n0.total > 0 && s1.total > 0 ? 5 : 0);
+      if (ewScore <= nsScore) continue;
+
+      const ewBuilt = e0.built + e1.built + w0.built + w1.built;
+      const nsBuilt = n0.built + s1.built;
+      if (n0.total > 0 && s1.total > 0 && ewBuilt <= nsBuilt) continue;
+
+      b0.size = 1;
+      b0.sizeX = 1;
+      b0.sizeZ = 2;
+      t1.buildingId = b0.id;
+      byId.delete(b1.id);
+      state.buildings = state.buildings.filter((b) => b.id !== b1.id);
+      mergedAny = true;
+    }
+  }
+
+  return mergedAny;
+}
+
 export function tryMergeGardensAndPlazas(state: GameState): boolean {
   let mergedAny = false;
   const n = state.gridSize;
@@ -5760,42 +6034,110 @@ export function tryMergeGardensAndPlazas(state: GameState): boolean {
       return Boolean(nb && BRIDGE_TYPES.has(nb.type));
     });
 
-  for (const targetType of ['garden', 'plaza'] as const) {
-    for (let z = 0; z < n - 1; z++) {
-      for (let x = 0; x < n - 1; x++) {
-        const b00 = getBuildingAt(state, x, z);
-        const b10 = getBuildingAt(state, x + 1, z);
-        const b01 = getBuildingAt(state, x, z + 1);
-        const b11 = getBuildingAt(state, x + 1, z + 1);
-        if (!b00 || !b10 || !b01 || !b11) continue;
-        const group = [b00, b10, b01, b11];
-        if (new Set(group.map((b) => b.id)).size !== 4) continue;
-        if (!group.every((b) => b.type === targetType && (b.size ?? 1) === 1)) continue;
-
-        const t00 = state.tiles[tileIndex(x, z, n)];
-        const t10 = state.tiles[tileIndex(x + 1, z, n)];
-        const t01 = state.tiles[tileIndex(x, z + 1, n)];
-        const t11 = state.tiles[tileIndex(x + 1, z + 1, n)];
-        const tiles4 = [t00, t10, t01, t11];
-        const baseElev = t00.elevation;
-        if (!tiles4.every((t) => Math.abs(t.elevation - baseElev) <= 0.08 && !t.hasAqueduct && t.terrain !== 'ramp')) {
-          continue;
+  // Gardens auto-merge with priority 3×3 > 2×2 > 2×1 / 1×2, allowing smaller gardens
+  // fully contained inside a larger garden block to upgrade seamlessly into 2×2 or 3×3!
+  const mergeGardenWindows = (winW: number, winD: number): void => {
+    const targetArea = winW * winD;
+    for (let z = 0; z <= n - winD; z++) {
+      for (let x = 0; x <= n - winW; x++) {
+        const baseElev = state.tiles[tileIndex(x, z, n)].elevation;
+        const unique = new Map<string, BuildingEntity>();
+        let valid = true;
+        for (let dz = 0; dz < winD && valid; dz++) {
+          for (let dx = 0; dx < winW; dx++) {
+            const t = state.tiles[tileIndex(x + dx, z + dz, n)];
+            if (Math.abs(t.elevation - baseElev) > 0.08 || t.hasAqueduct || t.terrain === 'ramp') {
+              valid = false;
+              break;
+            }
+            const gb = t.buildingId ? getBuildingAt(state, x + dx, z + dz) : null;
+            if (!gb || gb.type !== 'garden') {
+              valid = false;
+              break;
+            }
+            if (!unique.has(gb.id)) {
+              const fp = getBuildingFootprint(gb);
+              const area = fp.w * fp.d;
+              if (
+                area >= targetArea ||
+                gb.x < x ||
+                gb.z < z ||
+                gb.x + fp.w > x + winW ||
+                gb.z + fp.d > z + winD
+              ) {
+                valid = false;
+                break;
+              }
+              unique.set(gb.id, gb);
+            }
+          }
         }
-        if (
-          targetType === 'plaza' &&
-          tiles4.some((t) => touchesBridge(t.x, t.z))
-        ) {
-          continue;
-        }
+        if (!valid || unique.size < 2) continue;
 
-        b00.size = 2;
-        const removeIds = new Set([b10.id, b01.id, b11.id]);
+        const anchor = getBuildingAt(state, x, z)!;
+        anchor.x = x;
+        anchor.z = z;
+        if (winW === winD) {
+          anchor.size = winW;
+          anchor.sizeX = undefined;
+          anchor.sizeZ = undefined;
+        } else {
+          anchor.size = 1;
+          anchor.sizeX = winW;
+          anchor.sizeZ = winD;
+        }
+        const removeIds = new Set<string>();
+        for (const id of unique.keys()) {
+          if (id !== anchor.id) removeIds.add(id);
+        }
         state.buildings = state.buildings.filter((b) => !removeIds.has(b.id));
-        t10.buildingId = b00.id;
-        t01.buildingId = b00.id;
-        t11.buildingId = b00.id;
+        for (let dz = 0; dz < winD; dz++) {
+          for (let dx = 0; dx < winW; dx++) {
+            state.tiles[tileIndex(x + dx, z + dz, n)].buildingId = anchor.id;
+          }
+        }
         mergedAny = true;
       }
+    }
+  };
+
+  mergeGardenWindows(3, 3);
+  mergeGardenWindows(2, 2);
+  mergeGardenWindows(2, 1);
+  mergeGardenWindows(1, 2);
+
+  // Plazas auto-merge into 2×2 Grand Plazas when none of the 4 tiles touches a bridge
+  for (let z = 0; z < n - 1; z++) {
+    for (let x = 0; x < n - 1; x++) {
+      const b00 = getBuildingAt(state, x, z);
+      const b10 = getBuildingAt(state, x + 1, z);
+      const b01 = getBuildingAt(state, x, z + 1);
+      const b11 = getBuildingAt(state, x + 1, z + 1);
+      if (!b00 || !b10 || !b01 || !b11) continue;
+      const group = [b00, b10, b01, b11];
+      if (new Set(group.map((b) => b.id)).size !== 4) continue;
+      if (!group.every((b) => b.type === 'plaza' && (b.size ?? 1) === 1)) continue;
+
+      const t00 = state.tiles[tileIndex(x, z, n)];
+      const t10 = state.tiles[tileIndex(x + 1, z, n)];
+      const t01 = state.tiles[tileIndex(x, z + 1, n)];
+      const t11 = state.tiles[tileIndex(x + 1, z + 1, n)];
+      const tiles4 = [t00, t10, t01, t11];
+      const baseElev = t00.elevation;
+      if (!tiles4.every((t) => Math.abs(t.elevation - baseElev) <= 0.08 && !t.hasAqueduct && t.terrain !== 'ramp')) {
+        continue;
+      }
+      if (tiles4.some((t) => touchesBridge(t.x, t.z))) {
+        continue;
+      }
+
+      b00.size = 2;
+      const removeIds = new Set([b10.id, b01.id, b11.id]);
+      state.buildings = state.buildings.filter((b) => !removeIds.has(b.id));
+      t10.buildingId = b00.id;
+      t01.buildingId = b00.id;
+      t11.buildingId = b00.id;
+      mergedAny = true;
     }
   }
   return mergedAny;
@@ -9034,6 +9376,8 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
     }
   }
   repairBlockedRiverMouths(parsed);
+  tryMergeBridges(parsed);
+  tryMergeGardensAndPlazas(parsed);
   recomputeCityFields(parsed);
   if (splitDevolvedPatricianEstates(parsed, false)) {
     recomputeCityFields(parsed);

@@ -41,7 +41,10 @@ describe('Delta undo snapshots', () => {
     applyUndoSnapshot(state, snapG);
     const revertedG = state.buildings.find((b) => b.type === 'garden' && b.x === 17 && b.z === 17);
     assert.equal(revertedG?.size ?? 1, 1, 'Top-left garden size must revert to 1');
-    assert.equal(state.buildings.filter((b) => b.type === 'garden' && b.x >= 17 && b.x <= 18 && b.z >= 17 && b.z <= 18).length, 3);
+    assert.equal(revertedG?.sizeX, 2, 'Top-left garden must revert back to its 2x1 merged footprint');
+    assert.equal(revertedG?.sizeZ, 1);
+    assert.equal(state.buildings.filter((b) => b.type === 'garden' && b.x >= 17 && b.x <= 18 && b.z >= 17 && b.z <= 18).length, 2);
+    assert.equal(state.tiles[tileIndex(18, 17, state.gridSize)].buildingId, revertedG!.id);
     assert.equal(state.tiles[tileIndex(18, 18, state.gridSize)].buildingId, null);
 
     // Seed 4 roads and upgrade 3 to plaza, then undo 4th plaza merge

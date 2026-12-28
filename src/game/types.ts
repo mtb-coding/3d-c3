@@ -223,6 +223,8 @@ export interface BuildingEntity {
   x: number;
   z: number;
   size?: number; // 1..5 square footprint (matches Caesar 3 1x1 through 5x5)
+  sizeX?: number; // optional X-axis footprint for non-square merged structures (e.g. 2x1 / 1x2 gardens)
+  sizeZ?: number; // optional Z-axis footprint for non-square merged structures (e.g. 2x1 / 1x2 gardens)
   rotation: number; // 0..3 quarter turns
   hp: number;
   maxHp: number;

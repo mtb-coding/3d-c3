@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BUILDINGS, GRID_SIZE, TILE_SIZE } from '../game/catalog';
+import { BUILDINGS, getBuildingFootprint, GRID_SIZE, TILE_SIZE } from '../game/catalog';
 import {
   canPlaceBuilding,
   computeRoadFacingRotation,
@@ -22,6 +22,7 @@ import { inBounds, tileIndex } from '../game/worldGen';
 import { createAnimalMesh } from './animalMeshes';
 import {
   getBridgeSpanAxis,
+  getRoadBehindPairedRampInfo,
   getRoadBridgeRampInfo,
   sampleOffsetWalkableElevation,
   sampleRampartElevation,
@@ -406,6 +407,8 @@ export class RomanSceneController {
       rotation: number;
       tier: number;
       size: number;
+      sizeX: number;
+      sizeZ: number;
       governorRank: number;
       onFire: boolean;
       god?: string;
@@ -2782,6 +2785,7 @@ export class RomanSceneController {
       const existing = this.buildingRecords.get(b.id);
       const connMask = computeConnMask(state, b, byId);
       const size = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+      const { w: sizeX, d: sizeZ } = getBuildingFootprint(b);
       const stockLevel =
         b.type === 'warehouse' || b.type === 'granary'
           ? Math.min(4, Math.ceil((getWarehouseTotalUnits(b) / (BUILDINGS[b.type].storageCapacity ?? 60)) * 4))
@@ -2829,9 +2833,15 @@ export class RomanSceneController {
         (b.type === 'road' || b.type === 'plaza' || b.type === 'roadblock') && size === 1
           ? getRoadBridgeRampInfo(state, b.x, b.z, byId)
           : null;
+      const pairedRampApron =
+        b.type === 'road' && size === 1 && !bridgeRamp
+          ? getRoadBehindPairedRampInfo(state, b.x, b.z, byId)
+          : null;
       const rampSig = bridgeRamp
-        ? `${bridgeRamp.dir}:${bridgeRamp.bridgeType}:${bridgeRamp.targetDeckY.toFixed(2)}:${bridgeRamp.hasBack ? 1 : 0}${bridgeRamp.hasLeft ? 1 : 0}${bridgeRamp.hasRight ? 1 : 0}`
-        : '';
+        ? `${bridgeRamp.dir}:${bridgeRamp.bridgeType}:${bridgeRamp.targetDeckY.toFixed(2)}:${bridgeRamp.hasBack ? 1 : 0}${bridgeRamp.hasLeft ? 1 : 0}${bridgeRamp.hasRight ? 1 : 0}:${bridgeRamp.pairedSide ?? ''}:${bridgeRamp.partnerHasOuter ? 1 : 0}${bridgeRamp.partnerHasBack ? 1 : 0}`
+        : pairedRampApron
+          ? `apron:${pairedRampApron.dir}:${pairedRampApron.pairedSide}`
+          : '';
 
       const needsRebuild =
         !existing ||
@@ -2841,6 +2851,8 @@ export class RomanSceneController {
         existing.rotation !== b.rotation ||
         existing.tier !== b.houseTier ||
         existing.size !== size ||
+        existing.sizeX !== sizeX ||
+        existing.sizeZ !== sizeZ ||
         existing.governorRank !== rankKey ||
         existing.onFire !== b.onFire ||
         existing.god !== b.dedicatedGod ||
@@ -2880,7 +2892,7 @@ export class RomanSceneController {
           stockLevel,
           size,
           rankKey,
-          { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp, onPlaza },
+          { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp, pairedRampApron, onPlaza, sizeX, sizeZ },
         );
         if (b.onFire) {
           rawGroup.add(createFireIndicator(this.palette, size));
@@ -2888,8 +2900,9 @@ export class RomanSceneController {
           rawGroup.add(createAlertBeacon(alertKind, this.palette, size));
         }
 
-        const offset = (size - 1) * 0.5;
-        const pos = gridToWorld(b.x + offset, b.z + offset, state.gridSize);
+        const offsetX = (sizeX - 1) * 0.5;
+        const offsetZ = (sizeZ - 1) * 0.5;
+        const pos = gridToWorld(b.x + offsetX, b.z + offsetZ, state.gridSize);
         const isBridge = BRIDGE_SET.has(b.type);
         const wy = isBridge ? 0 : Math.max(0, tile?.elevation ?? 0);
         const isAutoTiled =
@@ -2901,6 +2914,7 @@ export class RomanSceneController {
           b.type === 'ballista_tower' ||
           b.type === 'aqueduct' ||
           b.type === 'reservoir' ||
+          (b.type === 'garden' && sizeX !== sizeZ) ||
           isBridge;
         const rotY = isAutoTiled ? 0 : (b.rotation * Math.PI) / 2;
 
@@ -3028,6 +3042,8 @@ export class RomanSceneController {
           rotation: b.rotation,
           tier: b.houseTier,
           size,
+          sizeX,
+          sizeZ,
           governorRank: rankKey,
           onFire: b.onFire,
           god: b.dedicatedGod,

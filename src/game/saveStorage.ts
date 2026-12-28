@@ -1,4 +1,4 @@
-import { BUILDINGS } from './catalog';
+import { BUILDINGS, getBuildingFootprint } from './catalog';
 import type { GameState, SaveSlotMeta, TerrainType, TileData } from './types';
 
 const IDB_NAME = 'aurelia_imperial_saves_v1';
@@ -192,9 +192,9 @@ export function unpackGameStateRaw(raw: unknown): GameState | null {
     const buildings = Array.isArray(payload.state.buildings) ? payload.state.buildings : [];
     for (const b of buildings) {
       if (!b || typeof b !== 'object') continue;
-      const sz = b.size ?? BUILDINGS[b.type]?.footprint ?? 1;
-      for (let dz = 0; dz < sz; dz++) {
-        for (let dx = 0; dx < sz; dx++) {
+      const { w, d } = getBuildingFootprint(b);
+      for (let dz = 0; dz < d; dz++) {
+        for (let dx = 0; dx < w; dx++) {
           const tx = b.x + dx;
           const tz = b.z + dz;
           if (tx >= 0 && tz >= 0 && tx < gs && tz < gs) {

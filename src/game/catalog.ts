@@ -1,5 +1,6 @@
 import type {
   BuildingDef,
+  BuildingEntity,
   BuildingType,
   CohortType,
   EdictDef,
@@ -17,6 +18,17 @@ import type {
 export const GRID_SIZE = 64;
 export const SANDBOX_GRID_SIZE = 80;
 export const TILE_SIZE = 2.4;
+
+/** Returns exact X (w) and Z (d) tile dimensions for both square and rectangular (e.g. 2×1 / 1×2) buildings */
+export function getBuildingFootprint(
+  b: Pick<BuildingEntity, 'type' | 'size' | 'sizeX' | 'sizeZ'>,
+): { w: number; d: number } {
+  const base = b.size ?? BUILDINGS[b.type]?.footprint ?? 1;
+  return {
+    w: b.sizeX ?? base,
+    d: b.sizeZ ?? base,
+  };
+}
 
 export interface ResourceDef {
   id: ResourceId;

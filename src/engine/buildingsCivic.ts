@@ -37,14 +37,28 @@ import {
   RAMP_JUNCTION_HUB_RATIO,
   resolveRampSideConnections,
   type BridgeRampInfo,
+  type PairedRampApronInfo,
 } from './bridgeElevation';
+import {
+  buildCoveredBridge2x1Mesh,
+  buildCoveredBridge2x2Mesh,
+  buildGarden2x1Mesh,
+  buildGarden3x3Mesh,
+  buildLowBridge2x1Mesh,
+  buildLowBridge2x2Mesh,
+  buildStoneBridge2x1Mesh,
+  buildStoneBridge2x2Mesh,
+} from './proposedModels';
 
 export interface CivicMeshExtra {
   watered?: boolean;
   hasAqueduct?: boolean;
   aqueductConnMask?: number;
   bridgeRamp?: BridgeRampInfo | null;
+  pairedRampApron?: PairedRampApronInfo | null;
   onPlaza?: boolean;
+  sizeX?: number;
+  sizeZ?: number;
 }
 
 /** Shared vertical alignment constants so Aqueducts, Road Arches & Reservoirs join seamlessly */
@@ -764,6 +778,307 @@ function buildJunctionBridgeRamp(
   }
 }
 
+/**
+ * Builds one seamless half of a merged 2×1 double-width bridge approach ramp.
+ * Constructed in canonical LEFT-lane coordinates (inner seam flush at x = +S/2 = +1.20, outer parapet on -X)
+ * and mirrored across X when pairedSide === 'left', guaranteeing zero middle parapet wall, zero chasm,
+ * and millimeter-exact alignment with 2×2 / 2×1 double-width bridges and adjacent flat roads.
+ */
+function buildPairedBridgeApproachRamp(
+  rg: THREE.Group,
+  mat: MaterialPalette,
+  ramp: BridgeRampInfo,
+  hasBack: boolean,
+  hasLeft: boolean,
+  hasRight: boolean,
+  isPlaza: boolean,
+  isWood: boolean,
+  startY: number,
+  endY: number,
+  baseThick: number,
+  wallMat: THREE.Material,
+  roadMat: THREE.Material,
+  curbMat: THREE.Material,
+  skipBollards: boolean,
+): void {
+  const halfTile = S / 2; // 1.20
+  const mirror = ramp.pairedSide === 'left';
+  const hasOuter = mirror ? hasRight : hasLeft;
+  const anyOuter = hasOuter || Boolean(ramp.partnerHasOuter);
+  const hasAnyBack = hasBack || Boolean(ramp.partnerHasBack);
+
+  // Align outer roadway & parapet edge millimeter-for-millimeter with each double-width bridge model
+  const outerTopX =
+    ramp.bridgeType === 'low_bridge'
+      ? -0.76
+      : ramp.bridgeType === 'covered_bridge'
+        ? -0.74
+        : -0.68;
+  const curbW = isWood ? 0.13 : ramp.bridgeType === 'covered_bridge' ? 0.24 : 0.22;
+  const spineHalfW = isPlaza
+    ? 0
+    : ramp.bridgeType === 'low_bridge'
+      ? 0.07
+      : ramp.bridgeType === 'covered_bridge'
+        ? 0.21
+        : 0.17;
+  const spineMat = isWood ? mat.timberDark : mat.travertine;
+  const spineInnerX = halfTile - spineHalfW;
+
+  const curbStartH = isPlaza ? 0.18 : 0.14;
+  const curbEndH = endY + 0.16;
+  const roadHalf = RAMP_HUB_HALF_X; // 0.59
+  const roadCurbOuter = 0.72;
+
+  const emitQuad = (
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    d: Vec3,
+    baseY: number,
+    material: THREE.Material,
+    castShadow: boolean,
+    tileUv = false,
+  ) => {
+    const q: [Vec3, Vec3, Vec3, Vec3] = mirror ? mirrorQuadX(a, b, c, d) : [a, b, c, d];
+    rg.add(buildQuadPrism(...q, baseY, material, castShadow, tileUv));
+  };
+
+  const addSubAndDeck = (a: Vec3, b: Vec3, c: Vec3, d: Vec3, material: THREE.Material = roadMat) => {
+    const subA: Vec3 = [a[0], Math.max(0.01, a[1] - baseThick), a[2]];
+    const subB: Vec3 = [b[0], Math.max(0.01, b[1] - baseThick), b[2]];
+    const subC: Vec3 = [c[0], Math.max(0.01, c[1] - baseThick), c[2]];
+    const subD: Vec3 = [d[0], Math.max(0.01, d[1] - baseThick), d[2]];
+    emitQuad(subA, subB, subC, subD, -0.12, wallMat, true, false);
+    emitQuad(
+      a,
+      b,
+      c,
+      d,
+      Math.max(0.01, Math.min(a[1], b[1], c[1], d[1]) - baseThick),
+      material,
+      false,
+      material === roadMat,
+    );
+  };
+
+  const addOuterBollard = (bx: number, bz: number, yBase = 0) => {
+    const x = mirror ? -bx : bx;
+    if (isWood) {
+      rg.add(box(0.14, 0.36, 0.14, mat.timberDark, x, yBase + 0.24, bz));
+    } else {
+      rg.add(box(0.24, 0.34, 0.24, mat.marble, x, yBase + 0.24, bz));
+      rg.add(box(0.28, 0.06, 0.28, mat.travertine, x, yBase + 0.43, bz));
+    }
+  };
+
+  // Subcase A: Clean straight double-width ramp (no outer perpendicular side roads)
+  if (!anyOuter) {
+    const outerFootX = isPlaza ? -0.98 : hasBack ? -roadHalf : outerTopX;
+    const outerCurbFootOuter = isPlaza ? -1.19 : hasBack ? -roadCurbOuter : outerTopX - curbW;
+    const outerCurbTopOuter = outerTopX - curbW;
+
+    // Continuous sloped carriageway up to the central spine (or full inner seam for plazas)
+    addSubAndDeck(
+      [outerFootX, startY, halfTile],
+      [spineInnerX, startY, halfTile],
+      [spineInnerX, endY, -halfTile],
+      [outerTopX, endY, -halfTile],
+      roadMat,
+    );
+    // Matching inlaid central bridge spine flowing seamlessly down the shared centerline x = +halfTile
+    if (spineHalfW > 0) {
+      const spineBoost = isWood ? 0.012 : 0;
+      addSubAndDeck(
+        [spineInnerX, startY + spineBoost, halfTile],
+        [halfTile, startY + spineBoost, halfTile],
+        [halfTile, endY + spineBoost, -halfTile],
+        [spineInnerX, endY + spineBoost, -halfTile],
+        spineMat,
+      );
+    }
+
+    // Outer-only sloped marble/timber parapet (zero inner middle wall!)
+    emitQuad(
+      [outerCurbFootOuter, curbStartH, halfTile],
+      [outerFootX - 0.004, curbStartH, halfTile],
+      [outerTopX - 0.004, curbEndH, -halfTile],
+      [outerCurbTopOuter, curbEndH, -halfTile],
+      -0.08,
+      curbMat,
+      true,
+      false,
+    );
+
+    if (!skipBollards) {
+      const bollardX = (outerCurbFootOuter + outerFootX) * 0.5;
+      addOuterBollard(bollardX, S * 0.43);
+    }
+    return;
+  }
+
+  // Subcase B: Paired double-width ramp with a perpendicular riverbank side road on one or both outer flanks
+  const hubFrontZ = RAMP_HUB_FRONT_Z;
+  const hubBackZ = RAMP_HUB_BACK_Z;
+  const hubY = startY + (endY - startY) * RAMP_JUNCTION_HUB_RATIO;
+  const hubCurbH = hubY + (isWood ? 0.08 : 0.09);
+  const outerCurbTopOuter = outerTopX - curbW;
+
+  // 1. Unified central bridgehead landing spanning cleanly to the shared inner seam x = +halfTile
+  addSubAndDeck(
+    [-roadHalf, hubY, hubBackZ],
+    [spineInnerX, hubY, hubBackZ],
+    [spineInnerX, hubY, hubFrontZ],
+    [-roadHalf, hubY, hubFrontZ],
+    roadMat,
+  );
+  if (spineHalfW > 0) {
+    const spineBoost = isWood ? 0.012 : 0;
+    addSubAndDeck(
+      [spineInnerX, hubY + spineBoost, hubBackZ],
+      [halfTile, hubY + spineBoost, hubBackZ],
+      [halfTile, hubY + spineBoost, hubFrontZ],
+      [spineInnerX, hubY + spineBoost, hubFrontZ],
+      spineMat,
+    );
+  }
+
+  // 2. Main sloped ramp climbing from the shared landing up to the double-width bridge mouth
+  addSubAndDeck(
+    [-roadHalf, hubY, hubFrontZ],
+    [spineInnerX, hubY, hubFrontZ],
+    [spineInnerX, endY, -halfTile],
+    [outerTopX, endY, -halfTile],
+    roadMat,
+  );
+  if (spineHalfW > 0) {
+    const spineBoost = isWood ? 0.012 : 0;
+    addSubAndDeck(
+      [spineInnerX, hubY + spineBoost, hubFrontZ],
+      [halfTile, hubY + spineBoost, hubFrontZ],
+      [halfTile, endY + spineBoost, -halfTile],
+      [spineInnerX, endY + spineBoost, -halfTile],
+      spineMat,
+    );
+  }
+  // Outer-only main sloped parapet
+  emitQuad(
+    [-roadCurbOuter, hubCurbH, hubFrontZ],
+    [-roadHalf - 0.004, hubCurbH, hubFrontZ],
+    [outerTopX - 0.004, curbEndH, -halfTile],
+    [outerCurbTopOuter, curbEndH, -halfTile],
+    -0.08,
+    curbMat,
+    true,
+    false,
+  );
+
+  // 3. Back approach ramp or unified closed shoreline parapet (shared across both lanes!)
+  if (hasAnyBack) {
+    addSubAndDeck(
+      [-roadHalf, startY, halfTile],
+      [spineInnerX, startY, halfTile],
+      [spineInnerX, hubY, hubBackZ],
+      [-roadHalf, hubY, hubBackZ],
+      roadMat,
+    );
+    if (spineHalfW > 0) {
+      const spineBoost = isWood ? 0.012 : 0;
+      addSubAndDeck(
+        [spineInnerX, startY + spineBoost, halfTile],
+        [halfTile, startY + spineBoost, halfTile],
+        [halfTile, hubY + spineBoost, hubBackZ],
+        [spineInnerX, hubY + spineBoost, hubBackZ],
+        spineMat,
+      );
+    }
+    emitQuad(
+      [-roadCurbOuter, curbStartH, halfTile],
+      [-roadHalf - 0.004, curbStartH, halfTile],
+      [-roadHalf - 0.004, hubCurbH, hubBackZ],
+      [-roadCurbOuter, hubCurbH, hubBackZ],
+      -0.08,
+      curbMat,
+      true,
+      false,
+    );
+    if (hasOuter) {
+      emitQuad(
+        [-roadCurbOuter, hubCurbH, roadCurbOuter],
+        [-roadHalf - 0.004, hubCurbH, roadCurbOuter],
+        [-roadHalf - 0.004, hubCurbH, hubBackZ + 0.004],
+        [-roadCurbOuter, hubCurbH, hubBackZ + 0.004],
+        -0.08,
+        curbMat,
+        true,
+        false,
+      );
+    }
+  } else {
+    emitQuad(
+      [-roadCurbOuter, hubCurbH, roadCurbOuter],
+      [halfTile, hubCurbH, roadCurbOuter],
+      [halfTile, hubCurbH, hubBackZ + 0.004],
+      [-roadCurbOuter, hubCurbH, hubBackZ + 0.004],
+      -0.08,
+      curbMat,
+      true,
+      false,
+    );
+    if (!skipBollards) {
+      addOuterBollard(-0.66, 0.66, Math.max(0, hubCurbH - 0.14));
+    }
+  }
+
+  // 4. Outer side ramp (if perpendicular riverbank road enters this flank) or closed outer parapet wall
+  if (hasOuter) {
+    const tJoin = (hubFrontZ - -0.26) / (halfTile + hubFrontZ);
+    const yJoin = hubCurbH + (curbEndH - hubCurbH) * tJoin;
+    const xJoinOuter = -roadCurbOuter + (outerCurbTopOuter - -roadCurbOuter) * tJoin;
+    addSubAndDeck(
+      [-halfTile, startY, roadHalf],
+      [-roadHalf, hubY, hubBackZ],
+      [-roadHalf, hubY, hubFrontZ],
+      [-halfTile, startY, -roadHalf],
+      roadMat,
+    );
+    emitQuad(
+      [-halfTile, curbStartH, -(roadHalf + 0.004)],
+      [-roadHalf - 0.004, hubCurbH, hubFrontZ],
+      [xJoinOuter, yJoin, -0.26],
+      [-halfTile, curbStartH, -roadCurbOuter],
+      -0.08,
+      curbMat,
+      true,
+      false,
+    );
+    emitQuad(
+      [-halfTile, curbStartH, roadCurbOuter],
+      [-roadCurbOuter, hubCurbH, roadCurbOuter],
+      [-roadCurbOuter, hubCurbH, hubBackZ + 0.004],
+      [-halfTile, curbStartH, hubBackZ + 0.004],
+      -0.08,
+      curbMat,
+      true,
+      false,
+    );
+  } else {
+    emitQuad(
+      [-roadCurbOuter, hubCurbH, hubBackZ],
+      [-roadHalf - 0.004, hubCurbH, hubBackZ],
+      [-roadHalf - 0.004, hubCurbH, hubFrontZ],
+      [-roadCurbOuter, hubCurbH, hubFrontZ],
+      -0.08,
+      curbMat,
+      true,
+      false,
+    );
+    if (!skipBollards && hasAnyBack) {
+      addOuterBollard(-0.66, 1.05);
+    }
+  }
+}
+
 /** Builds a cohesive sloped Roman bridge approach ramp matching low timber, stone ship, or covered bridges */
 function buildBridgeApproachRamp(
   g: THREE.Group,
@@ -806,6 +1121,29 @@ function buildBridgeApproachRamp(
   const hasBack = ramp.hasBack ?? inferred.hasBack;
   const hasLeft = ramp.hasLeft ?? inferred.hasLeft;
   const hasRight = ramp.hasRight ?? inferred.hasRight;
+
+  // Merged 2×1 double-width ramp when paired with a sibling ramp abutting the same double-width bridge
+  if (ramp.pairedSide) {
+    buildPairedBridgeApproachRamp(
+      rg,
+      mat,
+      ramp,
+      hasBack,
+      hasLeft,
+      hasRight,
+      isPlaza,
+      isWood,
+      startY,
+      endY,
+      baseThick,
+      wallMat,
+      roadMat,
+      curbMat,
+      skipBollards,
+    );
+    g.add(rg);
+    return { rg, hasBack, hasLeft, hasRight, startY, endY, isWood, roadW };
+  }
 
   if (!hasBack && hasLeft !== hasRight) {
     buildCurvedTurnRamp(
@@ -955,7 +1293,12 @@ function addAqueductArchOverRoad(
 }
 
 /** Renders seamless auto-tiled Roman cobblestone road paving, travertine curbs, footings, and crossroads medallion */
-function addRoadPavingAndCurbs(g: THREE.Group, mat: MaterialPalette, connMask: number): void {
+function addRoadPavingAndCurbs(
+  g: THREE.Group,
+  mat: MaterialPalette,
+  connMask: number,
+  pairedRampApron?: PairedRampApronInfo | null,
+): void {
   // Strictly partitioned non-overlapping geometry: zero coplanar faces, zero Z-fighting across junctions or neighbor tiles!
   const roadW = 1.18;
   const roadHalf = roadW / 2; // 0.59
@@ -967,6 +1310,20 @@ function addRoadPavingAndCurbs(g: THREE.Group, mat: MaterialPalette, connMask: n
   const e = (connMask & 2) !== 0;
   const s = (connMask & 4) !== 0;
   const w = (connMask & 8) !== 0;
+
+  // When sitting directly behind one lane of a merged 2×1 bridge ramp beside a sibling flat road,
+  // fill the shared ramp-facing inner corner with seamless basalt paving instead of a protruding curb notch
+  let fillNE = false;
+  let fillNW = false;
+  let fillSE = false;
+  let fillSW = false;
+  if (pairedRampApron) {
+    const { dir, pairedSide } = pairedRampApron;
+    if ((dir === 'N' && pairedSide === 'right') || (dir === 'E' && pairedSide === 'left')) fillNE = n && e;
+    if ((dir === 'N' && pairedSide === 'left') || (dir === 'W' && pairedSide === 'right')) fillNW = n && w;
+    if ((dir === 'S' && pairedSide === 'left') || (dir === 'E' && pairedSide === 'right')) fillSE = s && e;
+    if ((dir === 'S' && pairedSide === 'right') || (dir === 'W' && pairedSide === 'left')) fillSW = s && w;
+  }
 
   // Arm reaches strictly from roadHalf (0.59) to halfTile (1.20) — never overlaps center pad or neighbor tile
   const armLen = halfTile - roadHalf; // 0.61
@@ -1033,7 +1390,7 @@ function addRoadPavingAndCurbs(g: THREE.Group, mat: MaterialPalette, connMask: n
     // Central flagstone junction pad + arms with seamless tile-continuous UVs
     g.add(roadSlabBox(roadW, roadH, roadW, mat.roadStone, 0, roadH / 2, 0));
     const armsCount = (n ? 1 : 0) + (e ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0);
-    if (armsCount >= 3) {
+    if (armsCount >= 3 && !fillNE && !fillNW && !fillSE && !fillSW) {
       // Subtle Roman crossroads medallion stone raised cleanly above roadH
       g.add(cyl(0.28, 0.3, 0.025, 8, mat.travertine, 0, roadH + 0.014, 0, false));
     }
@@ -1063,30 +1420,36 @@ function addRoadPavingAndCurbs(g: THREE.Group, mat: MaterialPalette, connMask: n
 
     if (n) {
       g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, -armCenter));
-      if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, -sideCurbCenter, false));
-      if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, -sideCurbCenter, false));
+      if (w && !fillNW) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, -sideCurbCenter, false));
+      if (e && !fillNE) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, -sideCurbCenter, false));
     }
     if (s) {
       g.add(roadSlabBox(roadW, roadH, armLen, mat.roadStone, 0, roadH / 2, armCenter));
-      if (w) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, sideCurbCenter, false));
-      if (e) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, sideCurbCenter, false));
+      if (w && !fillSW) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, -curbEdge, curbH / 2, sideCurbCenter, false));
+      if (e && !fillSE) g.add(box(curbW, curbH, sideCurbLen, mat.travertine, curbEdge, curbH / 2, sideCurbCenter, false));
     }
     if (e) {
       g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, armCenter, roadH / 2, 0));
-      if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, -curbEdge, false));
-      if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, curbEdge, false));
+      if (n && !fillNE) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, -curbEdge, false));
+      if (s && !fillSE) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, sideCurbCenter, curbH / 2, curbEdge, false));
     }
     if (w) {
       g.add(roadSlabBox(armLen, roadH, roadW, mat.roadStone, -armCenter, roadH / 2, 0));
-      if (n) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, -curbEdge, false));
-      if (s) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, curbEdge, false));
+      if (n && !fillNW) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, -curbEdge, false));
+      if (s && !fillSW) g.add(box(sideCurbLen, curbH, curbW, mat.travertine, -sideCurbCenter, curbH / 2, curbEdge, false));
     }
 
-    // Corner curb stones only where both adjacent edges are open (closed edges already span the corner)
-    if (n && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, -curbEdge, false));
-    if (n && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, -curbEdge, false));
-    if (s && w) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, curbEdge, false));
-    if (s && e) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, curbEdge, false));
+    // Corner curb stones only where both adjacent edges are open and not part of a paired bridge ramp apron
+    if (n && w && !fillNW) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, -curbEdge, false));
+    if (n && e && !fillNE) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, -curbEdge, false));
+    if (s && w && !fillSW) g.add(box(curbW, curbH, curbW, mat.travertine, -curbEdge, curbH / 2, curbEdge, false));
+    if (s && e && !fillSE) g.add(box(curbW, curbH, curbW, mat.travertine, curbEdge, curbH / 2, curbEdge, false));
+
+    // Seamless basalt paving corner fills meeting a merged 2×1 bridge ramp foot with zero grass cutout
+    if (fillNE) g.add(roadSlabBox(armLen, roadH, armLen, mat.roadStone, armCenter, roadH / 2, -armCenter));
+    if (fillNW) g.add(roadSlabBox(armLen, roadH, armLen, mat.roadStone, -armCenter, roadH / 2, -armCenter));
+    if (fillSE) g.add(roadSlabBox(armLen, roadH, armLen, mat.roadStone, armCenter, roadH / 2, armCenter));
+    if (fillSW) g.add(roadSlabBox(armLen, roadH, armLen, mat.roadStone, -armCenter, roadH / 2, armCenter));
   }
 }
 
@@ -1179,6 +1542,29 @@ function buildBridgeRampRoadblock(
     true,
   );
   const rampHalf = roadW / 2;
+
+  // Paired 2×1 bridge ramp roadblock: outer toll pier + slim centerline catch pier with hinged boom arm across the lane
+  if (ramp.pairedSide) {
+    const mirror = ramp.pairedSide === 'left';
+    const hasOuter = mirror ? hasRight : hasLeft;
+    const anyOuter = hasOuter || Boolean(ramp.partnerHasOuter);
+    const pz = anyOuter ? -0.56 : 0.6;
+    const deckY = anyOuter
+      ? startY + (endY - startY) * (RAMP_JUNCTION_HUB_RATIO + (1 - RAMP_JUNCTION_HUB_RATIO) * 0.42)
+      : startY + (endY - startY) * 0.25;
+    const yRef = deckY - 0.09;
+    const outerX = mirror ? 0.86 : -0.86;
+    const innerX = mirror ? -1.04 : 1.04;
+    const outerTopY = addRampTollPier(rg, mat, outerX, pz, yRef, yRef, 0.28, 0.30);
+    const innerTopY = addRampTollPier(rg, mat, innerX, pz, yRef, yRef, 0.22, 0.24);
+    const hx = mirror ? outerX - 0.14 : outerX + 0.14;
+    const yaw = mirror ? Math.PI : 0;
+    const spanLen = Math.abs(innerX - outerX) - 0.25;
+    addRoadblockBoomArm(rg, mat, hx, pz, yaw, spanLen, yRef);
+    addBanner(rg, mat, outerX, outerTopY, pz, 0.78, mat.crimson);
+    addBrazier(rg, mat, innerX, innerTopY, pz, 0.56);
+    return;
+  }
 
   // Variant A: Straight approach ramp
   if (!hasLeft && !hasRight) {
@@ -1327,7 +1713,7 @@ export function buildCivicBuildingMesh(
         return g;
       }
 
-      addRoadPavingAndCurbs(g, mat, connMask);
+      addRoadPavingAndCurbs(g, mat, connMask, extra?.pairedRampApron);
 
       if (hasAqueduct) {
         addAqueductArchOverRoad(g, mat, watered, connMask, extra?.aqueductConnMask);
@@ -1393,8 +1779,22 @@ export function buildCivicBuildingMesh(
     }
 
     case 'low_bridge': {
-      // Caesar III Low Wooden Bridge (Pons Sublicius): exact tile span S (zero Z-fighting), oak pilings with stone collars, diagonal knee-braces, cedar planks (top Y = 0.505) & wooden railings
+      // Caesar III Low Wooden Bridge (Pons Sublicius): 1×1, 2×1/1×2, or merged 2×2 double-width timber bridge (top Y = 0.505)
+      const bw = extra?.sizeX ?? size;
+      const bd = extra?.sizeZ ?? size;
       const horizontal = (connMask & 10) !== 0 && (connMask & 5) === 0;
+      if (bw === 2 && bd === 2) {
+        const bg = buildLowBridge2x2Mesh(mat);
+        bg.rotation.y = horizontal ? Math.PI / 2 : 0;
+        g.add(bg);
+        return g;
+      }
+      if ((bw === 2 && bd === 1) || (bw === 1 && bd === 2)) {
+        const bg = buildLowBridge2x1Mesh(mat);
+        bg.rotation.y = bw === 1 && bd === 2 ? Math.PI / 2 : 0;
+        g.add(bg);
+        return g;
+      }
       const bg = new THREE.Group();
       bg.rotation.y = horizontal ? Math.PI / 2 : 0;
       // 6 driven oak pilings anchored deep into riverbed/lakebed with stone waterline collars
@@ -1441,8 +1841,22 @@ export function buildCivicBuildingMesh(
     }
 
     case 'bridge': {
-      // Caesar III High Stone Ship Bridge (Pons Lapideus): exact span S with zero coplanar overlap!
+      // Caesar III High Stone Ship Bridge (Pons Lapideus): 1×1, 2×1/1×2, or merged 2×2 double-width stone viaduct (top Y = 1.03)
+      const bw = extra?.sizeX ?? size;
+      const bd = extra?.sizeZ ?? size;
       const horizontal = (connMask & 10) !== 0 && (connMask & 5) === 0;
+      if (bw === 2 && bd === 2) {
+        const bg = buildStoneBridge2x2Mesh(mat);
+        bg.rotation.y = horizontal ? Math.PI / 2 : 0;
+        g.add(bg);
+        return g;
+      }
+      if ((bw === 2 && bd === 1) || (bw === 1 && bd === 2)) {
+        const bg = buildStoneBridge2x1Mesh(mat);
+        bg.rotation.y = bw === 1 && bd === 2 ? Math.PI / 2 : 0;
+        g.add(bg);
+        return g;
+      }
       const bg = new THREE.Group();
       bg.rotation.y = horizontal ? Math.PI / 2 : 0;
       // Structural travertine deck slab (0.81..0.95) & basalt cobblestone roadway strictly ON TOP (0.95..1.03 = STONE_BRIDGE_DECK_Y)
@@ -1480,8 +1894,22 @@ export function buildCivicBuildingMesh(
     }
 
     case 'covered_bridge': {
-      // Imperial Colonnaded Covered Viaduct Bridge (Pons Tectus): exact span S with zero coplanar Z-fighting!
+      // Imperial Colonnaded Covered Viaduct Bridge (Pons Tectus): 1×1, 2×1/1×2, or merged 2×2 two-tier Roman Basilica Viaduct (top Y = 1.06)
+      const bw = extra?.sizeX ?? size;
+      const bd = extra?.sizeZ ?? size;
       const horizontal = (connMask & 10) !== 0 && (connMask & 5) === 0;
+      if (bw === 2 && bd === 2) {
+        const bg = buildCoveredBridge2x2Mesh(mat);
+        bg.rotation.y = horizontal ? Math.PI / 2 : 0;
+        g.add(bg);
+        return g;
+      }
+      if ((bw === 2 && bd === 1) || (bw === 1 && bd === 2)) {
+        const bg = buildCoveredBridge2x1Mesh(mat);
+        bg.rotation.y = bw === 1 && bd === 2 ? Math.PI / 2 : 0;
+        g.add(bg);
+        return g;
+      }
       const bg = new THREE.Group();
       bg.rotation.y = horizontal ? Math.PI / 2 : 0;
       // High vaulted stone arch & inlaid marble promenade deck (0.81..1.03), basalt strip strictly ON TOP (1.03..1.06 = COVERED_BRIDGE_DECK_Y)
@@ -1652,6 +2080,19 @@ export function buildCivicBuildingMesh(
     }
 
     case 'garden': {
+      // Merged 3×3 Imperial Botanical Garden & Tholos Rotunda
+      if (size === 3) {
+        return buildGarden3x3Mesh(mat);
+      }
+      // Merged 2×1 or 1×2 Promenade & Pergola Garden
+      const gw = extra?.sizeX ?? size;
+      const gd = extra?.sizeZ ?? size;
+      if ((gw === 2 && gd === 1) || (gw === 1 && gd === 2)) {
+        const bg = buildGarden2x1Mesh(mat);
+        if (gd === 2) bg.rotation.y = Math.PI / 2;
+        g.add(bg);
+        return g;
+      }
       // Merged 2×2 Grand Roman Peristyle Garden: marble curb, cross promenades, ornate central tiered fountain, marble benches, topiary flowerbeds & tall cypresses!
       if (size === 2) {
         const span = S * 1.94;

@@ -169,8 +169,16 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
       building.type === 'well' ||
       building.type === 'bathhouse');
 
+  const bW = building ? building.sizeX ?? building.size ?? def?.footprint ?? 1 : 1;
+  const bD = building ? building.sizeZ ?? building.size ?? def?.footprint ?? 1 : 1;
+  const isMerged2x1Garden = building && building.type === 'garden' && bW * bD === 2;
+  const isMerged3x3Garden = building && building.type === 'garden' && bW === 3 && bD === 3;
   const isMergedDecor =
-    building && building.size === 2 && (building.type === 'garden' || building.type === 'plaza');
+    building && bW === 2 && bD === 2 && (building.type === 'garden' || building.type === 'plaza');
+  const isMergedBridge =
+    building &&
+    bW * bD >= 2 &&
+    (building.type === 'low_bridge' || building.type === 'bridge' || building.type === 'covered_bridge');
   const isThickWall = building && building.type === 'wall' && building.size === 2;
 
   const headerTitle =
@@ -179,15 +187,21 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
         ? isVacantLot
           ? 'Vacant Housing Lot'
           : `${building.size === 2 ? '2×2 ' : ''}${HOUSING_TIERS[Math.min(HOUSING_TIERS.length - 1, Math.max(0, building.houseTier - 1))].name}`
-        : isMergedDecor
-          ? `Grand ${def.name} (2×2)`
-          : isThickWall
-            ? 'Thick Wall (2×2)'
-            : building.type === 'roadblock' && building.onPlaza
-              ? 'Roadblock on Plaza (1×1)'
-              : building.type === 'temple'
-                ? `Temple of ${GOD_TEMPLATES[building.dedicatedGod ?? 'jupiter'].name} (${building.size ?? def.footprint ?? 2}×${building.size ?? def.footprint ?? 2})`
-                : `${def.name} (${building.size ?? def.footprint ?? 1}×${building.size ?? def.footprint ?? 1})`
+        : isMerged3x3Garden
+          ? 'Imperial Botanical Garden (3×3)'
+          : isMerged2x1Garden
+            ? `Promenade Garden (${bW}×${bD})`
+            : isMergedDecor
+              ? `Grand ${def.name} (2×2)`
+              : isMergedBridge
+                ? `Double ${def.name} (${bW}×${bD})`
+                : isThickWall
+                  ? 'Thick Wall (2×2)'
+                  : building.type === 'roadblock' && building.onPlaza
+                    ? 'Roadblock on Plaza (1×1)'
+                    : building.type === 'temple'
+                      ? `Temple of ${GOD_TEMPLATES[building.dedicatedGod ?? 'jupiter'].name} (${bW}×${bD})`
+                      : `${def.name} (${bW}×${bD})`
       : `Plot (${tile.x}, ${tile.z})`;
 
   return (

@@ -4,7 +4,7 @@ import type { MaterialPalette } from './materials';
 import { box, cyl, S } from './archHelpers';
 import { buildIndustryBuildingMesh } from './buildingsIndustry';
 import { buildCivicBuildingMesh } from './buildingsCivic';
-import type { BridgeRampInfo } from './bridgeElevation';
+import type { BridgeRampInfo, PairedRampApronInfo } from './bridgeElevation';
 
 export interface BuildingMeshExtra {
   watered?: boolean;
@@ -12,7 +12,10 @@ export interface BuildingMeshExtra {
   aqueductConnMask?: number;
   inventory?: Partial<Record<ResourceId, number>>;
   bridgeRamp?: BridgeRampInfo | null;
+  pairedRampApron?: PairedRampApronInfo | null;
   onPlaza?: boolean;
+  sizeX?: number;
+  sizeZ?: number;
 }
 
 /**
@@ -174,8 +177,16 @@ export function createBuildingMesh(
     governorRank,
     extra,
   );
-  // House, garden, plaza, and wall handle 1x1 and merged 2x2 natively without extra scaling
-  if (type === 'house' || type === 'garden' || type === 'plaza' || type === 'wall') {
+  // House, garden, plaza, wall, and bridges handle 1x1 and merged footprints natively without extra scaling
+  if (
+    type === 'house' ||
+    type === 'garden' ||
+    type === 'plaza' ||
+    type === 'wall' ||
+    type === 'low_bridge' ||
+    type === 'bridge' ||
+    type === 'covered_bridge'
+  ) {
     attachBuildingShadowApron(inner, type, mat, size, houseTier);
     return inner;
   }

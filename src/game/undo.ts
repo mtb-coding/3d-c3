@@ -25,6 +25,8 @@ interface BuildingStructuralBefore {
   x: number;
   z: number;
   size?: number;
+  sizeX?: number;
+  sizeZ?: number;
   rotation: number;
   dedicatedGod?: GodId;
   onPlaza?: boolean;
@@ -194,6 +196,8 @@ export function finalizeUndoSnapshot(snap: UndoSnapshot, stateAfter: GameState):
       beforeB.x !== afterB.x ||
       beforeB.z !== afterB.z ||
       beforeB.size !== afterB.size ||
+      beforeB.sizeX !== afterB.sizeX ||
+      beforeB.sizeZ !== afterB.sizeZ ||
       beforeB.rotation !== afterB.rotation ||
       beforeB.dedicatedGod !== afterB.dedicatedGod ||
       beforeB.onPlaza !== afterB.onPlaza
@@ -204,6 +208,8 @@ export function finalizeUndoSnapshot(snap: UndoSnapshot, stateAfter: GameState):
         x: beforeB.x,
         z: beforeB.z,
         size: beforeB.size,
+        sizeX: beforeB.sizeX,
+        sizeZ: beforeB.sizeZ,
         rotation: beforeB.rotation,
         dedicatedGod: beforeB.dedicatedGod,
         onPlaza: beforeB.onPlaza,
@@ -320,6 +326,8 @@ export function applyUndoSnapshot(state: GameState, snap: UndoSnapshot): void {
       live.x = prevB.x;
       live.z = prevB.z;
       live.size = prevB.size;
+      live.sizeX = prevB.sizeX;
+      live.sizeZ = prevB.sizeZ;
       live.rotation = prevB.rotation;
       live.dedicatedGod = prevB.dedicatedGod;
       live.onPlaza = prevB.onPlaza;
