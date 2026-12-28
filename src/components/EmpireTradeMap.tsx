@@ -1,6 +1,6 @@
 import React from 'react';
 import empireMapImg from '../assets/images/roman_empire_map_1797702609656.jpg';
-import { RESOURCES } from '../game/catalog';
+import { RESOURCES, ROMAN_CITIES, ROMAN_CITY_BY_ID } from '../game/catalog';
 import type { GameState, TradeCity } from '../game/types';
 
 interface EmpireTradeMapProps {
@@ -19,7 +19,14 @@ interface MapPoint {
 }
 
 // Calibrated 16:9 (960x540) coordinates matching the painted Mediterranean Empire cartography
-function getProvinceHub(scenarioId: string): { id: string; x: number; y: number; label: string } {
+function getProvinceHub(state: GameState): { id: string; x: number; y: number; label: string } {
+  const scenarioId = state.scenarioId;
+  if (scenarioId === 'sandbox' && state.provinceCityId) {
+    const def = ROMAN_CITY_BY_ID[state.provinceCityId];
+    if (def) {
+      return { id: def.id, x: def.svgX, y: def.svgY, label: def.name.toUpperCase() };
+    }
+  }
   if (scenarioId === 'massilia') {
     return { id: 'massilia', x: 318, y: 196, label: 'MASSILIA' };
   }
@@ -32,20 +39,31 @@ function getProvinceHub(scenarioId: string): { id: string; x: number; y: number;
   if (scenarioId === 'alexandria_nova') {
     return { id: 'alexandria_nova', x: 758, y: 412, label: 'NOVA ALEXANDRIA' };
   }
+  if (scenarioId === 'sandbox' && state.provinceName) {
+    return { id: 'tarraco', x: 236, y: 244, label: state.provinceName.toUpperCase() };
+  }
   return { id: 'tarraco', x: 236, y: 244, label: 'TARRACO' };
 }
 
-const CITY_COORDS: Record<string, MapPoint> = {
-  tarraco: { x: 236, y: 244, labelDx: 0, labelDy: 14 },
-  londinium: { x: 232, y: 38, labelDx: 0, labelDy: 14 },
-  massilia: { x: 318, y: 196, labelDx: 0, labelDy: -22 },
-  hispalis: { x: 118, y: 298, labelDx: 0, labelDy: 14 },
-  rome: { x: 454, y: 232, labelDx: 0, labelDy: -22 },
-  carthago: { x: 414, y: 320, labelDx: 0, labelDy: 14 },
-  corinthus: { x: 620, y: 294, labelDx: 0, labelDy: -22 },
-  alexandria: { x: 764, y: 412, labelDx: 0, labelDy: 14 },
-  antiochia: { x: 840, y: 304, labelDx: 0, labelDy: -22 },
+const CITY_LABEL_OFFSETS: Record<string, [number, number]> = {
+  tarraco: [0, 14],
+  londinium: [0, 14],
+  massilia: [0, -22],
+  hispalis: [0, 14],
+  rome: [0, -22],
+  carthago: [0, 14],
+  corinthus: [0, -22],
+  alexandria: [0, 14],
+  antiochia: [0, -22],
 };
+
+const CITY_COORDS: Record<string, MapPoint> = Object.fromEntries(
+  ROMAN_CITIES.map((c) => {
+    const off = CITY_LABEL_OFFSETS[c.id];
+    const dy = off ? off[1] : c.svgY > 290 ? 14 : -22;
+    return [c.id, { x: c.svgX, y: c.svgY, labelDx: off ? off[0] : 0, labelDy: dy }];
+  }),
+);
 
 function projectCity(c: TradeCity): MapPoint {
   return (
@@ -58,94 +76,229 @@ function projectCity(c: TradeCity): MapPoint {
   );
 }
 
-// Maritime and overland waypoint graph so sea routes from EVERY starting province sail through open water
+// Weighted sea & land waypoint graph so all 27 Roman cities route naturally around coasts, straits & mountain passes
 const SEA_WP: Record<string, [number, number]> = {
   channel: [212, 74],
   biscay: [112, 160],
   atlantic_sw: [64, 294],
   gibraltar: [140, 326],
+  alboran: [198, 326],
   balearic: [288, 276],
   gulf_lion: [324, 224],
+  ligurian: [378, 214],
   tyrrhenian: [404, 266],
   sicily_strait: [462, 336],
+  adriatic_n: [498, 178],
+  adriatic_s: [534, 244],
   ionian: [552, 344],
+  aegean: [660, 296],
   crete_south: [646, 378],
   levant: [782, 362],
+  cyprus_north: [776, 324],
 };
+
+const SEA_EDGES: readonly [string, string][] = [
+  ['channel', 'biscay'],
+  ['biscay', 'atlantic_sw'],
+  ['atlantic_sw', 'gibraltar'],
+  ['gibraltar', 'alboran'],
+  ['alboran', 'balearic'],
+  ['balearic', 'gulf_lion'],
+  ['balearic', 'tyrrhenian'],
+  ['balearic', 'sicily_strait'],
+  ['gulf_lion', 'ligurian'],
+  ['ligurian', 'tyrrhenian'],
+  ['tyrrhenian', 'sicily_strait'],
+  ['sicily_strait', 'ionian'],
+  ['sicily_strait', 'crete_south'],
+  ['ionian', 'adriatic_s'],
+  ['adriatic_s', 'adriatic_n'],
+  ['ionian', 'aegean'],
+  ['ionian', 'crete_south'],
+  ['aegean', 'crete_south'],
+  ['aegean', 'cyprus_north'],
+  ['crete_south', 'levant'],
+  ['cyprus_north', 'levant'],
+];
 
 const LAND_WP: Record<string, [number, number]> = {
+  dover: [242, 66],
+  gaul_north: [258, 108],
+  aquitania: [216, 174],
+  rhone: [298, 162],
   pyrenees: [252, 212],
   hispania_mid: [182, 266],
-  rhone: [298, 162],
-  gaul_north: [258, 108],
-  dover: [242, 66],
+  iberia_west: [118, 252],
+  alps_west: [358, 174],
   alps_coast: [382, 198],
+  po_valley: [436, 152],
+  italy_mid: [458, 206],
+  italy_south: [498, 264],
+  noricum_pass: [506, 128],
+  pannonia_pass: [576, 148],
+  balkans: [604, 224],
+  anatolia: [754, 256],
+  levant_coast: [824, 344],
+  maghreb_west: [252, 342],
+  maghreb_mid: [336, 338],
+  maghreb_east: [380, 344],
+  tripolitania: [508, 396],
+  cyrenaica: [626, 412],
+  nile_delta: [748, 416],
+  nile_upper: [778, 474],
 };
 
-type RouteKey = string;
+const LAND_EDGES: readonly [string, string][] = [
+  ['dover', 'gaul_north'],
+  ['gaul_north', 'aquitania'],
+  ['aquitania', 'pyrenees'],
+  ['aquitania', 'rhone'],
+  ['gaul_north', 'rhone'],
+  ['rhone', 'pyrenees'],
+  ['pyrenees', 'hispania_mid'],
+  ['hispania_mid', 'iberia_west'],
+  ['rhone', 'alps_west'],
+  ['rhone', 'alps_coast'],
+  ['alps_west', 'po_valley'],
+  ['alps_coast', 'po_valley'],
+  ['po_valley', 'italy_mid'],
+  ['italy_mid', 'italy_south'],
+  ['po_valley', 'noricum_pass'],
+  ['noricum_pass', 'pannonia_pass'],
+  ['pannonia_pass', 'balkans'],
+  ['balkans', 'anatolia'],
+  ['anatolia', 'levant_coast'],
+  ['levant_coast', 'nile_delta'],
+  ['nile_delta', 'nile_upper'],
+  ['maghreb_west', 'maghreb_mid'],
+  ['maghreb_mid', 'maghreb_east'],
+  ['maghreb_east', 'tripolitania'],
+  ['tripolitania', 'cyrenaica'],
+  ['cyrenaica', 'nile_delta'],
+];
 
-function getWaypoints(hubId: string, cityId: string, routeType: 'sea' | 'land'): [number, number][] {
-  const key: RouteKey = `${hubId}->${cityId}`;
-  if (routeType === 'sea') {
-    // Sea waypoints ordered from hub to destination along true Mediterranean & Atlantic channels
-    const map: Record<string, string[]> = {
-      // From Tarraco
-      'tarraco->rome': ['balearic', 'tyrrhenian'],
-      'tarraco->carthago': ['balearic'],
-      'tarraco->corinthus': ['balearic', 'sicily_strait', 'ionian'],
-      'tarraco->alexandria': ['balearic', 'sicily_strait', 'crete_south'],
-      'tarraco->antiochia': ['balearic', 'sicily_strait', 'crete_south', 'levant'],
-      'tarraco->londinium': ['gibraltar', 'atlantic_sw', 'biscay', 'channel'],
-      // From Massilia
-      'massilia->rome': ['gulf_lion', 'tyrrhenian'],
-      'massilia->tarraco': ['gulf_lion'],
-      'massilia->carthago': ['gulf_lion', 'balearic'],
-      'massilia->corinthus': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'ionian'],
-      'massilia->alexandria': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south'],
-      'massilia->antiochia': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south', 'levant'],
-      // From Lutetia (via Massilia / Gulf of Lion port corridor or Channel)
-      'lutetia->rome': ['gulf_lion', 'tyrrhenian'],
-      'lutetia->carthago': ['gulf_lion', 'balearic'],
-      'lutetia->corinthus': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'ionian'],
-      'lutetia->alexandria': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south'],
-      'lutetia->antiochia': ['gulf_lion', 'tyrrhenian', 'sicily_strait', 'crete_south', 'levant'],
-      // From Londinium (English Channel -> Atlantic -> Gibraltar -> Mare Nostrum)
-      'londinium->tarraco': ['channel', 'biscay', 'atlantic_sw', 'gibraltar'],
-      'londinium->rome': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'tyrrhenian'],
-      'londinium->carthago': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic'],
-      'londinium->corinthus': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'sicily_strait', 'ionian'],
-      'londinium->alexandria': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'sicily_strait', 'crete_south'],
-      'londinium->antiochia': ['channel', 'biscay', 'atlantic_sw', 'gibraltar', 'balearic', 'sicily_strait', 'crete_south', 'levant'],
-      // From Nova Alexandria (Eastern Med hub sailing west or north to Levant)
-      'alexandria_nova->antiochia': ['levant'],
-      'alexandria_nova->corinthus': ['crete_south', 'ionian'],
-      'alexandria_nova->carthago': ['crete_south', 'sicily_strait'],
-      'alexandria_nova->rome': ['crete_south', 'sicily_strait', 'tyrrhenian'],
-      'alexandria_nova->tarraco': ['crete_south', 'sicily_strait', 'balearic'],
-    };
-    const ids = map[key];
-    if (ids) return ids.map((id) => SEA_WP[id]).filter(Boolean);
-  } else {
-    const landMap: Record<string, string[]> = {
-      'tarraco->massilia': ['pyrenees'],
-      'tarraco->hispalis': ['hispania_mid'],
-      'tarraco->londinium': ['pyrenees', 'rhone', 'gaul_north', 'dover'],
-      'massilia->tarraco': ['pyrenees'],
-      'massilia->hispalis': ['pyrenees', 'hispania_mid'],
-      'massilia->londinium': ['rhone', 'gaul_north', 'dover'],
-      'lutetia->massilia': ['rhone'],
-      'lutetia->hispalis': ['rhone', 'pyrenees', 'hispania_mid'],
-      'lutetia->londinium': ['dover'],
-      'londinium->massilia': ['dover', 'gaul_north', 'rhone'],
-      'londinium->hispalis': ['dover', 'gaul_north', 'pyrenees', 'hispania_mid'],
-      'alexandria_nova->massilia': ['crete_south', 'sicily_strait', 'tyrrhenian', 'gulf_lion'],
-      'alexandria_nova->hispalis': ['crete_south', 'sicily_strait', 'balearic', 'gibraltar'],
-      'alexandria_nova->londinium': ['crete_south', 'sicily_strait', 'tyrrhenian', 'gulf_lion', 'rhone', 'gaul_north', 'dover'],
-    };
-    const ids = landMap[key];
-    if (ids) return ids.map((id) => LAND_WP[id] ?? SEA_WP[id]).filter(Boolean);
+// Fallback bridge links when a cross-sea pair is labeled 'land' in legacy saves
+const CROSS_WATER_BRIDGES: readonly [string, string][] = [
+  ['alps_coast', 'gulf_lion'],
+  ['pyrenees', 'balearic'],
+  ['hispania_mid', 'gibraltar'],
+  ['italy_mid', 'tyrrhenian'],
+  ['italy_south', 'sicily_strait'],
+  ['maghreb_east', 'sicily_strait'],
+  ['maghreb_west', 'alboran'],
+  ['nile_delta', 'crete_south'],
+  ['nile_delta', 'levant'],
+  ['levant_coast', 'levant'],
+  ['balkans', 'aegean'],
+];
+
+function dijkstraWaypoints(
+  startPt: [number, number],
+  endPt: [number, number],
+  nodes: Record<string, [number, number]>,
+  edges: readonly [string, string, number][],
+  preferDirectDist: number,
+  attachCount = 2,
+): [number, number][] {
+  if (Math.hypot(endPt[0] - startPt[0], endPt[1] - startPt[1]) < preferDirectDist) {
+    return [];
   }
-  return [];
+  const adj = new Map<string, { to: string; w: number }[]>();
+  const addEdge = (a: string, b: string, w: number) => {
+    let la = adj.get(a);
+    if (!la) {
+      la = [];
+      adj.set(a, la);
+    }
+    la.push({ to: b, w });
+    let lb = adj.get(b);
+    if (!lb) {
+      lb = [];
+      adj.set(b, lb);
+    }
+    lb.push({ to: a, w });
+  };
+  for (const [a, b, mult] of edges) {
+    const pa = nodes[a];
+    const pb = nodes[b];
+    if (!pa || !pb) continue;
+    addEdge(a, b, Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) * mult);
+  }
+  const attach = (tag: string, pt: [number, number]) => {
+    const ranked = Object.entries(nodes)
+      .map(([id, p]) => ({ id, d: Math.hypot(p[0] - pt[0], p[1] - pt[1]) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, attachCount);
+    for (const r of ranked) {
+      addEdge(tag, r.id, r.d);
+    }
+  };
+  attach('__START__', startPt);
+  attach('__END__', endPt);
+
+  const dist = new Map<string, number>([['__START__', 0]]);
+  const prev = new Map<string, string>();
+  const visited = new Set<string>();
+  const queue: string[] = ['__START__'];
+
+  while (queue.length > 0) {
+    let bestIdx = 0;
+    let bestD = dist.get(queue[0]) ?? Infinity;
+    for (let i = 1; i < queue.length; i++) {
+      const d = dist.get(queue[i]) ?? Infinity;
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = i;
+      }
+    }
+    const cur = queue.splice(bestIdx, 1)[0];
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    if (cur === '__END__') break;
+    const neighbors = adj.get(cur) ?? [];
+    for (const { to, w } of neighbors) {
+      if (visited.has(to)) continue;
+      const nd = bestD + w;
+      if (nd < (dist.get(to) ?? Infinity)) {
+        dist.set(to, nd);
+        prev.set(to, cur);
+        queue.push(to);
+      }
+    }
+  }
+
+  const out: [number, number][] = [];
+  let cur = prev.get('__END__');
+  while (cur && cur !== '__START__') {
+    if (nodes[cur]) out.push(nodes[cur]);
+    cur = prev.get(cur);
+  }
+  out.reverse();
+  return out;
+}
+
+function getWaypoints(
+  hubPt: [number, number],
+  destPt: [number, number],
+  routeType: 'sea' | 'land',
+): [number, number][] {
+  if (routeType === 'sea') {
+    return dijkstraWaypoints(
+      hubPt,
+      destPt,
+      SEA_WP,
+      SEA_EDGES.map(([a, b]) => [a, b, 1.0]),
+      70,
+      2,
+    );
+  }
+  const combinedNodes: Record<string, [number, number]> = { ...LAND_WP, ...SEA_WP };
+  const combinedEdges: [string, string, number][] = [
+    ...LAND_EDGES.map(([a, b]): [string, string, number] => [a, b, 1.0]),
+    ...SEA_EDGES.map(([a, b]): [string, string, number] => [a, b, 2.6]),
+    ...CROSS_WATER_BRIDGES.map(([a, b]): [string, string, number] => [a, b, 2.6]),
+  ];
+  return dijkstraWaypoints(hubPt, destPt, combinedNodes, combinedEdges, 68, 2);
 }
 
 function pointsToSmoothPath(pts: [number, number][]): string {
@@ -175,7 +328,7 @@ function buildRoutePath(
   city: TradeCity,
   dest: MapPoint,
 ): string {
-  const wps = getWaypoints(hub.id, city.id, city.routeType);
+  const wps = getWaypoints([hub.x, hub.y], [dest.x, dest.y], city.routeType);
   if (wps.length > 0) {
     return pointsToSmoothPath([[hub.x, hub.y], ...wps, [dest.x, dest.y]]);
   }
@@ -188,6 +341,78 @@ function buildRoutePath(
   return `M ${sx} ${sy} Q ${mx} ${my} ${ex} ${ey}`;
 }
 
+interface LabelRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  cx: number;
+}
+
+function overlapArea(a: LabelRect, b: LabelRect): number {
+  const ox = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const oy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  return ox * oy;
+}
+
+function computeLabelLayouts(
+  hub: { x: number; y: number; label: string },
+  tradeable: TradeCity[],
+  decorative: TradeCity[],
+): Map<string, LabelRect> {
+  const placed: LabelRect[] = [];
+  const out = new Map<string, LabelRect>();
+  const hubW = Math.max(88, hub.label.length * 8.8);
+  placed.push({ x: hub.x - hubW * 0.5, y: hub.y + 12, w: hubW, h: 17, cx: hub.x });
+  // Also reserve a small box right over the hub dot
+  placed.push({ x: hub.x - 10, y: hub.y - 10, w: 20, h: 20, cx: hub.x });
+  // Reserve legend top-right area
+  placed.push({ x: 786, y: 12, w: 162, h: 74, cx: 867 });
+
+  const placeOne = (c: TradeCity, isDeco: boolean) => {
+    const p = projectCity(c);
+    const h = isDeco && c.id !== 'rome' ? 14 : 16;
+    const w = isDeco && c.id !== 'rome'
+      ? Math.max(58, c.name.length * 6.4 + 12)
+      : Math.max(72, c.name.length * 7.8 + 14);
+    const preferBelow = (p.labelDy ?? -22) > 0;
+    const baseCandidates: [number, number][] = preferBelow
+      ? [
+          [p.x - w * 0.5, p.y + 12],
+          [p.x - w * 0.5, p.y - h - 9],
+          [p.x + 12, p.y - h * 0.5],
+          [p.x - w - 12, p.y - h * 0.5],
+        ]
+      : [
+          [p.x - w * 0.5, p.y - h - 9],
+          [p.x - w * 0.5, p.y + 12],
+          [p.x + 12, p.y - h * 0.5],
+          [p.x - w - 12, p.y - h * 0.5],
+        ];
+    let bestRect: LabelRect | null = null;
+    let bestOverlap = Infinity;
+    for (const [rx, ry] of baseCandidates) {
+      const clampedX = Math.max(18, Math.min(942 - w, rx));
+      const clampedY = Math.max(18, Math.min(522 - h, ry));
+      const rect: LabelRect = { x: clampedX, y: clampedY, w, h, cx: clampedX + w * 0.5 };
+      let ov = 0;
+      for (const pl of placed) ov += overlapArea(rect, pl);
+      if (ov < bestOverlap) {
+        bestOverlap = ov;
+        bestRect = rect;
+        if (ov === 0) break;
+      }
+    }
+    const finalRect = bestRect ?? { x: Math.max(18, Math.min(942 - w, p.x - w * 0.5)), y: Math.max(18, Math.min(522 - h, p.y - h - 9)), w, h, cx: p.x };
+    placed.push(finalRect);
+    out.set(c.id, finalRect);
+  };
+
+  for (const c of tradeable) placeOne(c, false);
+  for (const c of decorative) placeOne(c, true);
+  return out;
+}
+
 export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
   state,
   selectedCityId,
@@ -195,8 +420,16 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
   onSelectCity,
   onOpenTradeRoute,
 }) => {
-  const selectedCity = state.tradeCities.find((c) => c.id === selectedCityId) ?? state.tradeCities[0];
-  const hub = getProvinceHub(state.scenarioId);
+  const tradeableCities = state.tradeCities.filter((c) => c.tradeable !== false);
+  const decorativeCities = state.tradeCities.filter((c) => c.tradeable === false);
+  const selectedCity =
+    state.tradeCities.find((c) => c.id === selectedCityId) ??
+    tradeableCities.find((c) => c.isOpen) ??
+    tradeableCities[0] ??
+    state.tradeCities[0];
+  const hub = getProvinceHub(state);
+  const labelLayouts = computeLabelLayouts(hub, tradeableCities, decorativeCities);
+  const isSelectedTradeable = selectedCity.tradeable !== false;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch" data-testid="empire-trade-map">
@@ -371,8 +604,8 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
               </text>
             </g>
 
-            {/* Trade Routes (dark casing + crisp inner gold/azure stroke + animated galleys & caravans) */}
-            {state.tradeCities.map((c, idx) => {
+            {/* Trade Routes (only for tradeable partners: dark casing + crisp inner gold/azure stroke + animated galleys & caravans) */}
+            {tradeableCities.map((c, idx) => {
               const p = projectCity(c);
               const d = buildRoutePath(hub, c, p);
               const isSel = c.id === selectedCity.id;
@@ -461,6 +694,91 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
               );
             })}
 
+            {/* Distant Decorative Cities (rendered beneath hub & tradeable pins) */}
+            {decorativeCities.map((c) => {
+              const p = projectCity(c);
+              const isSel = c.id === selectedCity.id;
+              const isRome = c.id === 'rome';
+              const box = labelLayouts.get(c.id) ?? {
+                x: p.x - 36,
+                y: p.y - 22,
+                w: 72,
+                h: 14,
+                cx: p.x,
+              };
+              return (
+                <g
+                  key={`deco_${c.id}`}
+                  className="cursor-pointer"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Inspect distant city ${c.name}`}
+                  data-testid={`deco-city-${c.id}`}
+                  onClick={() => onSelectCity(c.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectCity(c.id);
+                    }
+                  }}
+                >
+                  <circle cx={p.x} cy={p.y} r="15" fill="transparent" />
+                  {isSel && (
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={isRome ? 13.5 : 10.5}
+                      fill="#e4bc69"
+                      fillOpacity="0.14"
+                      stroke="#e4bc69"
+                      strokeWidth="1.6"
+                      strokeDasharray="3,2.5"
+                    />
+                  )}
+                  {isRome ? (
+                    <g>
+                      <circle cx={p.x} cy={p.y} r="9.5" fill="none" stroke="#e4bc69" strokeWidth="1.4" strokeOpacity="0.85" />
+                      <circle cx={p.x} cy={p.y} r="6.8" fill="#6f2222" stroke="#f3dfb0" strokeWidth="1.6" />
+                      <circle cx={p.x} cy={p.y} r="2.1" fill="#f7d972" />
+                    </g>
+                  ) : (
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={isSel ? 5.6 : 4.6}
+                      fill="#5c5040"
+                      stroke={isSel ? '#f5e6c8' : '#cbb896'}
+                      strokeWidth={isSel ? 1.5 : 1.15}
+                      opacity="0.86"
+                    />
+                  )}
+                  <rect
+                    x={box.x}
+                    y={box.y}
+                    width={box.w}
+                    height={box.h}
+                    rx="2"
+                    fill="#18120c"
+                    fillOpacity={isSel ? 0.92 : isRome ? 0.88 : 0.72}
+                    stroke={isSel ? '#e4bc69' : isRome ? '#c89d4a' : '#7a6a55'}
+                    strokeWidth={isRome ? 1 : 0.8}
+                  />
+                  <text
+                    x={box.cx}
+                    y={box.y + (isRome ? 11.2 : 10)}
+                    textAnchor="middle"
+                    fill={isSel ? '#fff3d4' : isRome ? '#f0dcac' : '#c2b49a'}
+                    fontFamily="Cinzel, Georgia, serif"
+                    fontSize={isRome ? '9' : '8'}
+                    fontWeight="700"
+                    letterSpacing={isRome ? '0.8' : '0.45'}
+                  >
+                    {isRome ? 'ROMA' : c.name}
+                  </text>
+                </g>
+              );
+            })}
+
             {/* Player Province Capital Hub */}
             <g pointerEvents="none" data-testid="empire-hub-pin">
               <circle cx={hub.x} cy={hub.y} r="13.5" fill="#7d1b1b" fillOpacity="0.34" />
@@ -492,12 +810,16 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
             </g>
 
             {/* Clickable Imperial Trade Cities */}
-            {state.tradeCities.map((c) => {
+            {tradeableCities.map((c) => {
               const p = projectCity(c);
               const isSel = c.id === selectedCity.id;
-              const labelX = p.x + (p.labelDx ?? 0);
-              const labelY = p.y + (p.labelDy ?? -22);
-              const boxW = Math.max(72, c.name.length * 7.8 + 14);
+              const box = labelLayouts.get(c.id) ?? {
+                x: p.x - 36,
+                y: p.y - 22,
+                w: 72,
+                h: 16,
+                cx: p.x,
+              };
               return (
                 <g
                   key={c.id}
@@ -541,10 +863,10 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
                   )}
 
                   <rect
-                    x={labelX - boxW * 0.5}
-                    y={labelY}
-                    width={boxW}
-                    height="16"
+                    x={box.x}
+                    y={box.y}
+                    width={box.w}
+                    height={box.h}
                     rx="2"
                     fill="#18120c"
                     fillOpacity={isSel ? 0.96 : 0.88}
@@ -552,8 +874,8 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
                     strokeWidth={isSel ? 1.2 : 0.9}
                   />
                   <text
-                    x={labelX}
-                    y={labelY + 11.2}
+                    x={box.cx}
+                    y={box.y + 11.2}
                     textAnchor="middle"
                     fill={isSel ? '#fff7e0' : c.isOpen ? '#f5e6c8' : '#d6cab4'}
                     fontFamily="Cinzel, Georgia, serif"
@@ -591,12 +913,12 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
             </g>
 
             {/* Compact Map Legend (Top-Right) */}
-            <g transform="translate(792, 16)" pointerEvents="none">
+            <g transform="translate(788, 16)" pointerEvents="none">
               <rect
                 x="0"
                 y="0"
-                width="152"
-                height="48"
+                width="156"
+                height="66"
                 rx="2"
                 fill="#18120c"
                 fillOpacity="0.9"
@@ -604,12 +926,16 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
                 strokeWidth="1"
               />
               <line x1="12" y1="16" x2="38" y2="16" stroke="#f7d972" strokeWidth="2.4" />
-              <text x="46" y="19.5" fill="#f5ebd6" fontSize="10.5" fontFamily="sans-serif" fontWeight="600">
+              <text x="46" y="19.5" fill="#f5ebd6" fontSize="10.2" fontFamily="sans-serif" fontWeight="600">
                 Land Caravan
               </text>
               <line x1="12" y1="34" x2="38" y2="34" stroke="#93e1ff" strokeWidth="2.4" strokeDasharray="5,4" />
-              <text x="46" y="37.5" fill="#f5ebd6" fontSize="10.5" fontFamily="sans-serif" fontWeight="600">
+              <text x="46" y="37.5" fill="#f5ebd6" fontSize="10.2" fontFamily="sans-serif" fontWeight="600">
                 Sea Merchant
+              </text>
+              <circle cx="25" cy="52" r="4.2" fill="#5c5040" stroke="#cbb896" strokeWidth="1.15" />
+              <text x="46" y="55.5" fill="#c2b49a" fontSize="10" fontFamily="sans-serif" fontWeight="500">
+                Distant City (No Trade)
               </text>
             </g>
           </svg>
@@ -625,55 +951,78 @@ export const EmpireTradeMap: React.FC<EmpireTradeMapProps> = ({
               <div className="text-xs font-medium text-[#4e3e29]">{selectedCity.region}</div>
             </div>
             <span className="c3-recess px-2 py-0.5 rounded-[2px] text-[10px] font-mono-num uppercase text-[#e4bc69]">
-              {selectedCity.routeType}
+              {isSelectedTradeable
+                ? selectedCity.routeType
+                : selectedCity.id === 'rome'
+                  ? 'IMPERIAL CAPITAL'
+                  : 'DISTANT CITY'}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 font-mono-num text-xs">
-            <div className="c3-recess p-2 rounded-[2px]">
-              <div className="text-[10px] text-[#b7aa94] uppercase">Price Mod</div>
-              <div className="text-sm font-semibold text-[#e4bc69]">
-                {Math.round(selectedCity.priceModifier * 100)}%
+          {isSelectedTradeable ? (
+            <>
+              <div className="grid grid-cols-2 gap-2 font-mono-num text-xs">
+                <div className="c3-recess p-2 rounded-[2px]">
+                  <div className="text-[10px] text-[#b7aa94] uppercase">Price Mod</div>
+                  <div className="text-sm font-semibold text-[#e4bc69]">
+                    {Math.round(selectedCity.priceModifier * 100)}%
+                  </div>
+                </div>
+                <div className="c3-recess p-2 rounded-[2px]">
+                  <div className="text-[10px] text-[#b7aa94] uppercase">Charter</div>
+                  <div className={`text-sm font-semibold ${selectedCity.isOpen ? 'text-[#7ac479]' : 'text-[#d7cab4]'}`}>
+                    {selectedCity.isOpen ? 'Open' : 'Closed'}
+                  </div>
+                </div>
               </div>
-            </div>
-            <div className="c3-recess p-2 rounded-[2px]">
-              <div className="text-[10px] text-[#b7aa94] uppercase">Charter</div>
-              <div className={`text-sm font-semibold ${selectedCity.isOpen ? 'text-[#7ac479]' : 'text-[#d7cab4]'}`}>
-                {selectedCity.isOpen ? 'Open' : 'Closed'}
-              </div>
-            </div>
-          </div>
 
-          <div className="c3-stone-ledger rounded-[2px] p-2.5 flex flex-col gap-2 text-xs">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#84cf83] font-bold mb-1">
-                Buys (Your Exports)
-              </div>
-              <div className="text-[#f5ebd6] font-medium leading-snug">
-                {selectedCity.buys.map((r) => RESOURCES[r].name).join(' · ')}
-              </div>
-            </div>
+              <div className="c3-stone-ledger rounded-[2px] p-2.5 flex flex-col gap-2 text-xs">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-[#84cf83] font-bold mb-1">
+                    Buys (Your Exports)
+                  </div>
+                  <div className="text-[#f5ebd6] font-medium leading-snug">
+                    {selectedCity.buys.map((r) => RESOURCES[r].name).join(' · ')}
+                  </div>
+                </div>
 
-            <div className="pt-1.5 border-t border-[#4a3c2a]">
-              <div className="text-[10px] uppercase tracking-wider text-[#93e1ff] font-bold mb-1">
-                Sells (Your Imports)
-              </div>
-              <div className="text-[#f5ebd6] font-medium leading-snug">
-                {selectedCity.sells.map((r) => RESOURCES[r].name).join(' · ')}
-              </div>
-            </div>
+                <div className="pt-1.5 border-t border-[#4a3c2a]">
+                  <div className="text-[10px] uppercase tracking-wider text-[#93e1ff] font-bold mb-1">
+                    Sells (Your Imports)
+                  </div>
+                  <div className="text-[#f5ebd6] font-medium leading-snug">
+                    {selectedCity.sells.map((r) => RESOURCES[r].name).join(' · ')}
+                  </div>
+                </div>
 
-            {selectedCity.isOpen && (
-              <div className="pt-1.5 border-t border-[#4a3c2a] font-mono-num text-[11px] text-[#c2b298] flex justify-between">
-                <span>Next Arrival: {Math.ceil(selectedCity.nextCaravanTimer)}s</span>
-                <span>Volume: {selectedCity.tradeVolumeTotal} Dn</span>
+                {selectedCity.isOpen && (
+                  <div className="pt-1.5 border-t border-[#4a3c2a] font-mono-num text-[11px] text-[#c2b298] flex justify-between">
+                    <span>Next Arrival: {Math.ceil(selectedCity.nextCaravanTimer)}s</span>
+                    <span>Volume: {selectedCity.tradeVolumeTotal} Dn</span>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </>
+          ) : (
+            <div className="c3-stone-ledger rounded-[2px] p-3 flex flex-col gap-2 text-xs leading-relaxed text-[#e5dac4]">
+              <div className="text-[10px] uppercase tracking-wider text-[#e4bc69] font-bold">
+                {selectedCity.id === 'rome' ? 'Seat of the Emperor' : 'Outside Trade Network'}
+              </div>
+              <p>
+                {selectedCity.id === 'rome'
+                  ? 'Roma lies beyond this province’s direct caravan or sea charter reach. Imperial requests, favor, and tribute are still dispatched to the Senate.'
+                  : `${selectedCity.name} lies too far from ${hub.label} — or lacks a navigable route — for regular merchant caravans or galleys to establish a trade charter.`}
+              </p>
+            </div>
+          )}
         </div>
 
         <div>
-          {selectedCity.isOpen ? (
+          {!isSelectedTradeable ? (
+            <div className="py-2 text-center rounded-[2px] bg-[#2a241d] border border-[#6b5c48] text-xs text-[#b7aa94] font-semibold">
+              No Trade Route Available
+            </div>
+          ) : selectedCity.isOpen ? (
             <div className="py-2 text-center rounded-[2px] bg-[#244029] border border-[#5ea862] text-xs text-[#b5f2ba] font-bold">
               Trade Charter Active
             </div>

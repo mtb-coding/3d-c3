@@ -34,6 +34,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [mode, setMode] = useState<'campaign' | 'sandbox'>('campaign');
   const [sbBiome, setSbBiome] = useState<ProvinceBiome>('mediterranean');
+  const [sbAlpineSubtype, setSbAlpineSubtype] = useState<NonNullable<SandboxConfig['alpineSubtype']>>('random');
   const [sbSeed, setSbSeed] = useState<number>(4042);
   const [sbTreasury, setSbTreasury] = useState<number>(8000);
   const [sbThreat, setSbThreat] = useState<SandboxConfig['threatLevel']>('peaceful');
@@ -59,6 +60,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       if (mode === 'sandbox') {
         onStartSandbox({
           biome: sbBiome,
+          ...(sbBiome === 'northern' ? { alpineSubtype: sbAlpineSubtype } : {}),
           seed: sbSeed,
           startingDenarii: sbTreasury,
           threatLevel: sbThreat,
@@ -71,7 +73,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, onStart, onStartSandbox, sbBiome, sbDisasters, sbMapSize, sbSeed, sbThreat, sbTreasury]);
+  }, [mode, onStart, onStartSandbox, sbAlpineSubtype, sbBiome, sbDisasters, sbMapSize, sbSeed, sbThreat, sbTreasury]);
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between">
@@ -320,6 +322,32 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               </div>
 
+              {sbBiome === 'northern' && (
+                <div className="flex flex-col gap-1.5" data-testid="alpine-subtype-row">
+                  <span className="text-[#c89d4a] font-medium">Alpine Climate</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      ['random', 'Random'],
+                      ['temperate', 'Highland'],
+                      ['icy', 'Icy'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setSbAlpineSubtype(val)}
+                        className={`px-1 py-1 rounded-sm text-[10px] font-medium cursor-pointer ${
+                          sbAlpineSubtype === val
+                            ? 'bg-[#c89d4a] text-[#17130e] font-semibold'
+                            : 'bg-[#261f17] text-[#d7cab4] hover:bg-[#352b20]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-3">
                 <div className="flex flex-col gap-1">
                   <label htmlFor="sandbox-seed" className="text-[#c89d4a] font-medium">
@@ -415,6 +443,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 onClick={() =>
                   onStartSandbox({
                     biome: sbBiome,
+                    ...(sbBiome === 'northern' ? { alpineSubtype: sbAlpineSubtype } : {}),
                     seed: sbSeed,
                     startingDenarii: sbTreasury,
                     threatLevel: sbThreat,

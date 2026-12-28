@@ -150,33 +150,124 @@ describe('World generation & coordinate helpers', () => {
       'londinium Thames must connect West edge to East edge independently of the southern coast',
     );
 
-    const sandboxConfigs = [
-      { biome: 'mediterranean' as const, mapSize: 64 as const, seed: 7741 },
-      { biome: 'northern' as const, mapSize: 80 as const, seed: 99 },
-      { biome: 'arid' as const, mapSize: 96 as const, seed: 1234 },
-      { biome: 'mediterranean' as const, mapSize: 96 as const, seed: 54321 },
-    ];
-    for (const cfg of sandboxConfigs) {
-      const sb = createInitialGameState('sandbox', {
-        ...cfg,
+    // Multi-seed procedural sandbox diversity & invariants (96x96)
+    const sampleSeeds = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010];
+    const isCoastal = (st: ReturnType<typeof createInitialGameState>) => {
+      let southW = 0;
+      const off = (st.gridSize - 1) * st.gridSize;
+      for (let x = 0; x < st.gridSize; x++) {
+        if (st.tiles[off + x].terrain === 'water') southW++;
+      }
+      return southW >= Math.floor(st.gridSize * 0.4);
+    };
+
+    const northWaterSigs = new Set<string>();
+    const northCityNames = new Set<string>();
+    const northHighways = new Set<string>();
+    let medCoastalCount = 0;
+    let northLandlockedCount = 0;
+    let aridLandlockedCount = 0;
+    let randomSawIcy = false;
+    let randomSawTemperate = false;
+
+    for (const seed of sampleSeeds) {
+      const nSb = createInitialGameState('sandbox', {
+        biome: 'northern',
+        alpineSubtype: 'random',
+        mapSize: 96,
+        seed,
         startingDenarii: 10000,
         threatLevel: 'peaceful',
         disasters: 'off',
       });
-      const comps = getWaterComponents(sb);
-      const northComps = comps.filter((c) => c.touchesN);
-      assert.ok(northComps.length >= 1, `sandbox-${cfg.mapSize}-${cfg.seed} must have a north river`);
-      for (const c of northComps) {
-        assert.equal(
-          c.touchesS,
-          true,
-          `sandbox-${cfg.mapSize}-${cfg.seed} river must connect 4-directionally to the southern sea`,
-        );
+      if (nSb.alpineSubtype === 'icy') randomSawIcy = true;
+      if (nSb.alpineSubtype === 'temperate') randomSawTemperate = true;
+      if (!isCoastal(nSb)) northLandlockedCount++;
+      northCityNames.add(nSb.provinceName ?? '');
+      northHighways.add(`${nSb.entryPoint.z}->${nSb.exitPoint.z}`);
+      northWaterSigs.add(nSb.tiles.map((t) => (t.terrain === 'water' ? '1' : '0')).join(''));
+
+      const mSb = createInitialGameState('sandbox', {
+        biome: 'mediterranean',
+        mapSize: 96,
+        seed,
+        startingDenarii: 10000,
+        threatLevel: 'peaceful',
+        disasters: 'off',
+      });
+      if (isCoastal(mSb)) {
+        medCoastalCount++;
+        const comps = getWaterComponents(mSb);
+        for (const c of comps.filter((comp) => comp.touchesN)) {
+          assert.equal(c.touchesS, true, `coastal med seed ${seed}: north river must connect to sea`);
+        }
       }
-      assert.ok(
-        comps.some((c) => !c.touchesN && !c.touchesS && !c.touchesW && !c.touchesE),
-        `sandbox-${cfg.mapSize}-${cfg.seed} inland lake must remain isolated`,
-      );
+      assert.ok(mSb.tiles.some((t) => t.terrain === 'maquis'), `med seed ${seed} should include maquis`);
+
+      const aSb = createInitialGameState('sandbox', {
+        biome: 'arid',
+        mapSize: 96,
+        seed,
+        startingDenarii: 10000,
+        threatLevel: 'peaceful',
+        disasters: 'off',
+      });
+      if (!isCoastal(aSb)) aridLandlockedCount++;
+      assert.ok(aSb.tiles.some((t) => t.terrain === 'dune'), `arid seed ${seed} should include dunes`);
+
+      // Playability guardrails across all 3 biomes
+      for (const st of [nSb, mSb, aSb]) {
+        assert.ok(st.provinceName && st.provinceCityId, 'sandbox must pick a Roman province city');
+        assert.ok(st.tiles.some((t) => t.terrain === 'water'), 'sandbox must include water');
+        assert.ok(st.tiles.filter((t) => t.terrain === 'fertile').length >= 60, 'sandbox needs >= 60 fertile tiles');
+        assert.ok(
+          st.tiles.filter((t) => t.terrain === 'rock' || t.terrain === 'cliff').length >= 24,
+          'sandbox needs >= 24 rock/cliff tiles',
+        );
+        assert.ok(st.tiles.filter((t) => t.terrain === 'forest').length >= 30, 'sandbox needs >= 30 forest tiles');
+        assert.ok(st.tiles[tileIndex(st.entryPoint.x, st.entryPoint.z, st.gridSize)].buildingId, 'entry road missing');
+        assert.ok(st.tiles[tileIndex(st.exitPoint.x, st.exitPoint.z, st.gridSize)].buildingId, 'exit road missing');
+        for (const a of st.animals ?? []) {
+          const tile = st.tiles[tileIndex(Math.floor(a.x), Math.floor(a.z), st.gridSize)];
+          assert.ok(
+            tile.terrain !== 'water' && tile.terrain !== 'cliff' && tile.terrain !== 'glacier' && tile.terrain !== 'dune',
+            `wildlife must not spawn on ${tile.terrain}`,
+          );
+        }
+      }
     }
+
+    assert.equal(northWaterSigs.size, sampleSeeds.length, 'each northern seed should produce a unique water layout');
+    assert.ok(northCityNames.size >= 3, `expected varied northern Roman cities, got ${[...northCityNames].join(', ')}`);
+    assert.ok(northHighways.size >= 4, 'expected varied highway entry/exit routes');
+    assert.ok(medCoastalCount >= 3, 'mediterranean should generate coastal sea maps');
+    assert.ok(northLandlockedCount >= 3, 'northern should generate landlocked sea-free maps');
+    assert.ok(aridLandlockedCount >= 4, 'arid should generate landlocked sea-free maps');
+    assert.ok(randomSawIcy && randomSawTemperate, 'random alpineSubtype must produce both icy and temperate maps');
+
+    // Explicit alpine subtype determinism
+    const icySb = createInitialGameState('sandbox', {
+      biome: 'northern',
+      alpineSubtype: 'icy',
+      mapSize: 96,
+      seed: 4242,
+      startingDenarii: 10000,
+      threatLevel: 'peaceful',
+      disasters: 'off',
+    });
+    assert.equal(icySb.alpineSubtype, 'icy');
+    assert.ok(icySb.tiles.some((t) => t.terrain === 'glacier'), 'icy alpine map must generate glacier tiles');
+
+    const tempSb = createInitialGameState('sandbox', {
+      biome: 'northern',
+      alpineSubtype: 'temperate',
+      mapSize: 96,
+      seed: 4242,
+      startingDenarii: 10000,
+      threatLevel: 'peaceful',
+      disasters: 'off',
+    });
+    assert.equal(tempSb.alpineSubtype, 'temperate');
+    assert.equal(tempSb.tiles.filter((t) => t.terrain === 'glacier').length, 0, 'temperate alpine must have 0 glaciers');
   });
 });

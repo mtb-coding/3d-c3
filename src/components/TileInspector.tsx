@@ -202,7 +202,15 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
             {headerTitle}
           </div>
           <div className="text-[11px] text-[#c89d4a] capitalize">
-            {building && def ? def.latinName : tile.terrain}
+            {building && def
+              ? def.latinName
+              : tile.terrain === 'glacier'
+                ? 'Glacier'
+                : tile.terrain === 'dune'
+                  ? 'Sand Dunes'
+                  : tile.terrain === 'maquis'
+                    ? 'Mediterranean Scrub'
+                    : tile.terrain}
           </div>
         </div>
         <button
@@ -217,6 +225,15 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
 
       {/* Body */}
       <div className="p-3 flex flex-col gap-2.5 text-xs text-[#d7cab4] max-h-[54vh] overflow-y-auto roman-scroll">
+        {!building && (tile.terrain === 'glacier' || tile.terrain === 'dune' || tile.terrain === 'maquis') && (
+          <div className="bg-[#16120e] px-2.5 py-1.5 rounded-sm border border-[#c89d4a]/22 text-[11px] text-[#d7cab4]">
+            {tile.terrain === 'glacier'
+              ? 'Solid glacial ice — impassable and unbuildable; boosts nearby appeal.'
+              : tile.terrain === 'dune'
+                ? 'Shifting sand dunes — roads, walls, aqueducts, watchtowers, and roadblocks only.'
+                : 'Aromatic scrubland — buildable (+4 appeal), ideal for olive groves & vineyards.'}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2 font-mono-num">
           <div className="bg-[#16120e] px-2.5 py-1 rounded-sm border border-[#c89d4a]/18">
             <div className="text-[10px] text-[#a89a82] uppercase">Water</div>

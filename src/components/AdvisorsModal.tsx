@@ -120,7 +120,9 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
   onTriggerRaid,
   feedbackMsg,
 }) => {
-  const [selectedCityId, setSelectedCityId] = useState<string>('rome');
+  const [selectedCityId, setSelectedCityId] = useState<string>(
+    () => state.tradeCities.find((c) => c.tradeable !== false && c.isOpen)?.id ?? state.tradeCities[0]?.id ?? 'rome',
+  );
   const [selectedCohortIds, setSelectedCohortIds] = useState<string[]>([]);
   const [campaignPostures, setCampaignPostures] = useState<Record<string, CampaignPosture>>({});
 
@@ -227,7 +229,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
         if (state.cohorts.length === 0) return 'Recruit Roman cohorts at your forts to secure the province.';
         return `${state.cohorts.length} cohort${state.cohorts.length === 1 ? '' : 's'} stand ready under the Roman Eagle.`;
       case 'trade': {
-        const openRoutes = state.tradeCities.filter((c) => c.isOpen).length;
+        const openRoutes = state.tradeCities.filter((c) => c.tradeable !== false && c.isOpen).length;
         if (openRoutes === 0) return 'Open a trade charter to export provincial surplus for denarii.';
         if (!hasHarbor) return `${openRoutes} route(s) active. Build a Harbor to unlock sea commerce.`;
         return `${openRoutes} Mediterranean trade charter${openRoutes === 1 ? '' : 's'} actively supplying the city.`;
@@ -299,7 +301,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
               </h2>
               <div className="text-[11px] font-medium text-[#4a3a26] truncate">
                 {state.endless || state.scenarioId === 'sandbox'
-                  ? `${getScenarioDisplayName(state.scenarioId, state.biome)} · Endless Sandbox`
+                  ? `${getScenarioDisplayName(state.scenarioId, state.biome, state.provinceName)} · Endless Sandbox`
                   : `${scenario.name} · ${scenario.region}`}
               </div>
             </div>

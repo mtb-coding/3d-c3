@@ -1,10 +1,23 @@
 export type GameScreen = 'title' | 'playing' | 'paused' | 'victory' | 'defeat';
 
-export type TerrainType = 'grass' | 'fertile' | 'water' | 'coast' | 'rock' | 'forest' | 'cliff' | 'ramp';
+export type TerrainType =
+  | 'grass'
+  | 'fertile'
+  | 'water'
+  | 'coast'
+  | 'rock'
+  | 'forest'
+  | 'cliff'
+  | 'ramp'
+  | 'glacier'
+  | 'dune'
+  | 'maquis';
 
 export type LightingMood = 'noon' | 'golden' | 'dusk';
 
 export type ProvinceBiome = 'mediterranean' | 'northern' | 'arid';
+
+export type AlpineSubtype = 'temperate' | 'icy';
 
 export type WeatherType = 'clear' | 'rain' | 'snow' | 'sandstorm';
 
@@ -373,6 +386,7 @@ export interface WildAnimalEntity {
 
 export interface SandboxConfig {
   biome: ProvinceBiome;
+  alpineSubtype?: 'random' | AlpineSubtype;
   seed: number;
   startingDenarii: number;
   threatLevel: 'peaceful' | 'standard' | 'siege';
@@ -426,6 +440,7 @@ export interface TradeCity {
   routeType: 'sea' | 'land';
   openCost: number;
   isOpen: boolean;
+  tradeable?: boolean; // defaults to true when omitted (legacy saves & campaigns)
   buys: ResourceId[];
   sells: ResourceId[];
   priceModifier: number; // dynamic empire demand multiplier
@@ -580,6 +595,10 @@ export interface GameState {
   scenarioId: string;
   endless?: boolean;
   biome: ProvinceBiome;
+  alpineSubtype?: AlpineSubtype;
+  provinceCityId?: string;
+  provinceName?: string;
+  boundarySeedOffset?: number;
   gridSize: number;
   entryPoint: { x: number; z: number };
   exitPoint: { x: number; z: number };

@@ -8,6 +8,7 @@ import {
   isNearRoad,
 } from '../game/simulation';
 import type {
+  AlpineSubtype,
   BuildingEntity,
   BuildingType,
   GameState,
@@ -197,16 +198,15 @@ const _sunPosTarget = new THREE.Vector3();
 const _sunDirNorm = new THREE.Vector3();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-const DRAG_LINE_TOOLS: ReadonlySet<string> = new Set([
+export const DRAG_LINE_TOOLS: ReadonlySet<string> = new Set([
   'road',
   'plaza',
   'low_bridge',
   'bridge',
   'covered_bridge',
-  'wall',
   'aqueduct',
 ]);
-const DRAG_RECT_TOOLS: ReadonlySet<string> = new Set(['house', 'garden', 'demolish']);
+export const DRAG_RECT_TOOLS: ReadonlySet<string> = new Set(['house', 'garden', 'wall', 'demolish']);
 
 const BRIDGE_SET: ReadonlySet<BuildingType> = new Set(['low_bridge', 'bridge', 'covered_bridge']);
 const ROAD_CONNECT_SET: ReadonlySet<BuildingType> = new Set([
@@ -536,11 +536,23 @@ export class RomanSceneController {
     r: Float32Array;
     sh: Float32Array;
   } | null = null;
+  private interiorMaquisMeshes: {
+    shrubInst: THREE.InstancedMesh;
+    tuftInst: THREE.InstancedMesh;
+    stoneInst: THREE.InstancedMesh;
+  } | null = null;
+  private interiorMaquisTileSlots = new Map<number, { shrubs: number[]; tufts: number[]; stone?: number }>();
+  private interiorMaquisMatrices: {
+    shrub: Float32Array;
+    tuft: Float32Array;
+    stone: Float32Array;
+  } | null = null;
   private borderTreeShadowInst: THREE.InstancedMesh | null = null;
   private waterDepthTex: THREE.DataTexture | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private gridHelper: THREE.GridHelper | null = null;
   private currentBiome: ProvinceBiome = 'mediterranean';
+  private currentAlpineSubtype: AlpineSubtype = 'temperate';
   private currentMapSignature = '';
   private overlayMesh: THREE.InstancedMesh;
   private dragPreviewMesh: THREE.InstancedMesh;
@@ -854,6 +866,9 @@ export class RomanSceneController {
     this.interiorRockMeshes = null;
     this.interiorRockTileSlots.clear();
     this.interiorRockMatrices = null;
+    this.interiorMaquisMeshes = null;
+    this.interiorMaquisTileSlots.clear();
+    this.interiorMaquisMatrices = null;
     this.borderTreeShadowInst = null;
     this.tilePropState = null;
     this.terrainBlendImageData = null;
@@ -873,21 +888,33 @@ export class RomanSceneController {
     this.gridHelper = null;
     this.updateGridMetrics(state.gridSize);
     this.currentBiome = state.biome ?? 'mediterranean';
-    this.currentMapSignature = `${state.scenarioId}_${state.gridSize}_${this.currentBiome}_${state.sandboxConfig?.seed ?? 0}`;
+    const alpineSubtype: AlpineSubtype =
+      this.currentBiome === 'northern' && state.alpineSubtype === 'icy' ? 'icy' : 'temperate';
+    this.currentAlpineSubtype = alpineSubtype;
+    const isIcyAlpine = this.currentBiome === 'northern' && alpineSubtype === 'icy';
+    this.currentMapSignature = `${state.scenarioId}_${state.gridSize}_${this.currentBiome}_${alpineSubtype}_${state.provinceCityId ?? ''}_${state.sandboxConfig?.seed ?? 0}`;
 
     const biome = this.currentBiome;
-    const buffers = prepareTerrainGridBuffers(state.tiles, this.gridSize, biome);
+    const buffers = prepareTerrainGridBuffers(state.tiles, this.gridSize, biome, alpineSubtype);
     const borderSpan = Math.max(82, this.worldSpan * 0.62);
     const totalSpan = this.worldSpan + borderSpan * 2;
+    let southWaterCount = 0;
+    const southRowOff = (this.gridSize - 1) * this.gridSize;
+    for (let x = 0; x < this.gridSize; x++) {
+      if (state.tiles[southRowOff + x].terrain === 'water') southWaterCount++;
+    }
+    const hasSouthSea = southWaterCount >= Math.floor(this.gridSize * 0.4);
     const seedOffset =
+      state.boundarySeedOffset ??
       (state.sandboxConfig?.seed ?? 0) * 0.037 +
-      (state.scenarioId === 'lutetia' ? 31.4 : state.scenarioId === 'alexandria_nova' ? 67.2 : 13.7);
+        (state.scenarioId === 'lutetia' ? 31.4 : state.scenarioId === 'alexandria_nova' ? 67.2 : 13.7);
     const boundaryCfg: BoundaryTerrainConfig = {
       gridSize: this.gridSize,
       borderSpan,
       entryZ: state.entryPoint?.z,
       exitZ: state.exitPoint?.z,
       seedOffset,
+      hasSouthSea,
     };
     this.boundaryBuffers = buffers;
     this.boundaryCfg = boundaryCfg;
@@ -928,7 +955,7 @@ export class RomanSceneController {
     const ctx = canvas.getContext('2d')!;
     const imgData = ctx.createImageData(texSize, texSize);
     this.terrainBlendImageData = imgData;
-    paintBlendedTerrainPixels(buffers, biome, texSize, imgData.data);
+    paintBlendedTerrainPixels(buffers, biome, texSize, imgData.data, alpineSubtype);
     ctx.putImageData(imgData, 0, 0);
 
     const blendTex = new THREE.CanvasTexture(canvas);
@@ -943,21 +970,51 @@ export class RomanSceneController {
 
     // Biome-harmonized border foothill meadow, weathered mountain rock strata, alpine summit, and sandy bank colors
     const meadowCol = new THREE.Color(
-      biome === 'arid' ? 0xc9a366 : biome === 'northern' ? 0x567144 : 0x678343,
+      biome === 'arid'
+        ? 0xc9a366
+        : isIcyAlpine
+          ? 0xb8ccd6
+          : biome === 'northern'
+            ? 0x567144
+            : 0x678343,
     );
     const foothillCol = new THREE.Color(
-      biome === 'arid' ? 0xb48850 : biome === 'northern' ? 0x455b39 : 0x556e39,
+      biome === 'arid'
+        ? 0xb48850
+        : isIcyAlpine
+          ? 0x9ab0be
+          : biome === 'northern'
+            ? 0x455b39
+            : 0x556e39,
     );
     const rockCol = new THREE.Color(
-      biome === 'arid' ? 0x9f6e44 : biome === 'northern' ? 0x66707a : 0x807768,
+      biome === 'arid'
+        ? 0x9f6e44
+        : isIcyAlpine
+          ? 0x728496
+          : biome === 'northern'
+            ? 0x66707a
+            : 0x807768,
     );
     const peakCol = new THREE.Color(
-      biome === 'arid' ? 0xd9be94 : biome === 'northern' ? 0xe6eff6 : 0xc8bfb0,
+      biome === 'arid'
+        ? 0xd9be94
+        : isIcyAlpine
+          ? 0xf0f6fa
+          : biome === 'northern'
+            ? 0xe6eff6
+            : 0xc8bfb0,
     );
     const bankCol = new THREE.Color(
-      biome === 'arid' ? 0xd4b272 : biome === 'northern' ? 0x8a8474 : 0xb8a276,
+      biome === 'arid'
+        ? 0xd4b272
+        : isIcyAlpine
+          ? 0xb8c6d0
+          : biome === 'northern'
+            ? 0x8a8474
+            : 0xb8a276,
     );
-    const peakStart = biome === 'northern' ? 8.0 : biome === 'arid' ? 12.5 : 10.5;
+    const peakStart = isIcyAlpine ? 3.2 : biome === 'northern' ? 8.0 : biome === 'arid' ? 12.5 : 10.5;
 
     const borderCueUniform = { value: 0.1 };
     const terrainTimeUniform = { value: 0 };
@@ -978,7 +1035,7 @@ export class RomanSceneController {
     });
     const detailTex = this.palette.terrainGrainTex;
     const halfW = this.halfWorld;
-    terrainMat.customProgramCacheKey = () => `aurelia_unified_terrain_v4_${biome}`;
+    terrainMat.customProgramCacheKey = () => `aurelia_unified_terrain_v4_${biome}_${alpineSubtype}`;
     terrainMat.onBeforeCompile = (shader) => {
       shader.uniforms.uDetailMap = { value: detailTex };
       shader.uniforms.uHalfWorld = { value: halfW };
@@ -1203,13 +1260,31 @@ export class RomanSceneController {
     this.waterDepthTex = waterDepthTex;
 
     const shallowCol = new THREE.Color(
-      biome === 'arid' ? 0x38b3b0 : biome === 'northern' ? 0x3b8698 : 0x38a6ad,
+      biome === 'arid'
+        ? 0x38b3b0
+        : isIcyAlpine
+          ? 0x4b94b4
+          : biome === 'northern'
+            ? 0x3b8698
+            : 0x38a6ad,
     );
     const deepCol = new THREE.Color(
-      biome === 'arid' ? 0x0e5e78 : biome === 'northern' ? 0x164462 : 0x14527a,
+      biome === 'arid'
+        ? 0x0e5e78
+        : isIcyAlpine
+          ? 0x133b60
+          : biome === 'northern'
+            ? 0x164462
+            : 0x14527a,
     );
     const skyReflCol = new THREE.Color(
-      biome === 'arid' ? 0xd9cfa8 : biome === 'northern' ? 0x9cb4c9 : 0xa5cde6,
+      biome === 'arid'
+        ? 0xd9cfa8
+        : isIcyAlpine
+          ? 0xbcd4e6
+          : biome === 'northern'
+            ? 0x9cb4c9
+            : 0xa5cde6,
     );
     const waterTimeUniform = { value: 0 };
     const waterSunDirUniform = { value: this.sunOffset.clone().normalize() };
@@ -1229,7 +1304,7 @@ export class RomanSceneController {
       opacity: 0.93,
     });
     const worldSpanVal = this.worldSpan;
-    seaMat.customProgramCacheKey = () => `aurelia_shimmer_water_v3_${biome}`;
+    seaMat.customProgramCacheKey = () => `aurelia_shimmer_water_v4_${biome}_${alpineSubtype}`;
     seaMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = waterTimeUniform;
       shader.uniforms.uSunDir = waterSunDirUniform;
@@ -1237,6 +1312,7 @@ export class RomanSceneController {
       shader.uniforms.uDepthMap = { value: waterDepthTex };
       shader.uniforms.uHalfWorld = { value: halfW };
       shader.uniforms.uWorldSpan = { value: worldSpanVal };
+      shader.uniforms.uHasSouthSea = { value: hasSouthSea ? 1.0 : 0.0 };
       shader.uniforms.uShallowCol = { value: shallowCol };
       shader.uniforms.uDeepCol = { value: deepCol };
       shader.uniforms.uSkyReflCol = { value: skyReflCol };
@@ -1261,6 +1337,7 @@ export class RomanSceneController {
           uniform sampler2D uDepthMap;
           uniform float uHalfWorld;
           uniform float uWorldSpan;
+          uniform float uHasSouthSea;
           uniform vec3 uShallowCol;
           uniform vec3 uDeepCol;
           uniform vec3 uSkyReflCol;
@@ -1273,7 +1350,7 @@ export class RomanSceneController {
           vec2 mapUv = (wp + vec2(uHalfWorld)) / uWorldSpan;
           float inMap = step(0.0, mapUv.x) * step(mapUv.x, 1.0) * step(0.0, mapUv.y) * step(mapUv.y, 1.0);
           float depthSample = texture2D(uDepthMap, clamp(mapUv, 0.0, 1.0)).r;
-          float shoreDepth = mix(0.95, depthSample, inMap);
+          float shoreDepth = mix(mix(0.55, 0.95, uHasSouthSea), depthSample, inMap);
 
           // Multi-layered Mediterranean capillary waves & gentle river current
           float w1 = sin(wp.x * 0.92 + wp.y * 0.56 + uTime * 1.45);
@@ -1384,6 +1461,9 @@ export class RomanSceneController {
     else if (terrain === 'forest') code = 5;
     else if (terrain === 'cliff') code = 6;
     else if (terrain === 'ramp') code = 7;
+    else if (terrain === 'glacier') code = 8;
+    else if (terrain === 'dune') code = 9;
+    else if (terrain === 'maquis') code = 10;
     return (code << 1) | (hasBuilding ? 1 : 0);
   }
 
@@ -1402,7 +1482,7 @@ export class RomanSceneController {
     for (let i = 0; i < changedIndices.length; i++) {
       const idx = changedIndices[i];
       const t = state.tiles[idx];
-      updateTerrainGridBufferTile(this.boundaryBuffers, t, idx, this.currentBiome);
+      updateTerrainGridBufferTile(this.boundaryBuffers, t, idx, this.currentBiome, this.currentAlpineSubtype);
       if (t.x < minTx) minTx = t.x;
       if (t.x > maxTx) maxTx = t.x;
       if (t.z < minTz) minTz = t.z;
@@ -1424,6 +1504,7 @@ export class RomanSceneController {
       minPy,
       maxPx,
       maxPy,
+      this.currentAlpineSubtype,
     );
     ctx.putImageData(
       this.terrainBlendImageData,
@@ -1440,6 +1521,7 @@ export class RomanSceneController {
   private buildTreeInstanceSet(
     treePositions: { x: number; y: number; z: number; s: number; variant: TreeVariant }[],
     biome: ProvinceBiome,
+    alpineSubtype: AlpineSubtype = 'temperate',
   ): {
     trunkInst: THREE.InstancedMesh;
     lowerInst: THREE.InstancedMesh;
@@ -1447,6 +1529,7 @@ export class RomanSceneController {
     crownInst: THREE.InstancedMesh;
     shadowInst: THREE.InstancedMesh;
   } {
+    const isIcyAlpine = biome === 'northern' && alpineSubtype === 'icy';
     // Lighter segment counts cut main/shadow tree triangles by ~2.4x–4.8x with crisp RTS silhouettes
     const trunkGeo =
       biome === 'arid'
@@ -1512,11 +1595,13 @@ export class RomanSceneController {
       const baseHex =
         biome === 'arid'
           ? 0x6f8e48
-          : biome === 'northern'
-            ? 0x3b6346
-            : isCypress
-              ? 0x3f6537
-              : 0x5c8042;
+          : isIcyAlpine
+            ? 0x32574a
+            : biome === 'northern'
+              ? 0x3b6346
+              : isCypress
+                ? 0x3f6537
+                : 0x5c8042;
 
       if (isCypress) {
         _dummy.position.set(p.x, p.y + 1.08 * p.s, p.z);
@@ -1578,7 +1663,11 @@ export class RomanSceneController {
       lowerInst.setColorAt(idx, _color);
       _color.setHex(baseHex).offsetHSL(hueShift, 0.02, lightShift + 0.02);
       upperInst.setColorAt(idx, _color);
-      _color.setHex(baseHex).offsetHSL(hueShift + 0.015, 0.04, lightShift + 0.06);
+      if (isIcyAlpine) {
+        _color.setHex(0xdbeaf2).offsetHSL(0, 0, lightShift * 0.4);
+      } else {
+        _color.setHex(baseHex).offsetHSL(hueShift + 0.015, 0.04, lightShift + 0.06);
+      }
       crownInst.setColorAt(idx, _color);
 
       _dummy.position.set(p.x - 0.28 * p.s, p.y + 0.055, p.z + 0.18 * p.s);
@@ -1599,7 +1688,9 @@ export class RomanSceneController {
   private buildRockInstanceSet(
     rockPositions: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number; variant: RockVariant }[],
     biome: ProvinceBiome,
+    alpineSubtype: AlpineSubtype = 'temperate',
   ): { rInst: THREE.InstancedMesh; shInst: THREE.InstancedMesh } {
+    const isIcyAlpine = biome === 'northern' && alpineSubtype === 'icy';
     const cragGeo = new THREE.CylinderGeometry(0.28, 1.32, 2.05, 6, 3);
     const cPos = cragGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < cPos.count; i++) {
@@ -1626,12 +1717,12 @@ export class RomanSceneController {
     shoulderGeo.computeVertexNormals();
 
     const cragMat = new THREE.MeshStandardMaterial({
-      color: biome === 'arid' ? 0xb48454 : biome === 'northern' ? 0x7b8590 : 0x908777,
+      color: biome === 'arid' ? 0xb48454 : isIcyAlpine ? 0x8c9aa8 : biome === 'northern' ? 0x7b8590 : 0x908777,
       roughness: 0.93,
       flatShading: true,
     });
     const shoulderMat = new THREE.MeshStandardMaterial({
-      color: biome === 'arid' ? 0x9c6e42 : biome === 'northern' ? 0x67727d : 0x7c7465,
+      color: biome === 'arid' ? 0x9c6e42 : isIcyAlpine ? 0x758392 : biome === 'northern' ? 0x67727d : 0x7c7465,
       roughness: 0.95,
       flatShading: true,
     });
@@ -1642,8 +1733,8 @@ export class RomanSceneController {
     shInst.castShadow = !this.isSoftwareGl;
     shInst.receiveShadow = true;
 
-    const rockHex = biome === 'arid' ? 0xb88858 : biome === 'northern' ? 0x828c96 : 0x968d7d;
-    const shHex = biome === 'arid' ? 0xa07246 : biome === 'northern' ? 0x6c7782 : 0x7f7768;
+    const rockHex = biome === 'arid' ? 0xb88858 : isIcyAlpine ? 0x93a1af : biome === 'northern' ? 0x828c96 : 0x968d7d;
+    const shHex = biome === 'arid' ? 0xa07246 : isIcyAlpine ? 0x7b8998 : biome === 'northern' ? 0x6c7782 : 0x7f7768;
     rockPositions.forEach((p, idx) => {
       const v = p.variant;
       const yaw = v.rotY;
@@ -1674,7 +1765,10 @@ export class RomanSceneController {
   private buildStaticTerrainProps(state: GameState): void {
     if (!this.staticPropsGroup) return;
     const biome = this.currentBiome;
+    const alpineSubtype = this.currentAlpineSubtype;
+    const isIcyAlpine = biome === 'northern' && alpineSubtype === 'icy';
     const cliffPositions: { x: number; y: number; z: number; s: number; jx: number; jz: number }[] = [];
+    const glacierPositions: { x: number; y: number; z: number; s: number; jx: number; jz: number; seed: number }[] = [];
     const rampTiles: { gx: number; gz: number; x: number; y: number; z: number; dir: 'n' | 's' | 'e' | 'w' }[] = [];
     const borderTrees: { x: number; y: number; z: number; s: number; variant: TreeVariant }[] = [];
     const borderRocks: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number; variant: RockVariant }[] = [];
@@ -1692,23 +1786,40 @@ export class RomanSceneController {
           jx: (((t.x * 13 + t.z * 7) % 5) - 2) * 0.14,
           jz: (((t.x * 7 + t.z * 11) % 5) - 2) * 0.14,
         });
+      } else if (t.terrain === 'glacier') {
+        const h = ((t.x * 31 + t.z * 17) % 19) / 19;
+        // Dense faceted serac ridges with subtle spacing so blue crevasse ground shows through
+        if ((t.x + t.z * 2) % 2 === 0 || h > 0.45) {
+          glacierPositions.push({
+            x: pos.x,
+            y,
+            z: pos.z,
+            s: 0.78 + h * 0.65,
+            jx: (((t.x * 9 + t.z * 5) % 5) - 2) * 0.18,
+            jz: (((t.x * 7 + t.z * 13) % 5) - 2) * 0.18,
+            seed: t.x * 73 + t.z * 131,
+          });
+        }
       } else if (t.terrain === 'ramp') {
         rampTiles.push({ gx: t.x, gz: t.z, x: pos.x, y, z: pos.z, dir: t.rampDir ?? 'n' });
       }
     }
 
-    // Organic clustered Mediterranean woodland groves & foothill boulders beyond the map border (never rebuilt on tile edits)
+    // Organic clustered woodland groves & foothill boulders beyond the map border (never rebuilt on tile edits)
     if (this.boundaryBuffers && this.boundaryCfg) {
       const bBuf = this.boundaryBuffers;
       const bCfg = this.boundaryCfg;
+      const hasSouthSea = bCfg.hasSouthSea !== false;
       const hw = this.halfWorld;
       const entryWz =
         bCfg.entryZ !== undefined ? (bCfg.entryZ + 0.5) * TILE_SIZE - hw : Number.POSITIVE_INFINITY;
       const exitWz =
         bCfg.exitZ !== undefined ? (bCfg.exitZ + 0.5) * TILE_SIZE - hw : Number.POSITIVE_INFINITY;
+      const sampleCount = hasSouthSea ? 640 : 780;
+      const sideMod = hasSouthSea ? 3 : 4;
 
-      for (let i = 0; i < 640; i++) {
-        const side = i % 3;
+      for (let i = 0; i < sampleCount; i++) {
+        const side = i % sideMod;
         const h1 = Math.abs(Math.sin(i * 12.9898 + 4.1414) * 43758.5453) % 1;
         const h2 = Math.abs(Math.sin(i * 78.233 + 1.9191) * 28461.1234) % 1;
         const h3 = Math.abs(Math.sin(i * 37.719 + 9.271) * 19381.771) % 1;
@@ -1721,10 +1832,13 @@ export class RomanSceneController {
           wz = -hw - dist;
         } else if (side === 1) {
           wx = -hw - dist;
-          wz = -hw - 12 + h1 * (this.worldSpan + 4);
-        } else {
+          wz = -hw - 12 + h1 * (this.worldSpan + (hasSouthSea ? 4 : 24));
+        } else if (side === 2) {
           wx = hw + dist;
-          wz = -hw - 12 + h1 * (this.worldSpan + 4);
+          wz = -hw - 12 + h1 * (this.worldSpan + (hasSouthSea ? 4 : 24));
+        } else {
+          wx = (h1 - 0.5) * (this.worldSpan + 72);
+          wz = hw + dist;
         }
 
         if (wx < -hw && Math.abs(wz - entryWz) < 4.5) continue;
@@ -1758,7 +1872,7 @@ export class RomanSceneController {
     }
 
     if (borderTrees.length > 0) {
-      const trees = this.buildTreeInstanceSet(borderTrees, biome);
+      const trees = this.buildTreeInstanceSet(borderTrees, biome, alpineSubtype);
       this.borderTreeShadowInst = trees.shadowInst;
       this.staticPropsGroup.add(
         trees.shadowInst,
@@ -1770,8 +1884,75 @@ export class RomanSceneController {
     }
 
     if (borderRocks.length > 0) {
-      const rocks = this.buildRockInstanceSet(borderRocks, biome);
+      const rocks = this.buildRockInstanceSet(borderRocks, biome, alpineSubtype);
       this.staticPropsGroup.add(rocks.rInst, rocks.shInst);
+    }
+
+    // Faceted crystalline glacial ice seracs & low shelf blocks on glacier tiles
+    if (glacierPositions.length > 0) {
+      const spireGeo = new THREE.CylinderGeometry(0.14, 0.76, 1.85, 6, 2);
+      const spPos = spireGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < spPos.count; i++) {
+        const vx = spPos.getX(i);
+        const vy = spPos.getY(i);
+        const vz = spPos.getZ(i);
+        const ang = Math.atan2(vz, vx);
+        const facet = 0.82 + Math.sin(ang * 3 + vy * 1.3) * 0.24;
+        const slant = vy > 0 ? vx * 0.24 : 0;
+        spPos.setXYZ(i, vx * facet + slant, vy + 0.58, vz * facet);
+      }
+      spireGeo.computeVertexNormals();
+
+      const shelfGeo = new THREE.DodecahedronGeometry(0.68, 0);
+      const shPos = shelfGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < shPos.count; i++) {
+        shPos.setXYZ(i, shPos.getX(i) * 1.32, shPos.getY(i) * 0.44 + 0.2, shPos.getZ(i) * 1.08);
+      }
+      shelfGeo.computeVertexNormals();
+
+      const iceMainMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.24,
+        metalness: 0.08,
+        flatShading: true,
+      });
+      const iceShelfMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.3,
+        metalness: 0.06,
+        flatShading: true,
+      });
+
+      const iceMainInst = new THREE.InstancedMesh(spireGeo, iceMainMat, glacierPositions.length);
+      const iceShelfInst = new THREE.InstancedMesh(shelfGeo, iceShelfMat, glacierPositions.length);
+      iceMainInst.castShadow = !this.isSoftwareGl;
+      iceMainInst.receiveShadow = true;
+      iceShelfInst.receiveShadow = true;
+
+      glacierPositions.forEach((p, idx) => {
+        const yaw = (p.seed * 0.71) % (Math.PI * 2);
+        const hVar = 0.65 + ((p.seed % 7) / 6) * 0.68;
+        _dummy.position.set(p.x + p.jx, p.y - 0.16, p.z + p.jz);
+        _dummy.scale.set(p.s * 0.92, p.s * hVar * 0.85, p.s * 0.88);
+        _dummy.rotation.set(0.08, yaw, -0.06);
+        _dummy.updateMatrix();
+        iceMainInst.setMatrixAt(idx, _dummy.matrix);
+        _color.setHex(idx % 3 === 0 ? 0xcce8f8 : 0xe4f3fb).offsetHSL(0, 0, ((idx % 5) - 2) * 0.015);
+        iceMainInst.setColorAt(idx, _color);
+
+        const ox = Math.cos(yaw + 1.2) * 0.56 * p.s;
+        const oz = Math.sin(yaw + 1.2) * 0.56 * p.s;
+        _dummy.position.set(p.x + p.jx + ox, p.y - 0.08, p.z + p.jz + oz);
+        _dummy.scale.set(p.s * 0.95, p.s * 0.75, p.s * 0.9);
+        _dummy.rotation.set(0.05, yaw + 0.9, 0.06);
+        _dummy.updateMatrix();
+        iceShelfInst.setMatrixAt(idx, _dummy.matrix);
+        _color.setHex(0x9fd0ea).offsetHSL(0, 0, ((idx % 4) - 1.5) * 0.018);
+        iceShelfInst.setColorAt(idx, _color);
+      });
+      iceMainInst.computeBoundingSphere();
+      iceShelfInst.computeBoundingSphere();
+      this.staticPropsGroup.add(iceMainInst, iceShelfInst);
     }
 
     // Geological stratified cliff buttresses + basal scree talus + weathered plateau rim cap slabs
@@ -1810,17 +1991,17 @@ export class RomanSceneController {
       screeGeo.computeVertexNormals();
 
       const cliffMat = new THREE.MeshStandardMaterial({
-        color: biome === 'arid' ? 0xa67448 : biome === 'northern' ? 0x6f7a85 : 0x857c6c,
+        color: biome === 'arid' ? 0xa67448 : isIcyAlpine ? 0x7c8a98 : biome === 'northern' ? 0x6f7a85 : 0x857c6c,
         roughness: 0.94,
         flatShading: true,
       });
       const rimMat = new THREE.MeshStandardMaterial({
-        color: biome === 'arid' ? 0xc09161 : biome === 'northern' ? 0x87929c : 0xa19784,
+        color: biome === 'arid' ? 0xc09161 : isIcyAlpine ? 0xc2d2de : biome === 'northern' ? 0x87929c : 0xa19784,
         roughness: 0.9,
         flatShading: true,
       });
       const screeMat = new THREE.MeshStandardMaterial({
-        color: biome === 'arid' ? 0x8f623c : biome === 'northern' ? 0x5d6772 : 0x736b5d,
+        color: biome === 'arid' ? 0x8f623c : isIcyAlpine ? 0x677583 : biome === 'northern' ? 0x5d6772 : 0x736b5d,
         roughness: 0.96,
         flatShading: true,
       });
@@ -1834,9 +2015,9 @@ export class RomanSceneController {
       rimInst.receiveShadow = true;
       screeInst.receiveShadow = true;
 
-      const cliffHex = biome === 'arid' ? 0xaa784c : biome === 'northern' ? 0x747f8a : 0x8a8170;
-      const rimHex = biome === 'arid' ? 0xc49565 : biome === 'northern' ? 0x8d98a2 : 0xa69c88;
-      const screeHex = biome === 'arid' ? 0x946740 : biome === 'northern' ? 0x636e79 : 0x797062;
+      const cliffHex = biome === 'arid' ? 0xaa784c : isIcyAlpine ? 0x82919f : biome === 'northern' ? 0x747f8a : 0x8a8170;
+      const rimHex = biome === 'arid' ? 0xc49565 : isIcyAlpine ? 0xc8d7e2 : biome === 'northern' ? 0x8d98a2 : 0xa69c88;
+      const screeHex = biome === 'arid' ? 0x946740 : isIcyAlpine ? 0x6c7a88 : biome === 'northern' ? 0x636e79 : 0x797062;
 
       cliffPositions.forEach((p, idx) => {
         const yaw = idx * 0.97;
@@ -2012,10 +2193,17 @@ export class RomanSceneController {
     this.interiorRockMeshes = null;
     this.interiorRockTileSlots.clear();
     this.interiorRockMatrices = null;
+    this.interiorMaquisMeshes = null;
+    this.interiorMaquisTileSlots.clear();
+    this.interiorMaquisMatrices = null;
 
     const biome = this.currentBiome;
+    const alpineSubtype = this.currentAlpineSubtype;
     const treePositions: { x: number; y: number; z: number; s: number; variant: TreeVariant }[] = [];
     const rockPositions: { x: number; y: number; z: number; s: number; tall: number; jx: number; jz: number; variant: RockVariant }[] = [];
+    const maquisShrubs: { x: number; y: number; z: number; sx: number; sy: number; sz: number; rotY: number; hex: number }[] = [];
+    const maquisTufts: { x: number; y: number; z: number; s: number; rotY: number; hex: number }[] = [];
+    const maquisStones: { x: number; y: number; z: number; sx: number; sy: number; sz: number; rotY: number }[] = [];
 
     const propState = new Uint8Array(state.tiles.length);
     for (let i = 0; i < state.tiles.length; i++) {
@@ -2060,13 +2248,63 @@ export class RomanSceneController {
           });
         }
         this.interiorTreeTileSlots.set(i, slots);
+      } else if (t.terrain === 'maquis') {
+        const seed = t.x * 41 + t.z * 79;
+        const shrubCount = 2 + (seed % 2);
+        const shrubSlots: number[] = [];
+        for (let k = 0; k < shrubCount; k++) {
+          const ang = ((seed + k * 23) % 360) * (Math.PI / 180);
+          const rad = 0.24 + (((seed + k * 13) % 10) / 10) * 0.46;
+          const sc = 0.28 + (((seed + k * 7) % 10) / 10) * 0.2;
+          shrubSlots.push(maquisShrubs.length);
+          maquisShrubs.push({
+            x: pos.x + Math.cos(ang) * rad,
+            y: y + sc * 0.34,
+            z: pos.z + Math.sin(ang) * rad,
+            sx: sc * 1.15,
+            sy: sc * 0.68,
+            sz: sc * 1.05,
+            rotY: ang,
+            hex: (seed + k) % 3 === 0 ? 0x6f7f44 : (seed + k) % 3 === 1 ? 0x859058 : 0x5c6d3a,
+          });
+        }
+        const tuftCount = 1 + ((seed + 3) % 2);
+        const tuftSlots: number[] = [];
+        for (let k = 0; k < tuftCount; k++) {
+          const ang = ((seed * 3 + k * 137) % 360) * (Math.PI / 180);
+          const rad = 0.28 + (((seed + k * 19) % 10) / 10) * 0.48;
+          tuftSlots.push(maquisTufts.length);
+          maquisTufts.push({
+            x: pos.x + Math.cos(ang) * rad,
+            y: y + 0.14,
+            z: pos.z + Math.sin(ang) * rad,
+            s: 0.16 + ((seed + k) % 4) * 0.03,
+            rotY: ang,
+            hex: (seed + k) % 3 === 0 ? 0x8e72a6 : (seed + k) % 3 === 1 ? 0xd9b84e : 0xc9a3c4,
+          });
+        }
+        let stoneSlot: number | undefined;
+        if ((seed % 11) < 5) {
+          stoneSlot = maquisStones.length;
+          const ang = ((seed * 7) % 360) * (Math.PI / 180);
+          maquisStones.push({
+            x: pos.x + Math.cos(ang) * 0.42,
+            y: y + 0.08,
+            z: pos.z + Math.sin(ang) * 0.42,
+            sx: 0.26 + (seed % 3) * 0.07,
+            sy: 0.14 + (seed % 2) * 0.05,
+            sz: 0.22 + ((seed + 1) % 3) * 0.06,
+            rotY: ang,
+          });
+        }
+        this.interiorMaquisTileSlots.set(i, { shrubs: shrubSlots, tufts: tuftSlots, stone: stoneSlot });
       }
     }
 
     this.tilePropState = propState;
 
     if (treePositions.length > 0) {
-      const trees = this.buildTreeInstanceSet(treePositions, biome);
+      const trees = this.buildTreeInstanceSet(treePositions, biome, alpineSubtype);
       this.interiorTreeMeshes = trees;
       this.interiorTreeMatrices = {
         trunk: new Float32Array(trees.trunkInst.instanceMatrix.array),
@@ -2085,13 +2323,82 @@ export class RomanSceneController {
     }
 
     if (rockPositions.length > 0) {
-      const rocks = this.buildRockInstanceSet(rockPositions, biome);
+      const rocks = this.buildRockInstanceSet(rockPositions, biome, alpineSubtype);
       this.interiorRockMeshes = rocks;
       this.interiorRockMatrices = {
         r: new Float32Array(rocks.rInst.instanceMatrix.array),
         sh: new Float32Array(rocks.shInst.instanceMatrix.array),
       };
       this.propsGroup.add(rocks.rInst, rocks.shInst);
+    }
+
+    if (maquisShrubs.length > 0) {
+      const shrubGeo = new THREE.DodecahedronGeometry(1.0, 0);
+      const shrubMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.9,
+        flatShading: true,
+      });
+      const tuftGeo = new THREE.ConeGeometry(0.6, 1.4, 5);
+      const tuftMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.85,
+        flatShading: true,
+      });
+      const stoneGeo = new THREE.DodecahedronGeometry(1.0, 0);
+      const stoneMat = new THREE.MeshStandardMaterial({
+        color: 0xcbc2b0,
+        roughness: 0.94,
+        flatShading: true,
+      });
+
+      const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, maquisShrubs.length);
+      shrubInst.castShadow = !this.isSoftwareGl;
+      shrubInst.receiveShadow = true;
+      maquisShrubs.forEach((m, idx) => {
+        _dummy.position.set(m.x, m.y, m.z);
+        _dummy.scale.set(m.sx, m.sy, m.sz);
+        _dummy.rotation.set(0.08, m.rotY, -0.05);
+        _dummy.updateMatrix();
+        shrubInst.setMatrixAt(idx, _dummy.matrix);
+        _color.setHex(m.hex);
+        shrubInst.setColorAt(idx, _color);
+      });
+      shrubInst.computeBoundingSphere();
+
+      const tuftInst = new THREE.InstancedMesh(tuftGeo, tuftMat, Math.max(1, maquisTufts.length));
+      tuftInst.receiveShadow = true;
+      maquisTufts.forEach((m, idx) => {
+        _dummy.position.set(m.x, m.y, m.z);
+        _dummy.scale.set(m.s, m.s, m.s);
+        _dummy.rotation.set(0, m.rotY, 0);
+        _dummy.updateMatrix();
+        tuftInst.setMatrixAt(idx, _dummy.matrix);
+        _color.setHex(m.hex);
+        tuftInst.setColorAt(idx, _color);
+      });
+      tuftInst.count = maquisTufts.length;
+      tuftInst.computeBoundingSphere();
+
+      const stoneInst = new THREE.InstancedMesh(stoneGeo, stoneMat, Math.max(1, maquisStones.length));
+      stoneInst.receiveShadow = true;
+      maquisStones.forEach((m, idx) => {
+        _dummy.position.set(m.x, m.y, m.z);
+        _dummy.scale.set(m.sx, m.sy, m.sz);
+        _dummy.rotation.set(0.1, m.rotY, 0.05);
+        _dummy.updateMatrix();
+        stoneInst.setMatrixAt(idx, _dummy.matrix);
+      });
+      stoneInst.count = maquisStones.length;
+      stoneInst.computeBoundingSphere();
+
+      this.interiorMaquisMeshes = { shrubInst, tuftInst, stoneInst };
+      this.interiorMaquisMatrices = {
+        shrub: new Float32Array(shrubInst.instanceMatrix.array),
+        tuft: new Float32Array(tuftInst.instanceMatrix.array),
+        stone: new Float32Array(stoneInst.instanceMatrix.array),
+      };
+      this.propsGroup.add(shrubInst, tuftInst, stoneInst);
     }
   }
 
@@ -2116,6 +2423,7 @@ export class RomanSceneController {
     let needsDynamicRebuild = false;
     let treesDirty = false;
     let rocksDirty = false;
+    let maquisDirty = false;
     const hiddenMat = new THREE.Matrix4().makeScale(0, 0, 0);
     const restoreMat = new THREE.Matrix4();
 
@@ -2124,12 +2432,17 @@ export class RomanSceneController {
       const t = state.tiles[idx];
       const wantTree = !t.buildingId && t.terrain === 'forest';
       const wantRock = !t.buildingId && t.terrain === 'rock';
+      const wantMaquis = !t.buildingId && t.terrain === 'maquis';
 
       if (wantTree && !this.interiorTreeTileSlots.has(idx)) {
         needsDynamicRebuild = true;
         break;
       }
       if (wantRock && !this.interiorRockTileSlots.has(idx)) {
+        needsDynamicRebuild = true;
+        break;
+      }
+      if (wantMaquis && !this.interiorMaquisTileSlots.has(idx)) {
         needsDynamicRebuild = true;
         break;
       }
@@ -2176,6 +2489,37 @@ export class RomanSceneController {
         }
         rocksDirty = true;
       }
+
+      const maquisSlots = this.interiorMaquisTileSlots.get(idx);
+      if (maquisSlots && this.interiorMaquisMeshes && this.interiorMaquisMatrices) {
+        const mm = this.interiorMaquisMeshes;
+        const base = this.interiorMaquisMatrices;
+        for (const slot of maquisSlots.shrubs) {
+          if (wantMaquis) {
+            restoreMat.fromArray(base.shrub, slot * 16);
+            mm.shrubInst.setMatrixAt(slot, restoreMat);
+          } else {
+            mm.shrubInst.setMatrixAt(slot, hiddenMat);
+          }
+        }
+        for (const slot of maquisSlots.tufts) {
+          if (wantMaquis) {
+            restoreMat.fromArray(base.tuft, slot * 16);
+            mm.tuftInst.setMatrixAt(slot, restoreMat);
+          } else {
+            mm.tuftInst.setMatrixAt(slot, hiddenMat);
+          }
+        }
+        if (maquisSlots.stone !== undefined) {
+          if (wantMaquis) {
+            restoreMat.fromArray(base.stone, maquisSlots.stone * 16);
+            mm.stoneInst.setMatrixAt(maquisSlots.stone, restoreMat);
+          } else {
+            mm.stoneInst.setMatrixAt(maquisSlots.stone, hiddenMat);
+          }
+        }
+        maquisDirty = true;
+      }
     }
 
     if (needsDynamicRebuild) {
@@ -2193,7 +2537,12 @@ export class RomanSceneController {
         this.interiorRockMeshes.rInst.instanceMatrix.needsUpdate = true;
         this.interiorRockMeshes.shInst.instanceMatrix.needsUpdate = true;
       }
-      if (treesDirty || rocksDirty) {
+      if (maquisDirty && this.interiorMaquisMeshes) {
+        this.interiorMaquisMeshes.shrubInst.instanceMatrix.needsUpdate = true;
+        this.interiorMaquisMeshes.tuftInst.instanceMatrix.needsUpdate = true;
+        this.interiorMaquisMeshes.stoneInst.instanceMatrix.needsUpdate = true;
+      }
+      if (treesDirty || rocksDirty || maquisDirty) {
         this.shadowDirty = true;
       }
     }
@@ -3963,7 +4312,9 @@ export class RomanSceneController {
   }
 
   private ensureMapSynced(state: GameState): void {
-    const mapSig = `${state.scenarioId}_${state.gridSize}_${state.biome ?? 'mediterranean'}_${state.sandboxConfig?.seed ?? 0}`;
+    const alpineSubtype: AlpineSubtype =
+      (state.biome ?? 'mediterranean') === 'northern' && state.alpineSubtype === 'icy' ? 'icy' : 'temperate';
+    const mapSig = `${state.scenarioId}_${state.gridSize}_${state.biome ?? 'mediterranean'}_${alpineSubtype}_${state.provinceCityId ?? ''}_${state.sandboxConfig?.seed ?? 0}`;
     if (mapSig === this.currentMapSignature) return;
     const sizeChanged = state.gridSize !== this.gridSize;
     this.rebuildTerrain(state);
@@ -4331,16 +4682,35 @@ export class RomanSceneController {
     let targetEnvInt = 0.28;
     let targetExposure = 1.08;
     let targetCloudStrength = 0.2;
+    const isIcyAlpine = this.currentBiome === 'northern' && this.currentAlpineSubtype === 'icy';
     const biomeHorizonHex =
-      this.currentBiome === 'arid' ? 0xe0c898 : this.currentBiome === 'northern' ? 0xb8cad8 : 0xd9c39b;
+      this.currentBiome === 'arid'
+        ? 0xe0c898
+        : isIcyAlpine
+          ? 0xc8dce8
+          : this.currentBiome === 'northern'
+            ? 0xb8cad8
+            : 0xd9c39b;
     const biomeZenithHex =
-      this.currentBiome === 'arid' ? 0x3a73a8 : this.currentBiome === 'northern' ? 0x456b92 : 0x3c72b0;
+      this.currentBiome === 'arid'
+        ? 0x3a73a8
+        : isIcyAlpine
+          ? 0x3b6796
+          : this.currentBiome === 'northern'
+            ? 0x456b92
+            : 0x3c72b0;
     const biomeMidHex =
-      this.currentBiome === 'arid' ? 0xa3c0d6 : this.currentBiome === 'northern' ? 0x8ca6be : 0x8ab3d6;
+      this.currentBiome === 'arid'
+        ? 0xa3c0d6
+        : isIcyAlpine
+          ? 0x99bdd6
+          : this.currentBiome === 'northern'
+            ? 0x8ca6be
+            : 0x8ab3d6;
 
     if (mood === 'noon') {
       _seasonColor.setHex(state.season === 'Winter' ? 0xf2f7ff : 0xfff5e0);
-      _skyTarget.setHex(this.currentBiome === 'arid' ? 0xe4d3ae : 0xc5ddf0);
+      _skyTarget.setHex(this.currentBiome === 'arid' ? 0xe4d3ae : isIcyAlpine ? 0xd4e6f4 : 0xc5ddf0);
       _zenithTarget.setHex(0x2867b0);
       _midSkyTarget.setHex(0x78b0dc);
       _hemiSkyTarget.setHex(0x88c4f4);
@@ -4585,6 +4955,9 @@ export class RomanSceneController {
     this.interiorRockMeshes = null;
     this.interiorRockTileSlots.clear();
     this.interiorRockMatrices = null;
+    this.interiorMaquisMeshes = null;
+    this.interiorMaquisTileSlots.clear();
+    this.interiorMaquisMatrices = null;
     this.borderTreeShadowInst = null;
     this.tilePropState = null;
     this.terrainBlendImageData = null;

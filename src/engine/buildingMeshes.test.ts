@@ -5,7 +5,7 @@ import { BUILDINGS } from '../game/catalog';
 import { placeBuilding } from '../game/simulation';
 import type { BuildingType } from '../game/types';
 import { createInitialGameState, tileIndex } from '../game/worldGen';
-import { AQUEDUCT_CONNECT_SET, computeConnMask } from './RomanScene';
+import { AQUEDUCT_CONNECT_SET, computeConnMask, DRAG_LINE_TOOLS, DRAG_RECT_TOOLS } from './RomanScene';
 import { getRoadBridgeRampInfo, sampleWalkableElevation } from './bridgeElevation';
 import {
   AUTHORED_BASE_SIZE,
@@ -903,6 +903,10 @@ describe('Procedural Roman 3D building meshes', () => {
     assert.equal(leftWall.size, 2);
     // NW (bit 0 = 1) + EN (bit 2 = 4) + ES (bit 3 = 8) = 13
     assert.equal(computeConnMask(state, leftWall, byId), 1 | 4 | 8);
+
+    // Walls are grid/rectangle-draggable (like houses & gardens) rather than line-draggable
+    assert.equal(DRAG_RECT_TOOLS.has('wall'), true);
+    assert.equal(DRAG_LINE_TOOLS.has('wall'), false);
   });
 });
 

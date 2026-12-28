@@ -1,4 +1,4 @@
-import type { ProvinceBiome, TerrainType, TileData } from '../game/types';
+import type { AlpineSubtype, ProvinceBiome, TerrainType, TileData } from '../game/types';
 
 export interface TerrainGridBuffers {
   gridSize: number;
@@ -13,6 +13,9 @@ export interface TerrainGridBuffers {
   coast: Float32Array;
   cliff: Float32Array;
   ramp: Float32Array;
+  glacier: Float32Array;
+  dune: Float32Array;
+  maquis: Float32Array;
 }
 
 export const WATER_BED_ELEVATION = -0.23;
@@ -50,7 +53,11 @@ export function valueNoise2D(x: number, z: number): number {
 }
 
 /** Biome-authentic base RGB (0..255) for each terrain type, with unmistakable golden Caesar 3 farmland & cliff stone. */
-export function getBiomeTerrainRgb(terrain: TerrainType, biome: ProvinceBiome): [number, number, number] {
+export function getBiomeTerrainRgb(
+  terrain: TerrainType,
+  biome: ProvinceBiome,
+  alpineSubtype: AlpineSubtype = 'temperate',
+): [number, number, number] {
   if (biome === 'arid') {
     switch (terrain) {
       case 'fertile':
@@ -67,11 +74,43 @@ export function getBiomeTerrainRgb(terrain: TerrainType, biome: ProvinceBiome): 
         return [154, 112, 74];
       case 'forest':
         return [122, 134, 68];
+      case 'dune':
+        return [222, 182, 116];
+      case 'glacier':
+        return [192, 224, 240];
+      case 'maquis':
+        return [132, 138, 72];
       default:
         return [204, 166, 106];
     }
   }
   if (biome === 'northern') {
+    if (alpineSubtype === 'icy') {
+      switch (terrain) {
+        case 'fertile':
+          return [136, 146, 98]; // Frosted hardy barley field
+        case 'coast':
+          return [168, 178, 186]; // Frosty shingle shore
+        case 'water':
+          return [22, 74, 112]; // Deep arctic fjord water
+        case 'cliff':
+          return [92, 104, 118]; // Glacial slate cliff
+        case 'ramp':
+          return [162, 174, 184];
+        case 'rock':
+          return [118, 130, 142];
+        case 'forest':
+          return [66, 94, 78]; // Snow-dusted conifer floor
+        case 'glacier':
+          return [184, 220, 238]; // Translucent blue-white glacier ice
+        case 'dune':
+          return [206, 198, 174];
+        case 'maquis':
+          return [94, 112, 92];
+        default:
+          return [168, 186, 188]; // Pale frosted tundra / snow-dusted meadow
+      }
+    }
     switch (terrain) {
       case 'fertile':
         return [144, 138, 56]; // Golden barley farmland meadow
@@ -87,6 +126,12 @@ export function getBiomeTerrainRgb(terrain: TerrainType, biome: ProvinceBiome): 
         return [108, 115, 122];
       case 'forest':
         return [58, 86, 52];
+      case 'glacier':
+        return [188, 222, 238];
+      case 'dune':
+        return [196, 178, 132];
+      case 'maquis':
+        return [84, 106, 68];
       default:
         return [84, 112, 66];
     }
@@ -107,14 +152,20 @@ export function getBiomeTerrainRgb(terrain: TerrainType, biome: ProvinceBiome): 
       return [116, 107, 94];
     case 'forest':
       return [72, 98, 48];
+    case 'maquis':
+      return [114, 126, 68]; // Sage-olive Mediterranean scrubland
+    case 'glacier':
+      return [192, 224, 240];
+    case 'dune':
+      return [216, 184, 122];
     default:
       return [102, 130, 66];
   }
 }
 
-function getShoreBankRgb(biome: ProvinceBiome): [number, number, number] {
+function getShoreBankRgb(biome: ProvinceBiome, alpineSubtype: AlpineSubtype = 'temperate'): [number, number, number] {
   if (biome === 'arid') return [214, 180, 116];
-  if (biome === 'northern') return [136, 130, 114];
+  if (biome === 'northern') return alpineSubtype === 'icy' ? [164, 176, 186] : [136, 130, 114];
   return [184, 162, 118];
 }
 
@@ -124,10 +175,12 @@ export function updateTerrainGridBufferTile(
   tile: Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>,
   index: number,
   biome: ProvinceBiome,
+  alpineSubtype: AlpineSubtype = 'temperate',
 ): void {
-  // Cleared forest tiles under buildings/roads render as natural grass ground
-  const visualTerrain: TerrainType = tile.buildingId && tile.terrain === 'forest' ? 'grass' : tile.terrain;
-  const [cr, cg, cb] = getBiomeTerrainRgb(visualTerrain, biome);
+  // Cleared forest or maquis tiles under buildings/roads render as natural grass ground
+  const visualTerrain: TerrainType =
+    tile.buildingId && (tile.terrain === 'forest' || tile.terrain === 'maquis') ? 'grass' : tile.terrain;
+  const [cr, cg, cb] = getBiomeTerrainRgb(visualTerrain, biome, alpineSubtype);
   buffers.r[index] = cr;
   buffers.g[index] = cg;
   buffers.b[index] = cb;
@@ -141,6 +194,9 @@ export function updateTerrainGridBufferTile(
   buffers.coast[index] = visualTerrain === 'coast' ? 1 : 0;
   buffers.cliff[index] = visualTerrain === 'cliff' ? 1 : 0;
   buffers.ramp[index] = visualTerrain === 'ramp' ? 1 : 0;
+  buffers.glacier[index] = visualTerrain === 'glacier' ? 1 : 0;
+  buffers.dune[index] = visualTerrain === 'dune' ? 1 : 0;
+  buffers.maquis[index] = visualTerrain === 'maquis' ? 1 : 0;
 }
 
 /** Pre-pack tile terrain attributes into flat typed arrays for fast bilinear sampling. */
@@ -148,6 +204,7 @@ export function prepareTerrainGridBuffers(
   tiles: readonly Pick<TileData, 'terrain' | 'elevation' | 'buildingId'>[],
   gridSize: number,
   biome: ProvinceBiome,
+  alpineSubtype: AlpineSubtype = 'temperate',
 ): TerrainGridBuffers {
   const count = gridSize * gridSize;
   const buffers: TerrainGridBuffers = {
@@ -163,10 +220,13 @@ export function prepareTerrainGridBuffers(
     coast: new Float32Array(count),
     cliff: new Float32Array(count),
     ramp: new Float32Array(count),
+    glacier: new Float32Array(count),
+    dune: new Float32Array(count),
+    maquis: new Float32Array(count),
   };
 
   for (let i = 0; i < count; i++) {
-    updateTerrainGridBufferTile(buffers, tiles[i], i, biome);
+    updateTerrainGridBufferTile(buffers, tiles[i], i, biome, alpineSubtype);
   }
 
   return buffers;
@@ -249,8 +309,9 @@ export function paintBlendedTerrainPixels(
   biome: ProvinceBiome,
   texSize: number,
   outPixels: Uint8ClampedArray,
+  alpineSubtype: AlpineSubtype = 'temperate',
 ): void {
-  paintBlendedTerrainRegion(buffers, biome, texSize, outPixels, 0, 0, texSize - 1, texSize - 1);
+  paintBlendedTerrainRegion(buffers, biome, texSize, outPixels, 0, 0, texSize - 1, texSize - 1, alpineSubtype);
 }
 
 /**
@@ -266,6 +327,7 @@ export function paintBlendedTerrainRegion(
   minPy: number,
   maxPx: number,
   maxPy: number,
+  alpineSubtype: AlpineSubtype = 'temperate',
 ): void {
   const gs = buffers.gridSize;
   const maxIdx = gs - 1;
@@ -285,9 +347,13 @@ export function paintBlendedTerrainRegion(
   const coastBuf = buffers.coast;
   const cliffBuf = buffers.cliff;
   const rampBuf = buffers.ramp;
+  const glacierBuf = buffers.glacier;
+  const duneBuf = buffers.dune;
+  const maquisBuf = buffers.maquis;
+  const isIcyAlpine = biome === 'northern' && alpineSubtype === 'icy';
 
-  const [bankR, bankG, bankB] = getShoreBankRgb(biome);
-  const [bedR, bedG, bedB] = getBiomeTerrainRgb('water', biome);
+  const [bankR, bankG, bankB] = getShoreBankRgb(biome, alpineSubtype);
+  const [bedR, bedG, bedB] = getBiomeTerrainRgb('water', biome, alpineSubtype);
 
   for (let py = yStart; py <= yEnd; py++) {
     const fz = (py + 0.5) * invTex;
@@ -383,6 +449,9 @@ export function paintBlendedTerrainRegion(
       let rockW = 0;
       let coastW = 0;
       let cliffW = 0;
+      let glacierW = 0;
+      let duneW = 0;
+      let maquisW = 0;
 
       if (landSum > 0.001) {
         const invLand = 1 / landSum;
@@ -402,6 +471,14 @@ export function paintBlendedTerrainRegion(
           (coastBuf[i00] * lw00 + coastBuf[i10] * lw10 + coastBuf[i01] * lw01 + coastBuf[i11] * lw11) * invLand;
         cliffW =
           (cliffBuf[i00] * lw00 + cliffBuf[i10] * lw10 + cliffBuf[i01] * lw01 + cliffBuf[i11] * lw11) * invLand;
+        glacierW =
+          (glacierBuf[i00] * lw00 + glacierBuf[i10] * lw10 + glacierBuf[i01] * lw01 + glacierBuf[i11] * lw11) *
+          invLand;
+        duneW =
+          (duneBuf[i00] * lw00 + duneBuf[i10] * lw10 + duneBuf[i01] * lw01 + duneBuf[i11] * lw11) * invLand;
+        maquisW =
+          (maquisBuf[i00] * lw00 + maquisBuf[i10] * lw10 + maquisBuf[i01] * lw01 + maquisBuf[i11] * lw11) *
+          invLand;
       } else {
         cr = bedR;
         cg = bedG;
@@ -415,6 +492,17 @@ export function paintBlendedTerrainRegion(
       cr += macroRoll * 0.9 + midRoll * 0.8;
       cg += macroRoll * 1.05 + midRoll * 0.95;
       cb += macroRoll * 0.58 + midRoll * 0.52;
+
+      // Icy Alpine snowdrift frosting patches across open tundra
+      if (isIcyAlpine && glacierW < 0.45 && rockW < 0.3 && cliffW < 0.3 && shoreWaterW < 0.15) {
+        const drift = valueNoise2D(fx * 0.44 + 19.3, fz * 0.44 + 41.7);
+        if (drift > 0.56) {
+          const dMix = smoothstep01((drift - 0.56) / 0.26) * 0.62 * (1 - forestW * 0.55);
+          cr += (234 - cr) * dMix;
+          cg += (242 - cg) * dMix;
+          cb += (248 - cb) * dMix;
+        }
+      }
 
       // Golden wild-grain farmland sunlit rolling warmth
       if (fertileW > 0.02) {
@@ -439,6 +527,45 @@ export function paintBlendedTerrainRegion(
         cr += strata;
         cg += strata * 0.95;
         cb += strata * 0.9;
+      }
+
+      // Glacial ice ridges & crystalline blue crevasse streaks
+      if (glacierW > 0.02) {
+        const crevasse = valueNoise2D(fx * 1.65 + fz * 0.55 + 9.2, fz * 2.8 - fx * 0.4 + 27.1);
+        const highlight = (crevasse - 0.48) * 44 * glacierW;
+        cr += highlight * 0.85;
+        cg += highlight * 0.95;
+        cb += highlight * 1.1;
+        if (crevasse < 0.34) {
+          const blueDeep = smoothstep01((0.34 - crevasse) / 0.24) * glacierW;
+          cr -= 36 * blueDeep;
+          cg -= 14 * blueDeep;
+          cb += 12 * blueDeep;
+        }
+      }
+
+      // Wind-swept sand dune ripples
+      if (duneW > 0.02) {
+        const wave = Math.sin(fx * 2.6 + fz * 1.9 + valueNoise2D(fx * 0.45, fz * 0.45) * 4.2);
+        const ripple = wave * 18 * duneW;
+        cr += ripple;
+        cg += ripple * 0.84;
+        cb += ripple * 0.54;
+      }
+
+      // Mediterranean maquis garrigue & pale limestone flecks
+      if (maquisW > 0.02) {
+        const fleck = valueNoise2D(fx * 2.9 + 73.1, fz * 2.9 + 11.4);
+        const tone = (fleck - 0.5) * 18 * maquisW;
+        cr += tone * 0.95;
+        cg += tone * 0.9;
+        cb += tone * 0.72;
+        if (fleck > 0.74) {
+          const limestone = smoothstep01((fleck - 0.74) / 0.18) * 0.35 * maquisW;
+          cr += (196 - cr) * limestone;
+          cg += (186 - cg) * limestone;
+          cb += (164 - cb) * limestone;
+        }
       }
 
       // Soft warm coastal sand ripples

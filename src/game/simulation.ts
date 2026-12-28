@@ -825,9 +825,13 @@ export function recomputeCityFields(state: GameState): void {
           ? 2
           : t.terrain === 'forest'
             ? 3
-            : t.terrain === 'grass' && t.elevation >= 1.0
-              ? 6
-              : 0;
+            : t.terrain === 'maquis'
+              ? 4
+              : t.terrain === 'glacier'
+                ? 3
+                : t.terrain === 'grass' && t.elevation >= 1.0
+                  ? 6
+                  : 0;
     const st = t.serviceTimers;
     t.religionCoverage = (st?.religion ?? 0) > 0;
     t.bathCoverage = (st?.bath ?? 0) > 0;
@@ -840,6 +844,19 @@ export function recomputeCityFields(state: GameState): void {
     t.grandEntertainmentCoverage = (st?.grandEntertainment ?? 0) > 0;
     t.marketCoverage = (st?.market ?? 0) > 0;
     t.plagueInfected = false;
+  }
+
+  // Scenic appeal bonus (+2) from untouched glacier ice & Mediterranean maquis scrub
+  for (let z = 0; z < n; z++) {
+    for (let x = 0; x < n; x++) {
+      const t = state.tiles[z * n + x];
+      if (!t.buildingId && (t.terrain === 'glacier' || t.terrain === 'maquis')) {
+        if (x > 0 && state.tiles[z * n + x - 1].terrain !== 'water') state.tiles[z * n + x - 1].desirability += 2;
+        if (x + 1 < n && state.tiles[z * n + x + 1].terrain !== 'water') state.tiles[z * n + x + 1].desirability += 2;
+        if (z > 0 && state.tiles[(z - 1) * n + x].terrain !== 'water') state.tiles[(z - 1) * n + x].desirability += 2;
+        if (z + 1 < n && state.tiles[(z + 1) * n + x].terrain !== 'water') state.tiles[(z + 1) * n + x].desirability += 2;
+      }
+    }
   }
 
   // Count temples & oracles per god
@@ -1477,6 +1494,21 @@ export function canPlaceBuilding(
         return { ok: false, reason: 'Steep cliff face' };
       }
 
+      if (tile.terrain === 'glacier') {
+        return { ok: false, reason: 'Glacial ice sheet' };
+      }
+
+      if (
+        tile.terrain === 'dune' &&
+        type !== 'road' &&
+        type !== 'wall' &&
+        type !== 'aqueduct' &&
+        type !== 'watchtower' &&
+        type !== 'roadblock'
+      ) {
+        return { ok: false, reason: 'Shifting sand dunes' };
+      }
+
       if (
         tile.terrain === 'ramp' &&
         type !== 'road' &&
@@ -1530,9 +1562,11 @@ export function canPlaceBuilding(
         continue;
       }
 
-      // Authentic Caesar 3: All Farms MUST be built entirely on Farmland (fertile soil)
+      // Authentic Caesar 3: All Farms MUST be built entirely on Farmland (fertile soil),
+      // while Olive Groves & Vineyards also thrive on Mediterranean maquis scrub.
       if (isFarm) {
-        if (tile.terrain !== 'fertile') {
+        const allowMaquis = type === 'olive_grove' || type === 'vineyard';
+        if (tile.terrain !== 'fertile' && !(allowMaquis && tile.terrain === 'maquis')) {
           return { ok: false, reason: 'Must be built on farmland' };
         }
         hasRequiredTerrain = true;
@@ -1579,7 +1613,12 @@ export function canPlaceBuilding(
       if (def.requiresTerrain) {
         if (def.requiresTerrain.includes(tile.terrain)) {
           hasRequiredTerrain = true;
-        } else if (tile.terrain !== 'grass' && tile.terrain !== 'fertile' && tile.terrain !== 'coast') {
+        } else if (
+          tile.terrain !== 'grass' &&
+          tile.terrain !== 'fertile' &&
+          tile.terrain !== 'coast' &&
+          tile.terrain !== 'maquis'
+        ) {
           return { ok: false, reason: `Needs ${def.requiresTerrain.join('/')} ground` };
         }
       }
@@ -1895,6 +1934,9 @@ export function placeBuilding(
       const t = state.tiles[tileIndex(x + dx, z + dz, state.gridSize)];
       t.buildingId = building.id;
       if (t.terrain === 'forest' && type !== 'timber_yard') {
+        t.terrain = 'grass';
+        t.elevation = 0.02;
+      } else if (t.terrain === 'maquis' && type !== 'olive_grove' && type !== 'vineyard') {
         t.terrain = 'grass';
         t.elevation = 0.02;
       }
@@ -3155,7 +3197,8 @@ function chooseOverlandStepToward(
     const t = state.tiles[tileIndex(nx, nz, state.gridSize)];
     const nb = t.buildingId ? byId.get(t.buildingId) : undefined;
     const isRoad = Boolean(nb && isWalkableRoadType(nb.type));
-    const blockedTerrain = !isRoad && (t.terrain === 'water' || t.terrain === 'rock' || t.terrain === 'cliff');
+    const blockedTerrain =
+      !isRoad && (t.terrain === 'water' || t.terrain === 'rock' || t.terrain === 'cliff' || t.terrain === 'glacier');
     const backtrackPenalty = nx === w.prevX && nz === w.prevZ ? 1.5 : 0;
     const terrainPenalty = blockedTerrain ? 12 : 0;
     const roadBonus = isRoad ? -0.35 : 0;
@@ -6042,7 +6085,14 @@ function stepProductionAndHousing(state: GameState, dt: number): void {
     const isVacantLot = b.type === 'house' && b.houseTier === 0;
 
     // Fire & Collapse Risk progression (rain dampens fires; arid provinces heighten fire hazard)
-    const biomeFireMult = state.biome === 'arid' ? 1.25 : state.biome === 'northern' ? 0.85 : 1.0;
+    const biomeFireMult =
+      state.biome === 'arid'
+        ? 1.25
+        : state.biome === 'northern'
+          ? state.alpineSubtype === 'icy'
+            ? 0.75
+            : 0.85
+          : 1.0;
     const weatherFireMult = state.weather === 'rain' ? 0.25 : state.weather === 'sandstorm' ? 1.2 : 1.0;
     // Stone/water structures (reservoirs, fountains, wells, aqueducts, plazas, gardens, walls) are strictly fireproof!
     if (FIREPROOF_BUILDINGS.has(b.type)) {
@@ -6416,7 +6466,7 @@ function stepTradeRoutes(state: GameState, dt: number): void {
   const winterSeaMult = state.season === 'Winter' ? 0.72 : 1.0;
 
   for (const city of state.tradeCities) {
-    if (!city.isOpen) continue;
+    if (city.tradeable === false || !city.isOpen) continue;
     if (city.routeType === 'sea' && !hasHarbor) continue;
 
     const rate = mercurySpeed * freePortSpeed * (city.routeType === 'sea' ? winterSeaMult : 1.0);
@@ -7309,7 +7359,11 @@ export function stepWeather(state: GameState, dt: number): void {
 
   let next: WeatherType = 'clear';
   const roll = (state.year * 17 + state.month * 31 + Math.floor(state.simTime)) % 100;
-  if (state.biome === 'northern' && state.season === 'Winter') {
+  if (state.biome === 'northern' && state.alpineSubtype === 'icy') {
+    if (state.season === 'Winter') next = roll < 82 ? 'snow' : 'clear';
+    else if (state.season === 'Autumn') next = roll < 58 ? 'snow' : 'clear';
+    else if (state.season === 'Spring') next = roll < 38 ? 'snow' : 'clear';
+  } else if (state.biome === 'northern' && state.season === 'Winter') {
     next = roll < 70 ? 'snow' : 'clear';
   } else if (state.biome === 'arid' && (state.season === 'Summer' || state.season === 'Spring')) {
     next = roll < 52 ? 'sandstorm' : 'clear';
@@ -8178,7 +8232,15 @@ function stepWildAnimals(state: GameState, dt: number): void {
     if (!inBounds(gx, gz, gs)) return false;
     const t = state.tiles[tileIndex(gx, gz, gs)];
     if (t.buildingId) return false;
-    if (t.terrain === 'water' || t.terrain === 'cliff' || t.terrain === 'rock') return false;
+    if (
+      t.terrain === 'water' ||
+      t.terrain === 'cliff' ||
+      t.terrain === 'rock' ||
+      t.terrain === 'glacier' ||
+      t.terrain === 'dune'
+    ) {
+      return false;
+    }
     return Math.abs(t.elevation - baseElev) <= 0.45;
   };
 
@@ -8189,7 +8251,13 @@ function stepWildAnimals(state: GameState, dt: number): void {
     const curTile = state.tiles[tileIndex(curGx, curGz, gs)];
 
     // If a building was placed under the animal, nudge it out toward open meadow
-    if (curTile.buildingId || curTile.terrain === 'water' || curTile.terrain === 'cliff') {
+    if (
+      curTile.buildingId ||
+      curTile.terrain === 'water' ||
+      curTile.terrain === 'cliff' ||
+      curTile.terrain === 'glacier' ||
+      curTile.terrain === 'dune'
+    ) {
       const hasPassableTarget =
         a.state === 'walk' && isPassable(Math.floor(a.targetX), Math.floor(a.targetZ), curTile.elevation);
       if (!hasPassableTarget) {
@@ -8508,6 +8576,7 @@ export function dedicateTemple(state: GameState, buildingId: string, godId: GodI
 export function openTradeRoute(state: GameState, cityId: string): { ok: boolean; reason?: string } {
   const city = state.tradeCities.find((c) => c.id === cityId);
   if (!city) return { ok: false, reason: 'City not found' };
+  if (city.tradeable === false) return { ok: false, reason: 'No trade route available' };
   if (city.isOpen) return { ok: false, reason: 'Route already open' };
   if (state.denarii - city.openCost < getDebtLimit(state)) {
     return { ok: false, reason: `Debt limit (${getDebtLimit(state)} Dn)` };
@@ -9009,8 +9078,16 @@ function hydrateLoadedState(parsed: GameState): GameState | null {
   return parsed;
 }
 
-export function getScenarioDisplayName(scenarioId: string, biome?: ProvinceBiome): string {
+export function getScenarioDisplayName(
+  scenarioId: string,
+  biome?: ProvinceBiome,
+  provinceName?: string,
+): string {
   if (scenarioId === 'sandbox') {
+    if (provinceName) {
+      const label = biome === 'northern' ? 'Alpine' : biome === 'arid' ? 'Oasis' : 'Sandbox';
+      return `${provinceName} (${label})`;
+    }
     if (biome === 'northern') return 'Alpine Sandbox';
     if (biome === 'arid') return 'Oasis Sandbox';
     return 'Endless Sandbox';
@@ -9023,7 +9100,7 @@ function buildSaveSlotMeta(state: GameState, slotId: SaveSlotId, label?: string)
     slotId,
     label: label ?? (slotId === 'autosave' ? 'Imperial Autosave' : `Province Charter ${slotId.replace('slot_', '')}`),
     scenarioId: state.scenarioId,
-    scenarioName: getScenarioDisplayName(state.scenarioId, state.biome),
+    scenarioName: getScenarioDisplayName(state.scenarioId, state.biome, state.provinceName),
     dateLabel: formatDate(state.year, state.month),
     population: state.totalPopulation,
     denarii: Math.round(state.denarii),
@@ -9179,7 +9256,7 @@ export function listSaveSlots(): SaveSlotMeta[] {
             slotId,
             label: slotId === 'autosave' ? 'Imperial Autosave' : `Province Charter ${slotId.replace('slot_', '')}`,
             scenarioId: parsed.scenarioId ?? 'tarraco',
-            scenarioName: getScenarioDisplayName(parsed.scenarioId ?? 'tarraco', parsed.biome),
+            scenarioName: getScenarioDisplayName(parsed.scenarioId ?? 'tarraco', parsed.biome, parsed.provinceName),
             dateLabel: formatDate(parsed.year ?? 112, parsed.month ?? 4),
             population: parsed.totalPopulation ?? 0,
             denarii: Math.round(parsed.denarii ?? 0),

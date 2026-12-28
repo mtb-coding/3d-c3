@@ -14,6 +14,9 @@ const TERRAIN_TO_CODE: Record<TerrainType, string> = {
   forest: 'o',
   cliff: 'l',
   ramp: 'm',
+  glacier: 'i',
+  dune: 'd',
+  maquis: 'q',
 };
 
 const CODE_TO_TERRAIN: Record<string, TerrainType> = {
@@ -25,6 +28,9 @@ const CODE_TO_TERRAIN: Record<string, TerrainType> = {
   o: 'forest',
   l: 'cliff',
   m: 'ramp',
+  i: 'glacier',
+  d: 'dune',
+  q: 'maquis',
 };
 
 export interface CompactSavePayload {

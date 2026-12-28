@@ -86,3 +86,38 @@ test('sampleUnifiedWorldElevation is continuous across all 4 playable edges and 
   );
   assert.equal(innerSample, directSample);
 });
+
+test('sampleUnifiedWorldElevation raises southern mountains seamlessly when hasSouthSea is false', () => {
+  const state = createInitialGameState('sandbox', {
+    biome: 'arid',
+    seed: 123,
+    startingDenarii: 4000,
+    threatLevel: 'peaceful',
+    disasters: 'off',
+    mapSize: 64,
+  });
+  const buffers = prepareTerrainGridBuffers(state.tiles, state.gridSize, state.biome ?? 'arid');
+  const halfWorld = (state.gridSize * TILE_SIZE) / 2;
+  const landlockedCfg: BoundaryTerrainConfig = {
+    gridSize: state.gridSize,
+    borderSpan: 76,
+    entryZ: state.entryPoint?.z,
+    exitZ: state.exitPoint?.z,
+    seedOffset: 412,
+    hasSouthSea: false,
+  };
+
+  for (let i = 4; i < state.gridSize - 4; i += 6) {
+    const coord = (i + 0.5) * TILE_SIZE - halfWorld;
+    const inS = sampleUnifiedWorldElevation(buffers, coord, halfWorld - 0.01, landlockedCfg);
+    const outS = sampleUnifiedWorldElevation(buffers, coord, halfWorld + 0.01, landlockedCfg);
+    assert.ok(Math.abs(inS - outS) < 0.08, `Landlocked south discontinuity at x=${coord}: ${inS} vs ${outS}`);
+  }
+
+  let maxSouthPeak = -Infinity;
+  for (let wx = -halfWorld; wx <= halfWorld; wx += 4) {
+    const h = sampleUnifiedWorldElevation(buffers, wx, halfWorld + 62, landlockedCfg);
+    if (h > maxSouthPeak) maxSouthPeak = h;
+  }
+  assert.ok(maxSouthPeak > 4.0, `Expected southern landlocked mountain peaks > 4.0, got ${maxSouthPeak}`);
+});

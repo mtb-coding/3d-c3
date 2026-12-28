@@ -32,6 +32,7 @@ import {
   getMaxLaborWalkSteps,
   getNextCareerScenarioId,
   getNextHouseRequirements,
+  getScenarioDisplayName,
   hasMarketStock,
   ULTRA_LOW_HOUSING_MAX_TIER,
   holdFestival,
@@ -6580,4 +6581,109 @@ test('2×2 Thick Walls auto-merge, support wall-mounted 2×2 Ballista Towers wit
   assert.equal(restored.type, 'wall');
   assert.equal(restored.size, 2);
   assert.equal(restored.maxHp, 620);
+});
+
+test('glacier, dune, and maquis placement, clearing, scenic appeal, icy alpine weather, and sandbox names', () => {
+  const s = createInitialGameState('sandbox', {
+    biome: 'northern',
+    alpineSubtype: 'icy',
+    seed: 101,
+    startingDenarii: 20000,
+    threatLevel: 'peaceful',
+    disasters: 'off',
+    mapSize: 64,
+  });
+  s.denarii = 20000;
+
+  // Prepare isolated clean patch in the middle-north
+  const clearPatch = (cx: number, cz: number, terrain: 'glacier' | 'dune' | 'maquis' | 'grass') => {
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const t = s.tiles[tileIndex(cx + dx, cz + dz, s.gridSize)];
+        t.buildingId = null;
+        t.terrain = 'grass';
+        t.elevation = 0.02;
+        t.hasAqueduct = false;
+        t.rampDir = undefined;
+      }
+    }
+    const center = s.tiles[tileIndex(cx, cz, s.gridSize)];
+    center.terrain = terrain;
+    return center;
+  };
+
+  // Glacier blocks all buildings and boosts orthogonal neighbor desirability by +2
+  const gTile = clearPatch(20, 12, 'glacier');
+  assert.equal(canPlaceBuilding(s, 'road', gTile.x, gTile.z).ok, false);
+  assert.equal(canPlaceBuilding(s, 'house', gTile.x, gTile.z).ok, false);
+  recomputeCityFields(s);
+  assert.equal(gTile.desirability, 3);
+  assert.ok(s.tiles[tileIndex(gTile.x + 1, gTile.z, s.gridSize)].desirability >= 2);
+
+  // Dune allows road, wall, aqueduct, watchtower, roadblock; blocks house & wheat_farm
+  const dTile = clearPatch(30, 12, 'dune');
+  assert.equal(placeBuilding(s, 'road', 29, 12).ok, true);
+  for (const allowed of ['road', 'wall', 'aqueduct', 'watchtower', 'roadblock'] as const) {
+    assert.equal(canPlaceBuilding(s, allowed, dTile.x, dTile.z).ok, true, `dune must allow ${allowed}`);
+  }
+  const duneHouse = canPlaceBuilding(s, 'house', dTile.x, dTile.z);
+  assert.equal(duneHouse.ok, false);
+  assert.match(duneHouse.reason ?? '', /dune/i);
+  assert.equal(canPlaceBuilding(s, 'wheat_farm', dTile.x, dTile.z).ok, false);
+
+  // Maquis has base appeal 4 (+2 neighbor), allows house, olive_grove, vineyard, rejects wheat_farm; house clears to grass
+  const mTile = clearPatch(40, 12, 'maquis');
+  recomputeCityFields(s);
+  assert.equal(mTile.desirability, 4);
+  assert.ok(s.tiles[tileIndex(mTile.x + 1, mTile.z, s.gridSize)].desirability >= 2);
+  assert.equal(placeBuilding(s, 'road', 39, 12).ok, true);
+  assert.equal(canPlaceBuilding(s, 'house', mTile.x, mTile.z).ok, true);
+  assert.equal(canPlaceBuilding(s, 'wheat_farm', mTile.x, mTile.z).ok, false);
+  // 3x3 olive_grove & vineyard fit cleanly on maquis patch
+  for (let dz = 0; dz < 3; dz++) {
+    for (let dx = 0; dx < 3; dx++) {
+      s.tiles[tileIndex(40 + dx, 12 + dz, s.gridSize)].terrain = 'maquis';
+    }
+  }
+  assert.equal(canPlaceBuilding(s, 'olive_grove', 40, 12).ok, true);
+  assert.equal(canPlaceBuilding(s, 'vineyard', 40, 12).ok, true);
+  assert.equal(placeBuilding(s, 'house', 40, 12).ok, true);
+  assert.equal(s.tiles[tileIndex(40, 12, s.gridSize)].terrain, 'grass');
+
+  // Icy alpine winter/autumn/spring snow behavior
+  s.season = 'Winter';
+  s.year = 112;
+  s.month = 1;
+  s.simTime = 1; // roll = (112*17 + 1*31 + 1) % 100 = 36 < 82
+  s.weatherTimer = 0;
+  stepWeather(s, 0.1);
+  assert.equal(s.weather, 'snow');
+
+  s.season = 'Autumn';
+  s.month = 9;
+  s.simTime = 10; // roll = (1904 + 279 + 10) % 100 = 93 -> clear
+  s.weatherTimer = 0;
+  stepWeather(s, 0.1);
+  assert.equal(s.weather, 'clear');
+
+  s.season = 'Spring';
+  s.month = 4;
+  s.simTime = 2; // roll = (1904 + 124 + 2) % 100 = 30 < 38 -> snow
+  s.weatherTimer = 0;
+  stepWeather(s, 0.1);
+  assert.equal(s.weather, 'snow');
+
+  // Sandbox city display names
+  assert.equal(getScenarioDisplayName('sandbox', 'northern', 'Vindobona'), 'Vindobona (Alpine)');
+  assert.equal(getScenarioDisplayName('sandbox', 'arid', 'Palmyra'), 'Palmyra (Oasis)');
+  assert.equal(getScenarioDisplayName('sandbox', 'mediterranean', 'Capua'), 'Capua (Sandbox)');
+  assert.equal(getScenarioDisplayName('sandbox', 'northern'), 'Alpine Sandbox');
+
+  // Decorative distant cities cannot have trade charters opened
+  const deco = s.tradeCities.find((c) => c.tradeable === false);
+  assert.ok(deco, 'expected decorative non-tradeable city on sandbox map');
+  const openDeco = openTradeRoute(s, deco.id);
+  assert.equal(openDeco.ok, false);
+  assert.equal(openDeco.reason, 'No trade route available');
+  assert.equal(deco.isOpen, false);
 });

@@ -37,7 +37,7 @@ AURELIA is a browser-based 3D Roman city builder inspired by Caesar 3. You lay o
 | Input | Action |
 | --- | --- |
 | Left click | Place the selected building, or inspect a tile or walker with the inspect tool |
-| Left click and drag | Draw lines with roads, plazas, bridges, walls, and aqueducts; fill rectangles with housing lots, gardens, and demolition |
+| Left click and drag | Draw lines with roads, plazas, bridges, and aqueducts; fill rectangles with housing lots, gardens, walls, and demolition |
 | Right click (without dragging) | Return to the inspect tool, or clear the current selection if inspect is already active |
 | `1`–`9` | Select a building: 1 Road, 2 Housing Lot, 3 Market, 4 Wheat Farm, 5 Fountain, 6 Prefecture, 7 Engineer's Post, 8 Small Temple, 9 Fort |
 | `R` | Rotate the building to be placed |

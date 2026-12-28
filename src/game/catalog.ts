@@ -7,6 +7,7 @@ import type {
   FestivalSize,
   GodId,
   MilitaryCampaign,
+  ProvinceBiome,
   ProvincialDilemma,
   ResourceId,
   ScenarioDef,
@@ -1902,6 +1903,840 @@ export function createInitialTradeCities(scenarioId?: string): TradeCity[] {
     );
   }
   return cities;
+}
+
+export type CityLandmass = 'europe' | 'britannia' | 'sicilia' | 'africa' | 'levant';
+
+export interface RomanCityDef {
+  id: string;
+  name: string;
+  region: string;
+  biome: ProvinceBiome;
+  landmass: CityLandmass;
+  seaPort: boolean;
+  svgX: number;
+  svgY: number;
+  mapX: number;
+  mapY: number;
+  buys: ResourceId[];
+  sells: ResourceId[];
+  baseOpenCost: number;
+  priceModifier: number;
+}
+
+const toMapX = (svgX: number) => Math.round(((svgX - 30) / 900) * 100);
+const toMapY = (svgY: number) => Math.round(((svgY - 30) / 480) * 84);
+
+export const ROMAN_CITIES: readonly RomanCityDef[] = [
+  // Imperial Capital (partner for every province)
+  {
+    id: 'rome',
+    name: 'Roma',
+    region: 'Italia',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 454,
+    svgY: 232,
+    mapX: toMapX(454),
+    mapY: toMapY(232),
+    buys: ['marble', 'wine', 'olive_oil', 'furniture', 'wheat', 'fish'],
+    sells: ['weapons', 'pottery', 'fruit'],
+    baseOpenCost: 0,
+    priceModifier: 1.08,
+  },
+  // Mediterranean Provinces (9)
+  {
+    id: 'tarraco',
+    name: 'Tarraco',
+    region: 'Hispania Tarraconensis',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 236,
+    svgY: 244,
+    mapX: toMapX(236),
+    mapY: toMapY(244),
+    buys: ['pottery', 'bread', 'furniture', 'timber', 'weapons'],
+    sells: ['olives', 'olive_oil', 'wine', 'iron', 'marble'],
+    baseOpenCost: 240,
+    priceModifier: 1.06,
+  },
+  {
+    id: 'massilia',
+    name: 'Massilia',
+    region: 'Gallia Narbonensis',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 318,
+    svgY: 196,
+    mapX: toMapX(318),
+    mapY: toMapY(196),
+    buys: ['pottery', 'bread', 'olive_oil', 'furniture', 'fruit'],
+    sells: ['grapes', 'iron', 'clay', 'timber', 'meat'],
+    baseOpenCost: 220,
+    priceModifier: 1.02,
+  },
+  {
+    id: 'hispalis',
+    name: 'Hispalis',
+    region: 'Hispania Baetica',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 118,
+    svgY: 298,
+    mapX: toMapX(118),
+    mapY: toMapY(298),
+    buys: ['pottery', 'furniture', 'wine', 'weapons'],
+    sells: ['olive_oil', 'olives', 'iron', 'marble', 'fish'],
+    baseOpenCost: 280,
+    priceModifier: 1.1,
+  },
+  {
+    id: 'corinthus',
+    name: 'Corinthus',
+    region: 'Achaea',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 620,
+    svgY: 294,
+    mapX: toMapX(620),
+    mapY: toMapY(294),
+    buys: ['wheat', 'iron', 'timber', 'weapons', 'fish'],
+    sells: ['marble', 'wine', 'olives', 'pottery'],
+    baseOpenCost: 420,
+    priceModifier: 1.16,
+  },
+  {
+    id: 'mediolanum',
+    name: 'Mediolanum',
+    region: 'Gallia Cisalpina',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: false,
+    svgX: 412,
+    svgY: 168,
+    mapX: toMapX(412),
+    mapY: toMapY(168),
+    buys: ['olive_oil', 'wine', 'fish', 'marble', 'pottery'],
+    sells: ['weapons', 'iron', 'timber', 'wheat', 'meat'],
+    baseOpenCost: 260,
+    priceModifier: 1.09,
+  },
+  {
+    id: 'capua',
+    name: 'Capua',
+    region: 'Campania',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 476,
+    svgY: 252,
+    mapX: toMapX(476),
+    mapY: toMapY(252),
+    buys: ['timber', 'iron', 'marble', 'weapons', 'furniture'],
+    sells: ['wheat', 'wine', 'grapes', 'fruit', 'olive_oil'],
+    baseOpenCost: 210,
+    priceModifier: 1.05,
+  },
+  {
+    id: 'aquileia',
+    name: 'Aquileia',
+    region: 'Venetia et Histria',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 462,
+    svgY: 158,
+    mapX: toMapX(462),
+    mapY: toMapY(158),
+    buys: ['wine', 'olive_oil', 'pottery', 'bread', 'furniture'],
+    sells: ['timber', 'iron', 'marble', 'meat', 'clay'],
+    baseOpenCost: 290,
+    priceModifier: 1.11,
+  },
+  {
+    id: 'syracusae',
+    name: 'Syracusae',
+    region: 'Sicilia',
+    biome: 'mediterranean',
+    landmass: 'sicilia',
+    seaPort: true,
+    svgX: 496,
+    svgY: 306,
+    mapX: toMapX(496),
+    mapY: toMapY(306),
+    buys: ['timber', 'iron', 'weapons', 'furniture', 'pottery'],
+    sells: ['wheat', 'bread', 'fish', 'olives', 'wine'],
+    baseOpenCost: 300,
+    priceModifier: 1.12,
+  },
+  {
+    id: 'ephesus',
+    name: 'Ephesus',
+    region: 'Asia',
+    biome: 'mediterranean',
+    landmass: 'levant',
+    seaPort: true,
+    svgX: 702,
+    svgY: 290,
+    mapX: toMapX(702),
+    mapY: toMapY(290),
+    buys: ['iron', 'timber', 'weapons', 'wheat', 'meat'],
+    sells: ['marble', 'pottery', 'wine', 'olive_oil', 'furniture'],
+    baseOpenCost: 480,
+    priceModifier: 1.19,
+  },
+  // Northern / Alpine Provinces (8)
+  {
+    id: 'lutetia',
+    name: 'Lutetia',
+    region: 'Gallia Lugdunensis',
+    biome: 'northern',
+    landmass: 'europe',
+    seaPort: false,
+    svgX: 266,
+    svgY: 108,
+    mapX: toMapX(266),
+    mapY: toMapY(108),
+    buys: ['wine', 'olive_oil', 'marble', 'furniture', 'fruit'],
+    sells: ['wheat', 'clay', 'pottery', 'timber', 'meat'],
+    baseOpenCost: 340,
+    priceModifier: 1.07,
+  },
+  {
+    id: 'londinium',
+    name: 'Londinium',
+    region: 'Britannia',
+    biome: 'northern',
+    landmass: 'britannia',
+    seaPort: true,
+    svgX: 232,
+    svgY: 38,
+    mapX: toMapX(232),
+    mapY: toMapY(38),
+    buys: ['wine', 'olive_oil', 'pottery', 'marble', 'fruit'],
+    sells: ['iron', 'clay', 'timber', 'meat', 'fish'],
+    baseOpenCost: 520,
+    priceModifier: 1.18,
+  },
+  {
+    id: 'lugdunum',
+    name: 'Lugdunum',
+    region: 'Gallia Lugdunensis',
+    biome: 'northern',
+    landmass: 'europe',
+    seaPort: false,
+    svgX: 316,
+    svgY: 152,
+    mapX: toMapX(316),
+    mapY: toMapY(152),
+    buys: ['olive_oil', 'marble', 'fish', 'fruit', 'weapons'],
+    sells: ['wine', 'pottery', 'clay', 'timber', 'wheat'],
+    baseOpenCost: 260,
+    priceModifier: 1.06,
+  },
+  {
+    id: 'augusta_treverorum',
+    name: 'Augusta Treverorum',
+    region: 'Gallia Belgica',
+    biome: 'northern',
+    landmass: 'europe',
+    seaPort: false,
+    svgX: 342,
+    svgY: 92,
+    mapX: toMapX(342),
+    mapY: toMapY(92),
+    buys: ['olive_oil', 'marble', 'furniture', 'pottery', 'fish'],
+    sells: ['wine', 'grapes', 'timber', 'iron', 'meat'],
+    baseOpenCost: 320,
+    priceModifier: 1.1,
+  },
+  {
+    id: 'colonia_agrippina',
+    name: 'Colonia Agrippina',
+    region: 'Germania Inferior',
+    biome: 'northern',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 360,
+    svgY: 62,
+    mapX: toMapX(360),
+    mapY: toMapY(62),
+    buys: ['wine', 'olive_oil', 'marble', 'bread', 'furniture'],
+    sells: ['weapons', 'iron', 'timber', 'clay', 'meat'],
+    baseOpenCost: 360,
+    priceModifier: 1.14,
+  },
+  {
+    id: 'vindobona',
+    name: 'Vindobona',
+    region: 'Pannonia Superior',
+    biome: 'northern',
+    landmass: 'europe',
+    seaPort: false,
+    svgX: 518,
+    svgY: 114,
+    mapX: toMapX(518),
+    mapY: toMapY(114),
+    buys: ['wine', 'olive_oil', 'pottery', 'fish', 'fruit'],
+    sells: ['weapons', 'iron', 'timber', 'meat', 'wheat'],
+    baseOpenCost: 380,
+    priceModifier: 1.13,
+  },
+  {
+    id: 'sirmium',
+    name: 'Sirmium',
+    region: 'Pannonia Inferior',
+    biome: 'northern',
+    landmass: 'europe',
+    seaPort: false,
+    svgX: 576,
+    svgY: 162,
+    mapX: toMapX(576),
+    mapY: toMapY(162),
+    buys: ['olive_oil', 'wine', 'marble', 'furniture', 'pottery'],
+    sells: ['wheat', 'bread', 'iron', 'meat', 'timber'],
+    baseOpenCost: 420,
+    priceModifier: 1.15,
+  },
+  {
+    id: 'eboracum',
+    name: 'Eboracum',
+    region: 'Britannia Inferior',
+    biome: 'northern',
+    landmass: 'britannia',
+    seaPort: true,
+    svgX: 212,
+    svgY: 20,
+    mapX: toMapX(212),
+    mapY: toMapY(20),
+    buys: ['wine', 'olive_oil', 'bread', 'pottery', 'furniture'],
+    sells: ['iron', 'weapons', 'timber', 'meat', 'clay'],
+    baseOpenCost: 580,
+    priceModifier: 1.2,
+  },
+  // Arid / North African & Near Eastern Provinces (9)
+  {
+    id: 'carthago',
+    name: 'Carthago',
+    region: 'Africa Proconsularis',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: true,
+    svgX: 414,
+    svgY: 320,
+    mapX: toMapX(414),
+    mapY: toMapY(320),
+    buys: ['weapons', 'pottery', 'furniture', 'marble', 'timber'],
+    sells: ['wheat', 'olives', 'olive_oil', 'fruit', 'fish'],
+    baseOpenCost: 320,
+    priceModifier: 1.12,
+  },
+  {
+    id: 'alexandria',
+    name: 'Alexandria',
+    region: 'Aegyptus',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: true,
+    svgX: 764,
+    svgY: 412,
+    mapX: toMapX(764),
+    mapY: toMapY(412),
+    buys: ['wine', 'olive_oil', 'furniture', 'marble', 'weapons', 'timber'],
+    sells: ['wheat', 'bread', 'clay', 'fruit', 'pottery'],
+    baseOpenCost: 520,
+    priceModifier: 1.22,
+  },
+  {
+    id: 'antiochia',
+    name: 'Antiochia',
+    region: 'Syria',
+    biome: 'arid',
+    landmass: 'levant',
+    seaPort: true,
+    svgX: 840,
+    svgY: 304,
+    mapX: toMapX(840),
+    mapY: toMapY(304),
+    buys: ['weapons', 'pottery', 'furniture', 'fish', 'iron'],
+    sells: ['wine', 'grapes', 'timber', 'marble', 'olive_oil'],
+    baseOpenCost: 560,
+    priceModifier: 1.2,
+  },
+  {
+    id: 'tingis',
+    name: 'Tingis',
+    region: 'Mauretania Tingitana',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: true,
+    svgX: 134,
+    svgY: 336,
+    mapX: toMapX(134),
+    mapY: toMapY(336),
+    buys: ['pottery', 'wine', 'weapons', 'timber', 'marble'],
+    sells: ['fish', 'olives', 'olive_oil', 'clay', 'meat'],
+    baseOpenCost: 290,
+    priceModifier: 1.1,
+  },
+  {
+    id: 'leptis_magna',
+    name: 'Leptis Magna',
+    region: 'Tripolitania',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: true,
+    svgX: 484,
+    svgY: 392,
+    mapX: toMapX(484),
+    mapY: toMapY(392),
+    buys: ['timber', 'iron', 'weapons', 'pottery', 'wine'],
+    sells: ['olive_oil', 'olives', 'marble', 'wheat', 'fruit'],
+    baseOpenCost: 340,
+    priceModifier: 1.14,
+  },
+  {
+    id: 'cyrene',
+    name: 'Cyrene',
+    region: 'Cyrenaica',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: true,
+    svgX: 614,
+    svgY: 396,
+    mapX: toMapX(614),
+    mapY: toMapY(396),
+    buys: ['timber', 'iron', 'furniture', 'weapons', 'wine'],
+    sells: ['wheat', 'olive_oil', 'fruit', 'clay', 'meat'],
+    baseOpenCost: 410,
+    priceModifier: 1.15,
+  },
+  {
+    id: 'caesarea_maritima',
+    name: 'Caesarea',
+    region: 'Judaea',
+    biome: 'arid',
+    landmass: 'levant',
+    seaPort: true,
+    svgX: 824,
+    svgY: 368,
+    mapX: toMapX(824),
+    mapY: toMapY(368),
+    buys: ['timber', 'iron', 'weapons', 'marble', 'pottery'],
+    sells: ['olives', 'olive_oil', 'wine', 'fruit', 'fish'],
+    baseOpenCost: 490,
+    priceModifier: 1.17,
+  },
+  {
+    id: 'palmyra',
+    name: 'Palmyra',
+    region: 'Syria Coele',
+    biome: 'arid',
+    landmass: 'levant',
+    seaPort: false,
+    svgX: 886,
+    svgY: 338,
+    mapX: toMapX(886),
+    mapY: toMapY(338),
+    buys: ['wine', 'olive_oil', 'timber', 'weapons', 'fish'],
+    sells: ['furniture', 'pottery', 'marble', 'fruit', 'iron'],
+    baseOpenCost: 460,
+    priceModifier: 1.24,
+  },
+  {
+    id: 'petra',
+    name: 'Petra',
+    region: 'Arabia Petraea',
+    biome: 'arid',
+    landmass: 'levant',
+    seaPort: false,
+    svgX: 854,
+    svgY: 412,
+    mapX: toMapX(854),
+    mapY: toMapY(412),
+    buys: ['wheat', 'bread', 'timber', 'wine', 'weapons'],
+    sells: ['marble', 'clay', 'pottery', 'fruit', 'iron'],
+    baseOpenCost: 470,
+    priceModifier: 1.23,
+  },
+  // Additional regional hubs filling Iberia, Western Gaul, Maghreb & Upper Egypt
+  {
+    id: 'emerita_augusta',
+    name: 'Emerita Augusta',
+    region: 'Lusitania',
+    biome: 'mediterranean',
+    landmass: 'europe',
+    seaPort: false,
+    svgX: 112,
+    svgY: 244,
+    mapX: toMapX(112),
+    mapY: toMapY(244),
+    buys: ['wine', 'pottery', 'furniture', 'weapons', 'marble'],
+    sells: ['wheat', 'olive_oil', 'iron', 'timber', 'meat'],
+    baseOpenCost: 260,
+    priceModifier: 1.07,
+  },
+  {
+    id: 'burdigala',
+    name: 'Burdigala',
+    region: 'Gallia Aquitania',
+    biome: 'northern',
+    landmass: 'europe',
+    seaPort: true,
+    svgX: 204,
+    svgY: 174,
+    mapX: toMapX(204),
+    mapY: toMapY(174),
+    buys: ['olive_oil', 'pottery', 'marble', 'weapons', 'fruit'],
+    sells: ['wine', 'grapes', 'wheat', 'timber', 'clay'],
+    baseOpenCost: 290,
+    priceModifier: 1.08,
+  },
+  {
+    id: 'caesarea_mauretaniae',
+    name: 'Iol Caesarea',
+    region: 'Mauretania Caesariensis',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: true,
+    svgX: 256,
+    svgY: 326,
+    mapX: toMapX(256),
+    mapY: toMapY(326),
+    buys: ['weapons', 'pottery', 'timber', 'furniture', 'wine'],
+    sells: ['wheat', 'olive_oil', 'olives', 'marble', 'fish'],
+    baseOpenCost: 280,
+    priceModifier: 1.11,
+  },
+  {
+    id: 'cirta',
+    name: 'Cirta',
+    region: 'Numidia',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: false,
+    svgX: 344,
+    svgY: 334,
+    mapX: toMapX(344),
+    mapY: toMapY(334),
+    buys: ['wine', 'timber', 'weapons', 'pottery', 'iron'],
+    sells: ['wheat', 'bread', 'marble', 'olives', 'olive_oil'],
+    baseOpenCost: 260,
+    priceModifier: 1.09,
+  },
+  {
+    id: 'thebae',
+    name: 'Thebae',
+    region: 'Aegyptus Superior',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: false,
+    svgX: 786,
+    svgY: 486,
+    mapX: toMapX(786),
+    mapY: toMapY(486),
+    buys: ['timber', 'iron', 'wine', 'olive_oil', 'weapons'],
+    sells: ['marble', 'wheat', 'clay', 'pottery', 'fruit'],
+    baseOpenCost: 440,
+    priceModifier: 1.21,
+  },
+  {
+    id: 'volubilis',
+    name: 'Volubilis',
+    region: 'Mauretania Tingitana',
+    biome: 'arid',
+    landmass: 'africa',
+    seaPort: false,
+    svgX: 118,
+    svgY: 396,
+    mapX: toMapX(118),
+    mapY: toMapY(396),
+    buys: ['timber', 'weapons', 'wine', 'pottery', 'iron'],
+    sells: ['olive_oil', 'olives', 'wheat', 'fruit', 'marble'],
+    baseOpenCost: 300,
+    priceModifier: 1.13,
+  },
+];
+
+export const ROMAN_CITY_BY_ID: Readonly<Record<string, RomanCityDef>> = Object.fromEntries(
+  ROMAN_CITIES.map((c) => [c.id, c]),
+);
+
+const MAX_OVERLAND_TRADE_DIST = 235;
+const MAX_SEA_TRADE_DIST = 520;
+const MIN_TRADE_SPACING = 68;
+const RELAXED_TRADE_SPACING = 54;
+const DECORATIVE_CITY_COUNT = 5;
+
+function areOverlandConnected(a: RomanCityDef, b: RomanCityDef): boolean {
+  if (a.landmass === b.landmass) return true;
+  const pair = new Set([a.landmass, b.landmass]);
+  // Africa <-> Levant (Sinai overland caravan corridor)
+  if (pair.has('africa') && pair.has('levant')) return true;
+  // Levant <-> Europe (Anatolia / Bosphorus overland corridor)
+  if (pair.has('levant') && pair.has('europe')) return true;
+  return false;
+}
+
+function crossesAdriaticOrAegean(a: RomanCityDef, b: RomanCityDef): boolean {
+  const peninsularItaly = new Set(['rome', 'capua']);
+  const greeceAsia = new Set(['corinthus', 'ephesus']);
+  if (
+    (peninsularItaly.has(a.id) && greeceAsia.has(b.id)) ||
+    (peninsularItaly.has(b.id) && greeceAsia.has(a.id))
+  ) {
+    return true;
+  }
+  if (
+    (a.id === 'corinthus' && b.id === 'ephesus') ||
+    (a.id === 'ephesus' && b.id === 'corinthus')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Determines historically & geographically fitting trade route type between two Roman cities,
+ * or null when the pair is too distant / separated by sea without water access.
+ * E.g. Capua/Mediolanum -> Roma = 'land'; Tarraco/Carthago/Syracusae -> Roma = 'sea' (with water);
+ * Palmyra/Carthago -> Roma (landlocked) = null.
+ */
+export function computeGeographicRouteType(
+  fromId: string,
+  toId: string,
+  hasWaterAccess: boolean,
+): 'land' | 'sea' | null {
+  const from = ROMAN_CITY_BY_ID[fromId];
+  const to = ROMAN_CITY_BY_ID[toId];
+  if (!from || !to) return hasWaterAccess ? 'sea' : 'land';
+
+  const sameLand = areOverlandConnected(from, to);
+  const bothPorts = from.seaPort && to.seaPort;
+  const dist = Math.hypot(from.svgX - to.svgX, from.svgY - to.svgY);
+  const seaGap = crossesAdriaticOrAegean(from, to);
+
+  // Inland maps without navigable water access only trade overland within realistic caravan range
+  if (!hasWaterAccess) {
+    return sameLand && !seaGap && dist <= MAX_OVERLAND_TRADE_DIST ? 'land' : null;
+  }
+  if (bothPorts) {
+    if (from.landmass === to.landmass && !seaGap && (from.region === to.region || dist < 150)) {
+      return 'land';
+    }
+    if (sameLand && !seaGap && dist < 135) {
+      return 'land'; // e.g. Sinai corridor (Antiochia <-> Caesarea <-> Alexandria)
+    }
+    return dist <= MAX_SEA_TRADE_DIST ? 'sea' : null;
+  }
+  if (sameLand && !seaGap && dist <= MAX_OVERLAND_TRADE_DIST) {
+    return 'land';
+  }
+  if (from.seaPort && !to.seaPort) {
+    return null; // cannot sail to an inland desert or mountain city
+  }
+  if (!from.seaPort && to.seaPort && sameLand && !seaGap && dist <= 260) {
+    return 'land';
+  }
+  return null;
+}
+
+/**
+ * Picks a biome-matched Roman city for a new Sandbox map and generates:
+ * - 4–5 well-spaced, geographically reachable trade partners (with land/sea routes), plus
+ * - ~5 distant non-tradeable decorative cities spread across the Empire (always showing Roma if not already placed).
+ */
+export function createSandboxProvinceAndTradeCities(
+  biome: ProvinceBiome,
+  rand: () => number,
+  hasNavigableWaterEdge: boolean,
+  hasSouthSea = false,
+): { city: RomanCityDef; tradeCities: TradeCity[] } {
+  let eligible = ROMAN_CITIES.filter((c) => {
+    if (c.id === 'rome') return false;
+    if (c.biome !== biome) return false;
+    if (hasSouthSea && !c.seaPort) return false;
+    if (!hasNavigableWaterEdge && (c.landmass === 'britannia' || c.landmass === 'sicilia' || c.id === 'tingis')) {
+      return false;
+    }
+    return true;
+  });
+  if (eligible.length === 0) {
+    eligible = ROMAN_CITIES.filter((c) => c.id !== 'rome' && c.biome === biome);
+  }
+  if (eligible.length === 0) {
+    eligible = ROMAN_CITIES.filter((c) => c.id !== 'rome');
+  }
+
+  // On landlocked maps without navigable water edge, favor inland cities (2x weight)
+  const weightedPool: RomanCityDef[] = [];
+  for (const c of eligible) {
+    weightedPool.push(c);
+    if (!hasNavigableWaterEdge && !c.seaPort) {
+      weightedPool.push(c);
+    }
+  }
+  const home = weightedPool[Math.floor(rand() * weightedPool.length) % weightedPool.length];
+
+  const tradeTarget = hasNavigableWaterEdge ? (rand() < 0.65 ? 5 : 4) : 4;
+  const reachable = ROMAN_CITIES.filter((c) => c.id !== home.id)
+    .map((c) => ({
+      def: c,
+      routeType: computeGeographicRouteType(home.id, c.id, hasNavigableWaterEdge),
+      dist: Math.hypot(home.svgX - c.svgX, home.svgY - c.svgY),
+    }))
+    .filter((entry): entry is { def: RomanCityDef; routeType: 'land' | 'sea'; dist: number } => entry.routeType !== null)
+    .sort((a, b) => {
+      const aScore = a.dist + (a.def.biome === home.biome ? -25 : 0) + (a.routeType === 'land' ? -15 : 0);
+      const bScore = b.dist + (b.def.biome === home.biome ? -25 : 0) + (b.routeType === 'land' ? -15 : 0);
+      return aScore - bScore;
+    });
+
+  const picked: { def: RomanCityDef; routeType: 'land' | 'sea' }[] = [];
+  const pickedIds = new Set<string>();
+  const coveredSells = new Set<ResourceId>();
+
+  const isWellSpaced = (cand: RomanCityDef, minSpacing: number): boolean => {
+    if (Math.hypot(cand.svgX - home.svgX, cand.svgY - home.svgY) < minSpacing) return false;
+    for (const p of picked) {
+      if (Math.hypot(cand.svgX - p.def.svgX, cand.svgY - p.def.svgY) < minSpacing) return false;
+    }
+    return true;
+  };
+
+  const tryPick = (entry: { def: RomanCityDef; routeType: 'land' | 'sea' } | undefined, minSpacing: number): boolean => {
+    if (!entry || pickedIds.has(entry.def.id) || picked.length >= tradeTarget) return false;
+    if (!isWellSpaced(entry.def, minSpacing)) return false;
+    picked.push(entry);
+    pickedIds.add(entry.def.id);
+    for (const r of entry.def.sells) coveredSells.add(r);
+    return true;
+  };
+
+  const runSelectionPass = (minSpacing: number) => {
+    // Ensure at least 1 overland partner when available
+    if (!picked.some((p) => p.routeType === 'land')) {
+      const firstLand = reachable.find((r) => r.routeType === 'land' && !pickedIds.has(r.def.id) && isWellSpaced(r.def, minSpacing));
+      if (firstLand) tryPick(firstLand, minSpacing);
+    }
+    // Pick closest well-spaced regional partners (up to 2)
+    for (const entry of reachable) {
+      if (picked.length >= Math.min(2, tradeTarget)) break;
+      tryPick(entry, minSpacing);
+    }
+    // Fill remaining slots prioritizing uncovered core import resources
+    const keyGoods: ResourceId[] = ['wheat', 'iron', 'timber', 'clay', 'marble', 'olive_oil', 'wine', 'pottery', 'weapons'];
+    for (const good of keyGoods) {
+      if (picked.length >= tradeTarget) break;
+      if (coveredSells.has(good)) continue;
+      const match = reachable.find(
+        (r) => !pickedIds.has(r.def.id) && r.def.sells.includes(good) && isWellSpaced(r.def, minSpacing),
+      );
+      tryPick(match, minSpacing);
+    }
+    // Fill any remaining slots with nearest well-spaced reachable partners
+    for (const entry of reachable) {
+      if (picked.length >= tradeTarget) break;
+      tryPick(entry, minSpacing);
+    }
+  };
+
+  runSelectionPass(MIN_TRADE_SPACING);
+  if (picked.length < Math.min(4, reachable.length)) {
+    runSelectionPass(RELAXED_TRADE_SPACING);
+  }
+
+  // Starter open routes: first 'land' partner + Roma if reachable & selected
+  const firstLandIdx = picked.findIndex((p) => p.routeType === 'land');
+  const tradeableCities: TradeCity[] = picked.map(({ def: c, routeType }, idx) => {
+    const isStarterOpen =
+      c.id === 'rome' || idx === firstLandIdx || (firstLandIdx === -1 && idx === 0);
+    const dist = Math.hypot(home.svgX - c.svgX, home.svgY - c.svgY);
+    const openCost = isStarterOpen ? 0 : Math.max(180, Math.round((c.baseOpenCost * 0.55 + dist * 0.5) / 10) * 10);
+    return {
+      id: c.id,
+      name: c.name,
+      region: c.region,
+      mapX: c.mapX,
+      mapY: c.mapY,
+      routeType,
+      openCost,
+      isOpen: isStarterOpen,
+      tradeable: true,
+      buys: [...c.buys],
+      sells: [...c.sells],
+      priceModifier: c.priceModifier,
+      tradeVolumeTotal: 0,
+      nextCaravanTimer: 12 + idx * 2,
+    };
+  });
+
+  // Populate distant non-tradeable decorative cities spread via farthest-point sampling
+  const decorativeCities: TradeCity[] = [];
+  const placedPoints: { x: number; y: number }[] = [
+    { x: home.svgX, y: home.svgY },
+    ...picked.map((p) => ({ x: p.def.svgX, y: p.def.svgY })),
+  ];
+  const decoUsedIds = new Set<string>([home.id, ...pickedIds]);
+
+  const addDeco = (c: RomanCityDef) => {
+    decoUsedIds.add(c.id);
+    placedPoints.push({ x: c.svgX, y: c.svgY });
+    decorativeCities.push({
+      id: c.id,
+      name: c.name,
+      region: c.region,
+      mapX: c.mapX,
+      mapY: c.mapY,
+      routeType: 'land',
+      openCost: 0,
+      isOpen: false,
+      tradeable: false,
+      buys: [],
+      sells: [],
+      priceModifier: c.priceModifier,
+      tradeVolumeTotal: 0,
+      nextCaravanTimer: 999,
+    });
+  };
+
+  // Always show Roma on the map as the Imperial Capital even when outside trade reach
+  if (home.id !== 'rome' && !pickedIds.has('rome')) {
+    addDeco(ROMAN_CITY_BY_ID.rome);
+  }
+
+  const pickFarthestDeco = (minGap: number) => {
+    while (decorativeCities.length < DECORATIVE_CITY_COUNT) {
+      let best: RomanCityDef | null = null;
+      let bestMinDist = -1;
+      for (const c of ROMAN_CITIES) {
+        if (decoUsedIds.has(c.id)) continue;
+        let minDist = Infinity;
+        for (const pt of placedPoints) {
+          const d = Math.hypot(c.svgX - pt.x, c.svgY - pt.y);
+          if (d < minDist) minDist = d;
+        }
+        if (minDist >= minGap && minDist > bestMinDist) {
+          bestMinDist = minDist;
+          best = c;
+        }
+      }
+      if (!best) break;
+      addDeco(best);
+    }
+  };
+
+  pickFarthestDeco(90);
+  if (decorativeCities.length < DECORATIVE_CITY_COUNT) {
+    pickFarthestDeco(72);
+  }
+
+  return { city: home, tradeCities: [...tradeableCities, ...decorativeCities] };
 }
 
 export function createInitialCampaigns(): MilitaryCampaign[] {

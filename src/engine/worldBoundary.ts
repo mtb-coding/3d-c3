@@ -13,6 +13,7 @@ export interface BoundaryTerrainConfig {
   entryZ?: number; // grid Z of West Imperial Highway entry
   exitZ?: number; // grid Z of East Imperial Highway exit
   seedOffset: number;
+  hasSouthSea?: boolean; // default true for legacy/coastal maps; false raises southern hills/mountains
 }
 
 /** Smooth 4-octave fractal Brownian motion in [0, 1]. */
@@ -81,7 +82,8 @@ export function mapUnifiedAxisCoord(
  * Sample seamless world elevation anywhere on or outside the playable province.
  * Guarantees exact C0 continuity (zero height step or water gap) across all 4 map borders,
  * continues rivers & highway passes naturally into rolling foothills, and rises into
- * realistic multi-octave sculpted mountain ridges around the West, North, and East horizons.
+ * realistic multi-octave sculpted mountain ridges around the West, North, and East horizons
+ * (and around the South horizon too when hasSouthSea is false).
  */
 export function sampleUnifiedWorldElevation(
   buffers: TerrainGridBuffers,
@@ -89,6 +91,7 @@ export function sampleUnifiedWorldElevation(
   wz: number,
   cfg: BoundaryTerrainConfig,
 ): number {
+  const hasSouthSea = cfg.hasSouthSea !== false;
   const worldSpan = cfg.gridSize * TILE_SIZE;
   const halfWorld = worldSpan * 0.5;
   const fx = (wx + halfWorld) / TILE_SIZE;
@@ -109,8 +112,8 @@ export function sampleUnifiedWorldElevation(
   const edgeFz = Math.max(0, Math.min(cfg.gridSize, fz));
   const edgeElev = sampleBlendedElevation(buffers, edgeFx, edgeFz);
 
-  // Southern horizon opens out into the sunlit Mediterranean Sea
-  if (fz > cfg.gridSize && dxOut <= dzOut * 1.15) {
+  // Southern horizon opens out into the sea on coastal maps
+  if (hasSouthSea && fz > cfg.gridSize && dxOut <= dzOut * 1.15) {
     const seaT = smoothstep01(dzOut / 12.0);
     // Keep gentle sandy coast transition on flanks while submerging cleanly below sea level
     const seabed = WATER_BED_ELEVATION - 0.55 - seaT * 1.4;
@@ -152,7 +155,7 @@ export function sampleUnifiedWorldElevation(
 
   // Also damp mountain height smoothly near southern coastal edge so coastline meets sea naturally
   const southCoastTaper =
-    wz > halfWorld - 14
+    hasSouthSea && wz > halfWorld - 14
       ? 1 - smoothstep01((wz - (halfWorld - 14)) / 32.0)
       : 1.0;
 

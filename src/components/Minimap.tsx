@@ -9,20 +9,39 @@ interface MinimapProps {
   onPanTo: (gx: number, gz: number) => void;
 }
 
-function getTerrainFill(terrain: string, biome: string): string {
-  if (terrain === 'water') return biome === 'arid' ? '#17758a' : '#265c96';
+function getTerrainFill(terrain: string, biome: string, alpineSubtype?: string): string {
+  if (terrain === 'glacier') return '#b8e0f0';
+  if (terrain === 'water') {
+    if (biome === 'arid') return '#17758a';
+    if (biome === 'northern' && alpineSubtype === 'icy') return '#1a4f78';
+    return '#265c96';
+  }
   if (terrain === 'ramp') return '#c8b48b';
   if (biome === 'arid') {
     if (terrain === 'fertile') return '#66943a';
     if (terrain === 'coast') return '#cca86e';
+    if (terrain === 'dune') return '#dfb674';
+    if (terrain === 'maquis') return '#848a48';
     if (terrain === 'cliff') return '#744c2b';
     if (terrain === 'rock') return '#8c623d';
     if (terrain === 'forest') return '#5c7235';
     return '#bd985e';
   }
   if (biome === 'northern') {
+    if (alpineSubtype === 'icy') {
+      if (terrain === 'fertile') return '#8a9464';
+      if (terrain === 'coast') return '#a8b2ba';
+      if (terrain === 'dune') return '#cec6ae';
+      if (terrain === 'maquis') return '#5e705c';
+      if (terrain === 'cliff') return '#5c6876';
+      if (terrain === 'rock') return '#76828e';
+      if (terrain === 'forest') return '#425e4e';
+      return '#a8babc';
+    }
     if (terrain === 'fertile') return '#a8a246';
     if (terrain === 'coast') return '#807c72';
+    if (terrain === 'dune') return '#c4b284';
+    if (terrain === 'maquis') return '#546a44';
     if (terrain === 'cliff') return '#444b52';
     if (terrain === 'rock') return '#5c646b';
     if (terrain === 'forest') return '#283f26';
@@ -31,6 +50,10 @@ function getTerrainFill(terrain: string, biome: string): string {
   switch (terrain) {
     case 'coast':
       return '#a99166';
+    case 'dune':
+      return '#d8b87a';
+    case 'maquis':
+      return '#727e44';
     case 'fertile':
       return '#bfa946';
     case 'forest':
@@ -151,7 +174,8 @@ export const Minimap: React.FC<MinimapProps> = ({ state, viewport, onPanTo }) =>
       if (b.onFire) fireCount++;
       if (b.type === 'roadblock' && b.roadblockOpen) openRoadblocks++;
     }
-    const baseSig = `${state.scenarioId}_${n}_${biome}_${state.buildings.length}_${fireCount}_${openRoadblocks}`;
+    const alpineSubtype = state.alpineSubtype;
+    const baseSig = `${state.scenarioId}_${n}_${biome}_${alpineSubtype ?? ''}_${state.buildings.length}_${fireCount}_${openRoadblocks}`;
     const now = performance.now();
     if (baseSig !== baseSigRef.current || now - lastBaseDrawMsRef.current >= 1000) {
       baseSigRef.current = baseSig;
@@ -181,7 +205,7 @@ export const Minimap: React.FC<MinimapProps> = ({ state, viewport, onPanTo }) =>
             const b = t.buildingId ? byId.get(t.buildingId) : null;
             const hex = b
               ? getBuildingFill(b.type, b.houseTier, b.onFire, b.roadblockOpen)
-              : getTerrainFill(t.terrain, biome);
+              : getTerrainFill(t.terrain, biome, alpineSubtype);
             const [r, g, bl] = getRgb(hex);
             data[ptr++] = r;
             data[ptr++] = g;

@@ -477,4 +477,68 @@ describe('saveStorage IndexedDB and slot APIs', () => {
     assert.ok(metas.some((m) => m.slotId === 'autosave'));
     assert.equal(await deleteSaveSlotAsync('autosave'), true);
   });
+
+  it('round-trips glacier, dune, and maquis terrain codes and preserves legacy sandbox saves', () => {
+    const state = createInitialGameState('sandbox', {
+      biome: 'northern',
+      alpineSubtype: 'icy',
+      seed: 108,
+      startingDenarii: 5000,
+      threatLevel: 'peaceful',
+      disasters: 'off',
+      mapSize: 64,
+    });
+    state.provinceCityId = 'vindobona';
+    state.provinceName = 'Vindobona';
+    state.boundarySeedOffset = 1337;
+    state.tiles[0].terrain = 'glacier';
+    state.tiles[1].terrain = 'dune';
+    state.tiles[2].terrain = 'maquis';
+    const decoCity = state.tradeCities.find((c) => c.tradeable === false);
+    assert.ok(decoCity, 'expected at least one non-tradeable decorative city on sandbox save');
+
+    const packed = packGameStateCompact(state);
+    const unpacked = unpackGameStateRaw(packed);
+    assert.ok(unpacked);
+    assert.equal(unpacked.tiles[0].terrain, 'glacier');
+    assert.equal(unpacked.tiles[1].terrain, 'dune');
+    assert.equal(unpacked.tiles[2].terrain, 'maquis');
+    assert.equal(unpacked.alpineSubtype, 'icy');
+    assert.equal(unpacked.provinceCityId, 'vindobona');
+    assert.equal(unpacked.provinceName, 'Vindobona');
+    assert.equal(unpacked.boundarySeedOffset, 1337);
+    assert.equal(unpacked.tradeCities.find((c) => c.id === decoCity.id)?.tradeable, false);
+    assert.equal(getScenarioDisplayName('sandbox', 'northern', 'Vindobona'), 'Vindobona (Alpine)');
+
+    // Legacy sandbox save without new optional metadata fields unpacks untouched with legacy display label
+    const legacy = createInitialGameState('sandbox', {
+      biome: 'arid',
+      seed: 77,
+      startingDenarii: 4000,
+      threatLevel: 'peaceful',
+      disasters: 'off',
+      mapSize: 64,
+    });
+    delete legacy.alpineSubtype;
+    delete legacy.provinceCityId;
+    delete legacy.provinceName;
+    delete legacy.boundarySeedOffset;
+    legacy.tradeCities = legacy.tradeCities.map((c) => {
+      const copy = { ...c };
+      delete copy.tradeable;
+      return copy;
+    });
+    const legacyTradeIds = legacy.tradeCities.map((c) => c.id);
+    const legacyUnpacked = unpackGameStateRaw(packGameStateCompact(legacy));
+    assert.ok(legacyUnpacked);
+    assert.equal(legacyUnpacked.alpineSubtype, undefined);
+    assert.equal(legacyUnpacked.provinceCityId, undefined);
+    assert.equal(legacyUnpacked.provinceName, undefined);
+    assert.equal(legacyUnpacked.boundarySeedOffset, undefined);
+    assert.deepEqual(legacyUnpacked.tradeCities.map((c) => c.id), legacyTradeIds);
+    assert.ok(legacyUnpacked.tradeCities.every((c) => c.tradeable === undefined));
+    assert.equal(getScenarioDisplayName('sandbox', 'arid'), 'Oasis Sandbox');
+    assert.equal(getScenarioDisplayName('sandbox', 'northern'), 'Alpine Sandbox');
+    assert.equal(getScenarioDisplayName('sandbox', 'mediterranean'), 'Endless Sandbox');
+  });
 });
