@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, Check, Droplets, Flame, Lock, MessageSquareQuote, Shield, Unlock, Wrench, X } from 'lucide-react';
-import { BUILDINGS, FOOD_RESOURCES, GOD_TEMPLATES, HOUSING_TIERS, RESOURCE_LIST, RESOURCES } from '../game/catalog';
+import { BUILDINGS, COHORT_SPECS, FOOD_RESOURCES, GOD_TEMPLATES, HOUSING_TIERS, RESOURCE_LIST, RESOURCES } from '../game/catalog';
 import {
   getBuildingLogisticsInfo,
   getGovernorRank,
@@ -14,7 +14,7 @@ import {
   HOUSE_DOWNGRADE_GRACE_SEC,
   ROAD_OPTIONAL_WORKPLACES,
 } from '../game/simulation';
-import type { GameState, GodId, ResourceId, StorageOrder, WalkerRole } from '../game/types';
+import type { CohortType, FormationType, GameState, GodId, ResourceId, StorageOrder, WalkerRole } from '../game/types';
 import { tileIndex } from '../game/worldGen';
 
 interface TileInspectorProps {
@@ -26,6 +26,9 @@ interface TileInspectorProps {
   onDedicateTemple: (buildingId: string, godId: GodId) => void;
   onSetStorageOrder: (buildingId: string, resource: ResourceId, order: StorageOrder) => void;
   onToggleRoadblock: (buildingId: string) => void;
+  onRecruitCohort: (fortId: string, type: CohortType) => void;
+  onSetCohortFormation: (cohortId: string, formation: FormationType) => void;
+  onOrderCohortTarget: (cohortId: string) => void;
 }
 
 const STORAGE_ORDER_CYCLE: StorageOrder[] = ['accept', 'get', 'refuse', 'empty'];
@@ -52,6 +55,10 @@ const WALKER_ROLE_LABELS: Record<WalkerRole, { title: string; latin: string }> =
   missionary: { title: 'Missionary', latin: 'Legatus' },
   festival_dancer: { title: 'Reveler', latin: 'Saltator' },
   legionary: { title: 'Legionary', latin: 'Miles' },
+  veles: { title: 'Velites Skirmisher', latin: 'Veles' },
+  sagittarius: { title: 'Archer', latin: 'Sagittarius' },
+  eques: { title: 'Cavalry', latin: 'Eques' },
+  sentinel: { title: 'Wall Sentinel', latin: 'Vigil Muri' },
   raider: { title: 'Raider', latin: 'Barbarus' },
   rioter: { title: 'Rioter', latin: 'Tumultuarius' },
   siege_ram: { title: 'Siege Ram', latin: 'Aries' },
@@ -69,11 +76,17 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
   onDedicateTemple,
   onSetStorageOrder,
   onToggleRoadblock,
+  onRecruitCohort,
+  onSetCohortFormation,
+  onOrderCohortTarget,
 }) => {
   if (selectedWalkerId) {
     const walker = state.walkers.find((w) => w.id === selectedWalkerId && !w.koTimer);
     if (walker) {
       const meta = WALKER_ROLE_LABELS[walker.role];
+      const walkerCohort = walker.cohortId
+        ? state.cohorts.find((c) => c.id === walker.cohortId) ?? null
+        : null;
       return (
         <div
           className="fixed left-3 bottom-3 z-20 pointer-events-auto w-[290px] roman-panel-elevated rounded-sm overflow-hidden"
@@ -100,6 +113,19 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
               <MessageSquareQuote className="w-4 h-4 text-[#e4bc69] shrink-0 mt-0.5" aria-hidden="true" />
               <p className="italic text-[#f3ece1] leading-snug">&ldquo;{walker.thought}&rdquo;</p>
             </div>
+            {walkerCohort && (
+              <div className="bg-[#16120e] border border-[#c89d4a]/22 rounded-sm px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="min-w-0">
+                  <div className="font-semibold text-[#f5ebd6] truncate">{walkerCohort.name}</div>
+                  <div className="text-[10px] text-[#c2b298]">
+                    {COHORT_SPECS[walkerCohort.type].roleLabel} · {walkerCohort.soldiers}/{walkerCohort.maxSoldiers}
+                  </div>
+                </div>
+                <span className="px-1.5 py-0.5 rounded-sm bg-[#c89d4a]/20 text-[#e4bc69] font-mono-num text-[10px] uppercase font-semibold shrink-0">
+                  {walkerCohort.formation}
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2 font-mono-num">
               <div className="bg-[#16120e] px-2 py-1 rounded-sm border border-[#c89d4a]/18">
                 <div className="text-[10px] text-[#a89a82] uppercase">HP</div>
@@ -145,6 +171,7 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
 
   const isMergedDecor =
     building && building.size === 2 && (building.type === 'garden' || building.type === 'plaza');
+  const isThickWall = building && building.type === 'wall' && building.size === 2;
 
   const headerTitle =
     building && def
@@ -154,11 +181,13 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
           : `${building.size === 2 ? '2×2 ' : ''}${HOUSING_TIERS[Math.min(HOUSING_TIERS.length - 1, Math.max(0, building.houseTier - 1))].name}`
         : isMergedDecor
           ? `Grand ${def.name} (2×2)`
-          : building.type === 'roadblock' && building.onPlaza
-            ? 'Roadblock on Plaza (1×1)'
-            : building.type === 'temple'
-              ? `Temple of ${GOD_TEMPLATES[building.dedicatedGod ?? 'jupiter'].name} (${building.size ?? def.footprint ?? 2}×${building.size ?? def.footprint ?? 2})`
-              : `${def.name} (${building.size ?? def.footprint ?? 1}×${building.size ?? def.footprint ?? 1})`
+          : isThickWall
+            ? 'Thick Wall (2×2)'
+            : building.type === 'roadblock' && building.onPlaza
+              ? 'Roadblock on Plaza (1×1)'
+              : building.type === 'temple'
+                ? `Temple of ${GOD_TEMPLATES[building.dedicatedGod ?? 'jupiter'].name} (${building.size ?? def.footprint ?? 2}×${building.size ?? def.footprint ?? 2})`
+                : `${def.name} (${building.size ?? def.footprint ?? 1}×${building.size ?? def.footprint ?? 1})`
       : `Plot (${tile.x}, ${tile.z})`;
 
   return (
@@ -284,6 +313,34 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                         className="text-[11px] text-[#e4bc69]/90 leading-snug"
                       >
                         Limited by nearby plebeian housing (within 44 road tiles).
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+
+              {building.type === 'ballista_tower' && (() => {
+                const activeSentinels = state.walkers.filter(
+                  (w) => w.role === 'sentinel' && w.homeBuildingId === building.id && !w.koTimer,
+                ).length;
+                const desiredSentinels = building.onFire
+                  ? 0
+                  : building.workers >= 6
+                    ? 2
+                    : building.workers >= 2
+                      ? 1
+                      : 0;
+                return (
+                  <>
+                    <div className="flex items-center justify-between font-mono-num">
+                      <span className="text-[#b7aa94]">Sentinels</span>
+                      <span className={desiredSentinels > 0 ? 'text-[#e4bc69] font-medium' : 'text-[#e0665e] font-medium'}>
+                        {activeSentinels} / {desiredSentinels}
+                      </span>
+                    </div>
+                    {building.workers < 2 && (
+                      <div className="text-[11px] text-[#e4bc69]/90 leading-snug">
+                        Needs ≥2 workers to fire &amp; patrol
                       </div>
                     )}
                   </>
@@ -595,6 +652,98 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
                 </div>
               )}
 
+              {building.type === 'fort' && (() => {
+                const fortCohorts = state.cohorts.filter((c) => c.fortId === building.id);
+                return (
+                  <div
+                    className="bg-[#16120e] border border-[#c89d4a]/25 rounded-sm p-2.5 flex flex-col gap-2"
+                    data-testid="fort-garrison-panel"
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-mono-num">
+                      <span className="text-[#b7aa94] uppercase tracking-wider">Fort Garrison</span>
+                      <span className="text-[#e4bc69] font-semibold">
+                        {fortCohorts.length}/2 Cohorts · {Math.floor(state.stockpile.weapons)} Wpn
+                      </span>
+                    </div>
+                    {fortCohorts.map((c) => {
+                      const isAvail = c.status === 'garrison' && c.soldiers > 0;
+                      return (
+                        <div
+                          key={c.id}
+                          className="bg-[#1f1913] border border-[#c89d4a]/20 rounded-sm p-1.5 flex flex-col gap-1"
+                        >
+                          <div className="flex items-center justify-between gap-1 text-[11px]">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="px-1 rounded-sm bg-[#c89d4a]/25 text-[#f3d48c] font-mono-num text-[9px] font-bold shrink-0">
+                                {COHORT_SPECS[c.type].shortTag}
+                              </span>
+                              <span className="font-semibold text-[#f5ebd6] truncate">{c.name}</span>
+                            </div>
+                            <span className="font-mono-num text-[10px] text-[#c2b298] shrink-0">
+                              {c.soldiers}/{c.maxSoldiers} · {c.status}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {(['testudo', 'wedge', 'skirmish'] as FormationType[]).map((f) => (
+                              <button
+                                key={f}
+                                type="button"
+                                onClick={() => onSetCohortFormation(c.id, f)}
+                                className={`flex-1 py-0.5 rounded-sm text-[9px] capitalize font-semibold cursor-pointer ${
+                                  c.formation === f
+                                    ? 'bg-[#c89d4a] text-[#17130e]'
+                                    : 'bg-[#2a2219] text-[#d7cab4] hover:bg-[#382e22]'
+                                }`}
+                              >
+                                {f}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              disabled={!isAvail}
+                              onClick={() => onOrderCohortTarget(c.id)}
+                              className={`px-1.5 py-0.5 rounded-sm text-[9px] font-semibold ${
+                                isAvail
+                                  ? 'bg-[#5d201c] text-[#f7ebd4] hover:bg-[#772a25] cursor-pointer'
+                                  : 'bg-[#2a2219] text-[#8d806e] opacity-50 cursor-not-allowed'
+                              }`}
+                            >
+                              Order Pos
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {fortCohorts.length < 2 && (
+                      <div className="grid grid-cols-2 gap-1">
+                        {(['hastati', 'velites', 'sagittarii', 'equites'] as CohortType[]).map((ct) => {
+                          const spec = COHORT_SPECS[ct];
+                          return (
+                            <button
+                              key={ct}
+                              type="button"
+                              onClick={() => onRecruitCohort(building.id, ct)}
+                              className="bg-[#261f17] hover:bg-[#352b20] border border-[#c89d4a]/25 rounded-sm px-1.5 py-1 text-left cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between text-[10px] font-semibold text-[#f5ebd6]">
+                                <span>{spec.name.split(' ')[0]}</span>
+                                <span className="text-[9px] text-[#e4bc69] font-mono-num">{spec.shortTag}</span>
+                              </div>
+                              <div className="text-[9px] font-mono-num text-[#c2b298]">
+                                {spec.costDenarii} Dn ·{' '}
+                                <span className={spec.weaponsCost === 0 ? 'text-[#7ac479]' : ''}>
+                                  {spec.weaponsCost === 0 ? '0 Wpn' : `${spec.weaponsCost} Wpn`}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {building.type !== 'road' && building.type !== 'plaza' && building.type !== 'roadblock' && !isVacantLot && (
                 <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px] font-mono-num">
                   <div className="flex items-center gap-1 text-[#d7cab4]">
@@ -663,9 +812,11 @@ export const TileInspector: React.FC<TileInspectorProps> = ({
               >
                 {tile.hasAqueduct
                   ? `Clear Aqueduct (+${Math.round(BUILDINGS.aqueduct.cost * 0.4)} Dn)`
-                  : building.type === 'roadblock' && building.onPlaza
-                    ? `Clear Roadblock (+${Math.round(def.cost * 0.4)} Dn)`
-                    : `Clear (+${Math.round(def.cost * (isMergedDecor ? 4 : 1) * 0.4)} Dn)`}
+                  : building.type === 'ballista_tower'
+                    ? `Clear Tower (+${Math.round(def.cost * 0.4)} Dn) · keeps wall`
+                    : building.type === 'roadblock' && building.onPlaza
+                      ? `Clear Roadblock (+${Math.round(def.cost * 0.4)} Dn)`
+                      : `Clear (+${Math.round(def.cost * (isMergedDecor || isThickWall ? 4 : 1) * 0.4)} Dn)`}
               </button>
             </div>
           </>

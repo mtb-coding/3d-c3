@@ -86,9 +86,9 @@ describe('Procedural Roman 3D building meshes', () => {
     }
   });
 
-  it('builds distinct rich multi-part 3D groups for all 63 building types without errors', () => {
+  it('builds distinct rich multi-part 3D groups for all 64 building types without errors', () => {
     const types = Object.keys(BUILDINGS) as BuildingType[];
-    assert.equal(types.length, 63);
+    assert.equal(types.length, 64);
 
     for (const type of types) {
       const def = BUILDINGS[type];
@@ -835,6 +835,74 @@ describe('Procedural Roman 3D building meshes', () => {
       rimTopY - waterTopY >= 0.3,
       `Well water surface (y=${waterTopY.toFixed(2)}) must sit recessed below the coping rim (y=${rimTopY.toFixed(2)})`,
     );
+  });
+
+  it('builds native 2×2 Thick Walls & Ballista Towers without double-scaling and computes 8-bit perimeter masks', () => {
+    const thickWall = createBuildingMesh('wall', mat, 1, undefined, 255, 0, 2);
+    const tower = createBuildingMesh('ballista_tower', mat, 1, undefined, 0, 0, 2);
+
+    const assertFiniteAndNative2x2 = (root: THREE.Object3D, label: string) => {
+      root.updateMatrixWorld(true);
+      const v = new THREE.Vector3();
+      root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const pos = obj.geometry.getAttribute('position');
+        assert.ok(pos && pos.count > 0, `${label} mesh must have vertices`);
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
+          assert.ok(Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z), `${label} vertex must be finite`);
+        }
+      });
+      const bounds = new THREE.Box3().setFromObject(root);
+      const size = new THREE.Vector3();
+      bounds.getSize(size);
+      assert.ok(
+        size.x >= 4.6 && size.x <= 5.05 && size.z >= 4.6 && size.z <= 5.05,
+        `${label} must span native 2×2 world footprint (~4.8u), got ${size.x.toFixed(2)}×${size.z.toFixed(2)}`,
+      );
+    };
+
+    assertFiniteAndNative2x2(thickWall, 'Thick Wall (2×2)');
+    assertFiniteAndNative2x2(tower, 'Ballista Tower (2×2)');
+    assert.ok(tower.getObjectByName('ballistaTurret'), 'Ballista Tower must include rotating ballistaTurret node');
+
+    // Check 8-bit perimeter mask on a 2×2 Thick Wall adjacent to a 1×1 wall (NW) and a 2×2 Ballista Tower (E)
+    const state = createInitialGameState('tarraco');
+    state.denarii = 50000;
+    const base = state.tiles.find(
+      (t) =>
+        t.x >= 10 &&
+        t.x <= 25 &&
+        t.z >= 10 &&
+        t.z <= 25 &&
+        [0, 1, 2, 3].every((dx) =>
+          [0, 1, 2].every((dz) => {
+            const tile = state.tiles[tileIndex(t.x + dx, t.z - 1 + dz, state.gridSize)];
+            return tile && tile.terrain !== 'water' && tile.terrain !== 'rock' && tile.terrain !== 'ramp' && !tile.buildingId;
+          }),
+        ),
+    );
+    assert.ok(base, 'Expected a flat open patch for wall connectivity test');
+    const wx = base.x;
+    const wz = base.z;
+    // Place 2×2 Thick Wall at (wx, wz), 2×2 Ballista Tower at (wx + 2, wz), and 1×1 wall at (wx, wz - 1)
+    assert.equal(placeBuilding(state, 'wall', wx, wz).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx + 1, wz).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx, wz + 1).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx + 1, wz + 1).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx + 2, wz).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx + 3, wz).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx + 2, wz + 1).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx + 3, wz + 1).ok, true);
+    assert.equal(placeBuilding(state, 'ballista_tower', wx + 2, wz).ok, true);
+    assert.equal(placeBuilding(state, 'wall', wx, wz - 1).ok, true);
+
+    const byId = new Map(state.buildings.map((b) => [b.id, b]));
+    const leftWallId = state.tiles[tileIndex(wx, wz, state.gridSize)].buildingId!;
+    const leftWall = byId.get(leftWallId)!;
+    assert.equal(leftWall.size, 2);
+    // NW (bit 0 = 1) + EN (bit 2 = 4) + ES (bit 3 = 8) = 13
+    assert.equal(computeConnMask(state, leftWall, byId), 1 | 4 | 8);
   });
 });
 

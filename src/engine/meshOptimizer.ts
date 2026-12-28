@@ -14,6 +14,7 @@ export const ANIMATED_NODE_NAMES = new Set<string>([
   'farmLivestock',
   'venueShow',
   'roadblockArm',
+  'ballistaTurret',
 ]);
 
 export interface StaticGeometryBucket {

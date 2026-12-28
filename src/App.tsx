@@ -30,6 +30,7 @@ import {
   getNextCareerScenarioId,
   holdFestival,
   importSaveFileJson,
+  isCohortSoldierRole,
   isHostileRole,
   listSaveSlots,
   listSaveSlotsAsync,
@@ -260,7 +261,7 @@ export default function App() {
     (walkerId: string) => {
       const st = stateRef.current;
       const w = st.walkers.find((x) => x.id === walkerId);
-      if (w && w.role === 'legionary' && w.cohortId) {
+      if (w && isCohortSoldierRole(w.role) && w.cohortId) {
         const coh = st.cohorts.find((c) => c.id === w.cohortId && c.status === 'garrison');
         if (coh) {
           selectTool('rally');
@@ -816,7 +817,7 @@ export default function App() {
     : null;
   const garrisonCohorts = st.cohorts
     .filter((c) => c.status === 'garrison' && c.soldiers > 0)
-    .map((c) => ({ id: c.id, name: c.name, soldiers: c.soldiers, maxSoldiers: c.maxSoldiers }));
+    .map((c) => ({ id: c.id, name: c.name, type: c.type, soldiers: c.soldiers, maxSoldiers: c.maxSoldiers }));
 
   // Keep rotation referenced cleanly
   void rotation;
@@ -969,6 +970,26 @@ export default function App() {
                   showToast(nextOpen ? 'Roadblock opened' : 'Roadblock closed');
                   refreshHud();
                 }
+              }}
+              onRecruitCohort={(fortId: string, type: CohortType) => {
+                const res = recruitCohort(st, fortId, type);
+                if (res.ok) {
+                  audioEngine.playHorn();
+                  showToast('Cohort Raised');
+                } else if (res.reason) {
+                  showToast(res.reason);
+                }
+                refreshHud();
+              }}
+              onSetCohortFormation={(cohortId: string, formation: FormationType) => {
+                setCohortFormation(st, cohortId, formation);
+                refreshHud();
+              }}
+              onOrderCohortTarget={(cohortId: string) => {
+                setSelectedTile(null);
+                setSelectedWalkerId(null);
+                selectTool('rally');
+                selectCohort(cohortId);
               }}
             />
           )}

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { WalkerRole } from '../game/types';
 import type { MaterialPalette } from './materials';
+import { createSculptedLionMesh } from './animalMeshes';
 
 const sharedGeos = {
   shadowDisc: new THREE.CircleGeometry(0.32, 12),
@@ -21,14 +22,51 @@ const sharedGeos = {
   armLower: new THREE.CylinderGeometry(0.027, 0.024, 0.12, 7),
   hand: new THREE.SphereGeometry(0.028, 6, 6),
   helmet: new THREE.SphereGeometry(0.11, 12, 7, 0, Math.PI * 2, 0, Math.PI * 0.62),
+  helmetConical: new THREE.ConeGeometry(0.106, 0.17, 10),
   helmetBrim: new THREE.CylinderGeometry(0.122, 0.126, 0.022, 10),
   plume: new THREE.BoxGeometry(0.042, 0.1, 0.2),
   togaSash: new THREE.BoxGeometry(0.075, 0.34, 0.22),
   shieldRect: new THREE.BoxGeometry(0.048, 0.36, 0.24),
   shieldRound: new THREE.CylinderGeometry(0.15, 0.15, 0.035, 12),
+  shieldOval: new THREE.CylinderGeometry(0.135, 0.135, 0.032, 12),
   spear: new THREE.CylinderGeometry(0.015, 0.015, 0.72, 6),
   spearTip: new THREE.ConeGeometry(0.03, 0.1, 5),
+  lance: new THREE.CylinderGeometry(0.016, 0.02, 1.15, 6),
+  javelin: new THREE.CylinderGeometry(0.011, 0.011, 0.56, 5),
+  javelinTip: new THREE.ConeGeometry(0.022, 0.08, 4),
   swordBlade: new THREE.BoxGeometry(0.032, 0.28, 0.014),
+  // Velites wolfskin pelt & hood
+  wolfHood: new THREE.SphereGeometry(0.116, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.62),
+  wolfEar: new THREE.ConeGeometry(0.028, 0.068, 4),
+  wolfCape: new THREE.ConeGeometry(0.175, 0.38, 8),
+  // Sagittarii quiver, arrows & composite recurve bow
+  quiver: new THREE.CylinderGeometry(0.036, 0.03, 0.26, 7),
+  arrowShaft: new THREE.CylinderGeometry(0.008, 0.008, 0.34, 5),
+  arrowFletch: new THREE.BoxGeometry(0.022, 0.045, 0.01),
+  bowLimb: new THREE.BoxGeometry(0.024, 0.23, 0.018),
+  bowTip: new THREE.BoxGeometry(0.02, 0.12, 0.016),
+  bowGrip: new THREE.CylinderGeometry(0.02, 0.02, 0.09, 6),
+  bowString: new THREE.CylinderGeometry(0.004, 0.004, 0.52, 4),
+  // Equites sculpted Roman warhorse parts
+  horseChest: new THREE.BoxGeometry(0.28, 0.26, 0.3),
+  horseBarrel: new THREE.BoxGeometry(0.25, 0.24, 0.38),
+  horseHaunch: new THREE.BoxGeometry(0.27, 0.26, 0.26),
+  horseNeck: new THREE.CylinderGeometry(0.072, 0.105, 0.34, 8),
+  horseMane: new THREE.BoxGeometry(0.042, 0.28, 0.09),
+  horseHead: new THREE.BoxGeometry(0.13, 0.125, 0.22),
+  horseMuzzle: new THREE.BoxGeometry(0.09, 0.088, 0.14),
+  horseEar: new THREE.ConeGeometry(0.028, 0.09, 4),
+  horseEye: new THREE.SphereGeometry(0.016, 6, 5),
+  horseBridle: new THREE.BoxGeometry(0.138, 0.026, 0.032),
+  horseLegUpper: new THREE.CylinderGeometry(0.048, 0.034, 0.19, 7),
+  horseLegLower: new THREE.CylinderGeometry(0.03, 0.024, 0.18, 6),
+  horseHoof: new THREE.BoxGeometry(0.056, 0.05, 0.072),
+  horseTailA: new THREE.CylinderGeometry(0.024, 0.032, 0.22, 6),
+  horseTailB: new THREE.ConeGeometry(0.04, 0.22, 6),
+  saddleCloth: new THREE.BoxGeometry(0.295, 0.17, 0.34),
+  saddleTrim: new THREE.BoxGeometry(0.305, 0.034, 0.35),
+  saddleSeat: new THREE.BoxGeometry(0.22, 0.06, 0.22),
+  cavalryCape: new THREE.BoxGeometry(0.24, 0.34, 0.032),
   bucket: new THREE.CylinderGeometry(0.075, 0.058, 0.12, 8),
   basket: new THREE.CylinderGeometry(0.14, 0.095, 0.13, 10),
   scroll: new THREE.CylinderGeometry(0.025, 0.025, 0.18, 7),
@@ -42,12 +80,6 @@ const sharedGeos = {
   ramRoof: new THREE.BoxGeometry(0.64, 0.36, 0.96),
   ramBeam: new THREE.CylinderGeometry(0.085, 0.095, 1.24, 8),
   wreath: new THREE.TorusGeometry(0.105, 0.024, 6, 12),
-  lionBody: new THREE.BoxGeometry(0.2, 0.16, 0.34),
-  lionMane: new THREE.SphereGeometry(0.11, 8, 8),
-  lionSnout: new THREE.BoxGeometry(0.08, 0.065, 0.07),
-  lionLeg: new THREE.CylinderGeometry(0.025, 0.022, 0.14, 6),
-  lionTail: new THREE.CylinderGeometry(0.012, 0.016, 0.2, 5),
-  lionTailTuft: new THREE.SphereGeometry(0.028, 6, 5),
   waxTablet: new THREE.BoxGeometry(0.085, 0.115, 0.022),
   waxTabletFace: new THREE.BoxGeometry(0.068, 0.095, 0.025),
   basketProduce: new THREE.SphereGeometry(0.052, 7, 6),
@@ -55,6 +87,8 @@ const sharedGeos = {
 
 sharedGeos.shadowDisc.rotateX(-Math.PI / 2);
 sharedGeos.shieldRound.rotateZ(Math.PI / 2);
+sharedGeos.shieldOval.rotateZ(Math.PI / 2);
+sharedGeos.shieldOval.scale(1, 1.28, 0.86);
 sharedGeos.cartWheel.rotateZ(Math.PI / 2);
 sharedGeos.cartHandle.rotateX(Math.PI / 2);
 sharedGeos.ramBeam.rotateX(Math.PI / 2);
@@ -82,6 +116,10 @@ const tunicColors: Record<WalkerRole, number> = {
   tax_collector: 0x6c3582,
   priest: 0xf4efe2,
   legionary: 0xa61d22,
+  veles: 0x7a5b3c,
+  sagittarius: 0x3b6048,
+  eques: 0x9e1b22,
+  sentinel: 0x46526b,
   raider: 0x3d332b,
   rioter: 0x5c2316,
   siege_ram: 0x5e4028,
@@ -96,6 +134,10 @@ const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b28d, roughness: 0.7
 const hairDarkMat = new THREE.MeshStandardMaterial({ color: 0x38281d, roughness: 0.88 });
 const hairGreyMat = new THREE.MeshStandardMaterial({ color: 0xbcb6ad, roughness: 0.85 });
 const leatherMat = new THREE.MeshStandardMaterial({ color: 0x57371f, roughness: 0.84 });
+const wolfPeltMat = new THREE.MeshStandardMaterial({ color: 0x6b665d, roughness: 0.92, flatShading: true });
+const horseCoatMat = new THREE.MeshStandardMaterial({ color: 0x6e4226, roughness: 0.84, flatShading: true });
+const horseManeMat = new THREE.MeshStandardMaterial({ color: 0x2a1c14, roughness: 0.92, flatShading: true });
+const horseHoofMat = new THREE.MeshStandardMaterial({ color: 0x231d19, roughness: 0.75 });
 const helperTunicLightMat = new THREE.MeshStandardMaterial({ color: 0xdcb782, roughness: 0.8, metalness: 0.03 });
 const helperTunicWarmMat = new THREE.MeshStandardMaterial({ color: 0xc77d58, roughness: 0.8, metalness: 0.03 });
 const tunicMats: Partial<Record<WalkerRole, THREE.MeshStandardMaterial>> = {};
@@ -264,13 +306,14 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
   shadow.name = 'contactShadow';
   shadow.position.y = 0.03;
   if (role === 'siege_ram') shadow.scale.set(2.3, 1, 2.7);
+  else if (role === 'eques') shadow.scale.set(1.25, 1, 2.05);
   else if (role === 'cart_pusher' || role === 'merchant') shadow.scale.set(1.3, 1, 1.85);
   else if (role === 'market_trader' || role === 'market_buyer') {
     shadow.scale.set(1.25, 1, 1.95);
     shadow.position.z = -0.28;
   } else if (role === 'lion_tamer') {
-    shadow.scale.set(1.0, 1, 1.55);
-    shadow.position.z = -0.2;
+    shadow.scale.set(1.0, 1, 1.82);
+    shadow.position.z = -0.34;
   } else if (role === 'schoolchild') {
     shadow.scale.set(0.68, 1, 0.68);
   }
@@ -309,10 +352,186 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
     return root;
   }
 
+  // Mounted Roman Equites Cavalryman + Articulated Warhorse
+  if (role === 'eques') {
+    const tunicMat = getTunicMat(role);
+    const horseMount = new THREE.Group();
+    horseMount.name = 'horseMount';
+
+    const hBodyY = 0.54;
+    const hChest = new THREE.Mesh(sharedGeos.horseChest, horseCoatMat);
+    hChest.position.set(0, hBodyY + 0.02, 0.24);
+    hChest.castShadow = true;
+    const hBarrel = new THREE.Mesh(sharedGeos.horseBarrel, horseCoatMat);
+    hBarrel.position.set(0, hBodyY, -0.02);
+    hBarrel.castShadow = true;
+    const hHaunch = new THREE.Mesh(sharedGeos.horseHaunch, horseCoatMat);
+    hHaunch.position.set(0, hBodyY + 0.02, -0.26);
+    hHaunch.castShadow = true;
+
+    const saddleCloth = new THREE.Mesh(sharedGeos.saddleCloth, mat.crimson);
+    saddleCloth.position.set(0, hBodyY + 0.03, -0.02);
+    saddleCloth.scale.set(1.06, 1.25, 1.0);
+    const saddleTrim = new THREE.Mesh(sharedGeos.saddleTrim, mat.gold);
+    saddleTrim.position.set(0, hBodyY - 0.068, -0.02);
+    saddleTrim.scale.set(1.06, 1.0, 1.0);
+    const saddleSeat = new THREE.Mesh(sharedGeos.saddleSeat, leatherMat);
+    saddleSeat.position.set(0, hBodyY + 0.145, -0.02);
+    horseMount.add(hChest, hBarrel, hHaunch, saddleCloth, saddleTrim, saddleSeat);
+
+    const hLegSpecs: [string, number, number][] = [
+      ['horseLegFL', -0.105, 0.29],
+      ['horseLegFR', 0.105, 0.29],
+      ['horseLegBL', -0.105, -0.28],
+      ['horseLegBR', 0.105, -0.28],
+    ];
+    for (const [legName, lx, lz] of hLegSpecs) {
+      const pivot = new THREE.Group();
+      pivot.name = legName;
+      pivot.position.set(lx, 0.42, lz);
+      const upper = new THREE.Mesh(sharedGeos.horseLegUpper, horseCoatMat);
+      upper.position.y = -0.095;
+      upper.castShadow = true;
+      const lower = new THREE.Mesh(sharedGeos.horseLegLower, horseCoatMat);
+      lower.position.set(0, -0.28, 0.006);
+      lower.castShadow = true;
+      const hoof = new THREE.Mesh(sharedGeos.horseHoof, horseHoofMat);
+      hoof.position.set(0, -0.395, 0.014);
+      pivot.add(upper, lower, hoof);
+      horseMount.add(pivot);
+    }
+
+    const horseHead = new THREE.Group();
+    horseHead.name = 'horseHead';
+    horseHead.position.set(0, hBodyY + 0.1, 0.34);
+    const neck = new THREE.Mesh(sharedGeos.horseNeck, horseCoatMat);
+    neck.position.set(0, 0.16, 0.08);
+    neck.rotation.x = 0.45;
+    neck.castShadow = true;
+    const mane = new THREE.Mesh(sharedGeos.horseMane, horseManeMat);
+    mane.position.set(0, 0.19, 0.02);
+    mane.rotation.x = 0.45;
+    const hHead = new THREE.Mesh(sharedGeos.horseHead, horseCoatMat);
+    hHead.position.set(0, 0.31, 0.22);
+    hHead.rotation.x = 0.28;
+    hHead.castShadow = true;
+    const muzzle = new THREE.Mesh(sharedGeos.horseMuzzle, horseCoatMat);
+    muzzle.position.set(0, 0.265, 0.345);
+    muzzle.rotation.x = 0.28;
+    const bridle = new THREE.Mesh(sharedGeos.horseBridle, mat.gold);
+    bridle.position.set(0, 0.3, 0.25);
+    bridle.rotation.x = 0.28;
+    const earL = new THREE.Mesh(sharedGeos.horseEar, horseCoatMat);
+    earL.position.set(-0.045, 0.4, 0.16);
+    earL.rotation.set(-0.15, 0, 0.18);
+    const earR = new THREE.Mesh(sharedGeos.horseEar, horseCoatMat);
+    earR.position.set(0.045, 0.4, 0.16);
+    earR.rotation.set(-0.15, 0, -0.18);
+    const hEyeL = new THREE.Mesh(sharedGeos.horseEye, horseManeMat);
+    hEyeL.position.set(-0.068, 0.335, 0.275);
+    const hEyeR = new THREE.Mesh(sharedGeos.horseEye, horseManeMat);
+    hEyeR.position.set(0.068, 0.335, 0.275);
+    horseHead.add(neck, mane, hHead, muzzle, bridle, earL, earR, hEyeL, hEyeR);
+    horseMount.add(horseHead);
+
+    const horseTail = new THREE.Group();
+    horseTail.name = 'horseTail';
+    horseTail.position.set(0, hBodyY + 0.06, -0.4);
+    const tailA = new THREE.Mesh(sharedGeos.horseTailA, horseManeMat);
+    tailA.position.set(0, -0.08, -0.05);
+    tailA.rotation.x = 0.55;
+    const tailB = new THREE.Mesh(sharedGeos.horseTailB, horseManeMat);
+    tailB.position.set(0, -0.24, -0.11);
+    tailB.rotation.x = Math.PI - 0.15;
+    horseTail.add(tailA, tailB);
+    horseMount.add(horseTail);
+
+    bodyGroup.add(horseMount);
+
+    // Seated Roman cavalry rider inside bodyGroup so ramp pitch & KO collapse move together
+    const riderOffsetY = 0.4;
+    const riderOffsetZ = -0.02;
+
+    const leftLeg = buildLimbLeg(tunicMat, -1);
+    const rightLeg = buildLimbLeg(tunicMat, 1);
+    leftLeg.position.set(-0.165, riderOffsetY + 0.26, riderOffsetZ + 0.04);
+    rightLeg.position.set(0.165, riderOffsetY + 0.26, riderOffsetZ + 0.04);
+    leftLeg.rotation.x = -0.25;
+    rightLeg.rotation.x = -0.25;
+    bodyGroup.add(leftLeg, rightLeg);
+
+    const skirt = new THREE.Mesh(sharedGeos.tunicSkirt, tunicMat);
+    skirt.position.set(0, riderOffsetY + 0.31, riderOffsetZ);
+    const torso = new THREE.Mesh(sharedGeos.torsoCore, mat.bronze);
+    torso.position.set(0, riderOffsetY + 0.48, riderOffsetZ);
+    torso.castShadow = true;
+    const belt = new THREE.Mesh(sharedGeos.belt, mat.gold);
+    belt.position.set(0, riderOffsetY + 0.38, riderOffsetZ);
+    const chest = new THREE.Mesh(sharedGeos.chestPlate, mat.bronze);
+    chest.position.set(0, riderOffsetY + 0.5, riderOffsetZ);
+    const shL = new THREE.Mesh(sharedGeos.shoulderGuard, mat.bronze);
+    shL.position.set(-0.145, riderOffsetY + 0.58, riderOffsetZ);
+    const shR = new THREE.Mesh(sharedGeos.shoulderGuard, mat.bronze);
+    shR.position.set(0.145, riderOffsetY + 0.58, riderOffsetZ);
+    const cape = new THREE.Mesh(sharedGeos.cavalryCape, mat.crimson);
+    cape.position.set(0, riderOffsetY + 0.44, riderOffsetZ - 0.145);
+    cape.rotation.x = 0.28;
+    bodyGroup.add(skirt, torso, belt, chest, shL, shR, cape);
+
+    const leftArm = buildLimbArm(tunicMat, -1);
+    const rightArm = buildLimbArm(tunicMat, 1);
+    leftArm.position.set(-0.16, riderOffsetY + 0.57, riderOffsetZ);
+    rightArm.position.set(0.16, riderOffsetY + 0.57, riderOffsetZ);
+    bodyGroup.add(leftArm, rightArm);
+
+    const neckRider = new THREE.Mesh(sharedGeos.neck, skinMat);
+    neckRider.position.set(0, riderOffsetY + 0.64, riderOffsetZ);
+    const headRider = new THREE.Mesh(sharedGeos.head, skinMat);
+    headRider.position.set(0, riderOffsetY + 0.725, riderOffsetZ);
+    headRider.castShadow = true;
+    const noseRider = new THREE.Mesh(sharedGeos.nose, skinMat);
+    noseRider.position.set(0, riderOffsetY + 0.715, riderOffsetZ + 0.092);
+    const helm = new THREE.Mesh(sharedGeos.helmet, mat.bronze);
+    helm.position.set(0, riderOffsetY + 0.745, riderOffsetZ);
+    const brim = new THREE.Mesh(sharedGeos.helmetBrim, mat.bronze);
+    brim.position.set(0, riderOffsetY + 0.75, riderOffsetZ);
+    const plume = new THREE.Mesh(sharedGeos.plume, mat.crimson);
+    plume.position.set(0, riderOffsetY + 0.86, riderOffsetZ);
+    bodyGroup.add(neckRider, headRider, noseRider, helm, brim, plume);
+
+    // Oval cavalry clipeus shield on left arm
+    const shield = new THREE.Mesh(sharedGeos.shieldOval, mat.crimson);
+    shield.position.set(-0.045, -0.14, 0.08);
+    const boss = new THREE.Mesh(sharedGeos.hand, mat.gold);
+    boss.scale.setScalar(1.25);
+    boss.position.set(-0.075, -0.14, 0.08);
+    leftArm.add(shield, boss);
+
+    // Long Roman cavalry lance (hasta) in right arm
+    const lance = new THREE.Mesh(sharedGeos.lance, mat.timberDark);
+    lance.position.set(0.04, -0.14, 0.16);
+    lance.rotation.x = 0.88;
+    const lTip = new THREE.Mesh(sharedGeos.spearTip, mat.ironMetal);
+    lTip.position.set(0.04, 0.252, 0.634);
+    lTip.rotation.x = 0.88;
+    rightArm.add(lance, lTip);
+
+    return root;
+  }
+
   const tunicMat = getTunicMat(role);
-  const isArmored = role === 'legionary' || role === 'imperial_legion' || role === 'prefect';
+  const isArmored =
+    role === 'legionary' ||
+    role === 'imperial_legion' ||
+    role === 'prefect' ||
+    role === 'sagittarius' ||
+    role === 'sentinel';
   const armorMat =
-    role === 'imperial_legion' ? mat.gold : role === 'prefect' ? mat.bronze : mat.ironMetal;
+    role === 'imperial_legion'
+      ? mat.gold
+      : role === 'prefect' || role === 'sagittarius'
+        ? mat.bronze
+        : mat.ironMetal;
 
   // Articulated legs
   const leftLeg = buildLimbLeg(tunicMat, -1);
@@ -402,6 +621,125 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
     tip.position.set(0.02, 0.34, 0.16);
     tip.rotation.x = 0.24;
     rightArm.add(tip);
+  } else if (role === 'veles') {
+    // Classic Velites skirmisher: wolfskin hood & cape, round parma shield, javelin bundle
+    const helm = new THREE.Mesh(sharedGeos.helmet, mat.bronze);
+    helm.position.y = 0.74;
+    const hood = new THREE.Mesh(sharedGeos.wolfHood, wolfPeltMat);
+    hood.position.set(0, 0.755, -0.015);
+    const wEarL = new THREE.Mesh(sharedGeos.wolfEar, wolfPeltMat);
+    wEarL.position.set(-0.068, 0.84, -0.01);
+    wEarL.rotation.z = 0.18;
+    const wEarR = new THREE.Mesh(sharedGeos.wolfEar, wolfPeltMat);
+    wEarR.position.set(0.068, 0.84, -0.01);
+    wEarR.rotation.z = -0.18;
+    const peltCape = new THREE.Mesh(sharedGeos.wolfCape, wolfPeltMat);
+    peltCape.position.set(0, 0.46, -0.075);
+    peltCape.scale.set(0.92, 1.0, 0.62);
+    peltCape.rotation.x = 0.14;
+    bodyGroup.add(helm, hood, wEarL, wEarR, peltCape);
+
+    // Spare javelin bundle strapped across the back
+    for (const [jx, rz] of [[-0.04, 0.42], [0.03, 0.32]] as [number, number][]) {
+      const spare = new THREE.Mesh(sharedGeos.javelin, mat.timber);
+      spare.position.set(jx, 0.56, -0.155);
+      spare.rotation.z = rz;
+      const spareTip = new THREE.Mesh(sharedGeos.javelinTip, mat.ironMetal);
+      spareTip.position.set(jx - Math.sin(rz) * 0.31, 0.56 + Math.cos(rz) * 0.31, -0.155);
+      spareTip.rotation.z = rz;
+      bodyGroup.add(spare, spareTip);
+    }
+
+    // Round wooden parma shield on left arm
+    const parma = new THREE.Mesh(sharedGeos.shieldRound, mat.timberDark);
+    parma.scale.set(1, 0.86, 0.86);
+    parma.position.set(-0.045, -0.14, 0.08);
+    const boss = new THREE.Mesh(sharedGeos.hand, mat.bronze);
+    boss.position.set(-0.068, -0.14, 0.08);
+    leftArm.add(parma, boss);
+
+    // Thrown javelin in right hand
+    const jav = new THREE.Mesh(sharedGeos.javelin, mat.timber);
+    jav.position.set(0.02, -0.06, 0.1);
+    jav.rotation.x = 0.45;
+    const tip = new THREE.Mesh(sharedGeos.javelinTip, mat.ironMetal);
+    tip.position.set(0.02, 0.21, 0.23);
+    tip.rotation.x = 0.45;
+    rightArm.add(jav, tip);
+  } else if (role === 'sagittarius') {
+    // Auxiliary archer: conical bronze helmet, quiver of arrows, recurve composite bow
+    const helm = new THREE.Mesh(sharedGeos.helmetConical, mat.bronze);
+    helm.position.y = 0.82;
+    const brim = new THREE.Mesh(sharedGeos.helmetBrim, mat.bronze);
+    brim.position.y = 0.745;
+    bodyGroup.add(helm, brim);
+
+    // Quiver with 3 feathered arrow fletchings on back
+    const quiver = new THREE.Mesh(sharedGeos.quiver, leatherMat);
+    quiver.position.set(0.075, 0.54, -0.145);
+    quiver.rotation.z = -0.32;
+    bodyGroup.add(quiver);
+    for (let i = 0; i < 3; i++) {
+      const fletch = new THREE.Mesh(sharedGeos.arrowFletch, mat.clothCream);
+      fletch.position.set(0.115 + (i - 1) * 0.02, 0.68, -0.145 + (i - 1) * 0.014);
+      fletch.rotation.z = -0.32;
+      bodyGroup.add(fletch);
+    }
+
+    // Recurve composite bow held in left arm
+    const bowGroup = new THREE.Group();
+    bowGroup.position.set(-0.02, -0.18, 0.14);
+    const grip = new THREE.Mesh(sharedGeos.bowGrip, leatherMat);
+    const upperLimb = new THREE.Mesh(sharedGeos.bowLimb, mat.timberDark);
+    upperLimb.position.set(0, 0.13, -0.02);
+    upperLimb.rotation.x = -0.22;
+    const lowerLimb = new THREE.Mesh(sharedGeos.bowLimb, mat.timberDark);
+    lowerLimb.position.set(0, -0.13, -0.02);
+    lowerLimb.rotation.x = 0.22;
+    const tipU = new THREE.Mesh(sharedGeos.bowTip, mat.bronze);
+    tipU.position.set(0, 0.26, -0.01);
+    tipU.rotation.x = 0.45;
+    const tipL = new THREE.Mesh(sharedGeos.bowTip, mat.bronze);
+    tipL.position.set(0, -0.26, -0.01);
+    tipL.rotation.x = -0.45;
+    const string = new THREE.Mesh(sharedGeos.bowString, mat.clothCream);
+    string.position.set(0, 0, -0.055);
+    bowGroup.add(grip, upperLimb, lowerLimb, tipU, tipL, string);
+    leftArm.add(bowGroup);
+
+    // Drawn arrow in right hand
+    const arrow = new THREE.Mesh(sharedGeos.arrowShaft, mat.timber);
+    arrow.position.set(0.01, -0.16, 0.15);
+    arrow.rotation.x = Math.PI / 2 - 0.15;
+    const arrowFletch = new THREE.Mesh(sharedGeos.arrowFletch, mat.crimson);
+    arrowFletch.position.set(0.01, -0.195, -0.018);
+    arrowFletch.rotation.x = Math.PI / 2 - 0.15;
+    rightArm.add(arrow, arrowFletch);
+  } else if (role === 'sentinel') {
+    // Rampart Wall Sentinel: bronze galea helm with gold plume, iron cuirass, bronze buckler & wall-javelin
+    const helm = new THREE.Mesh(sharedGeos.helmet, mat.bronze);
+    helm.position.y = 0.745;
+    const brim = new THREE.Mesh(sharedGeos.helmetBrim, mat.bronze);
+    brim.position.y = 0.75;
+    const plume = new THREE.Mesh(sharedGeos.plume, mat.gold);
+    plume.scale.set(0.9, 0.9, 0.9);
+    plume.position.set(0, 0.855, 0);
+    bodyGroup.add(helm, brim, plume);
+
+    const buckler = new THREE.Mesh(sharedGeos.shieldRound, mat.bronze);
+    buckler.scale.set(1, 0.8, 0.8);
+    buckler.position.set(-0.045, -0.14, 0.08);
+    const boss = new THREE.Mesh(sharedGeos.hand, mat.gold);
+    boss.position.set(-0.068, -0.14, 0.08);
+    leftArm.add(buckler, boss);
+
+    const jav = new THREE.Mesh(sharedGeos.javelin, mat.timber);
+    jav.position.set(0.02, -0.06, 0.1);
+    jav.rotation.x = 0.38;
+    const tip = new THREE.Mesh(sharedGeos.javelinTip, mat.ironMetal);
+    tip.position.set(0.02, 0.22, 0.21);
+    tip.rotation.x = 0.38;
+    rightArm.add(jav, tip);
   } else if (role === 'prefect') {
     const helm = new THREE.Mesh(sharedGeos.helmet, mat.bronze);
     helm.position.y = 0.745;
@@ -611,54 +949,10 @@ export function createWalkerMesh(role: WalkerRole, mat: MaterialPalette): THREE.
     whip.rotation.x = 0.45;
     rightArm.add(whip);
 
-    // Articulated mini golden lion companion (attached to root so gait bobs independently of tamer)
-    const lion = new THREE.Group();
+    // Articulated sculpted Roman lion companion (attached to root so gait bobs independently of tamer)
+    const lion = createSculptedLionMesh({ scale: 0.72, sharedGeos: true });
     lion.name = 'lionCompanion';
-    lion.position.set(0, 0.0, -0.44);
-    const lBody = new THREE.Mesh(sharedGeos.lionBody, mat.gold);
-    lBody.position.y = 0.19;
-    lBody.castShadow = true;
-    lion.add(lBody);
-
-    const lionHead = new THREE.Group();
-    lionHead.name = 'lionHead';
-    lionHead.position.set(0, 0.24, 0.16);
-    const lMane = new THREE.Mesh(sharedGeos.lionMane, mat.terracotta);
-    lMane.castShadow = true;
-    const lSnout = new THREE.Mesh(sharedGeos.lionSnout, mat.gold);
-    lSnout.position.set(0, -0.02, 0.085);
-    lSnout.castShadow = true;
-    lionHead.add(lMane, lSnout);
-    lion.add(lionHead);
-
-    const legSpecs: [string, number, number][] = [
-      ['lionLegFL', -0.07, 0.11],
-      ['lionLegFR', 0.07, 0.11],
-      ['lionLegBL', -0.07, -0.11],
-      ['lionLegBR', 0.07, -0.11],
-    ];
-    for (const [legName, lx, lz] of legSpecs) {
-      const legPivot = new THREE.Group();
-      legPivot.name = legName;
-      legPivot.position.set(lx, 0.15, lz);
-      const lLeg = new THREE.Mesh(sharedGeos.lionLeg, mat.gold);
-      lLeg.position.y = -0.07;
-      lLeg.castShadow = true;
-      legPivot.add(lLeg);
-      lion.add(legPivot);
-    }
-
-    const lionTail = new THREE.Group();
-    lionTail.name = 'lionTail';
-    lionTail.position.set(0, 0.22, -0.16);
-    const tailShaft = new THREE.Mesh(sharedGeos.lionTail, mat.gold);
-    tailShaft.position.set(0, 0.04, -0.08);
-    tailShaft.rotation.x = -0.65;
-    const tailTuft = new THREE.Mesh(sharedGeos.lionTailTuft, mat.terracotta);
-    tailTuft.position.set(0, 0.11, -0.16);
-    lionTail.add(tailShaft, tailTuft);
-    lion.add(lionTail);
-
+    lion.position.set(0, 0, -0.62);
     root.add(lion);
   } else if (role === 'festival_dancer') {
     const hair = new THREE.Mesh(sharedGeos.hairCap, hairDarkMat);

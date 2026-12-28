@@ -98,7 +98,8 @@ export type BuildingType =
   | 'gatehouse'
   | 'barracks'
   | 'fort'
-  | 'watchtower';
+  | 'watchtower'
+  | 'ballista_tower';
 
 export type OverlayMode = 'none' | 'water' | 'desirability' | 'labor' | 'culture' | 'risk' | 'crime' | 'tax';
 
@@ -126,7 +127,7 @@ export type AdvisorTab =
 
 export type TradePolicyMode = 'hold' | 'export' | 'import';
 
-export type CohortType = 'hastati' | 'sagittarii' | 'equites';
+export type CohortType = 'hastati' | 'velites' | 'sagittarii' | 'equites';
 
 export type FormationType = 'testudo' | 'wedge' | 'skirmish';
 
@@ -255,6 +256,8 @@ export interface BuildingEntity {
   // Roadblock specific
   roadblockOpen?: boolean; // false/undefined = closed (blocks service walkers), true = open (all walkers pass)
   onPlaza?: boolean; // true when roadblock sits on plaza paving (keeps plaza visual & appeal)
+  // Wall-mounted Ballista Tower specific
+  ballistaYaw?: number;
 }
 
 export type WalkerRole =
@@ -280,6 +283,10 @@ export type WalkerRole =
   | 'priest'
   | 'rioter'
   | 'legionary'
+  | 'veles'
+  | 'sagittarius'
+  | 'eques'
+  | 'sentinel'
   | 'raider'
   | 'siege_ram'
   | 'imperial_legion';
@@ -312,6 +319,7 @@ export interface WalkerEntity {
   maxHp: number;
   attack: number;
   attackCooldown: number;
+  chargeReady?: number;
   cohortId?: string;
   state: 'roaming' | 'delivering' | 'fighting' | 'returning' | 'rallying';
   thought?: string;
@@ -405,6 +413,8 @@ export interface CombatProjectile {
   toX: number;
   toZ: number;
   progress: number; // 0..1
+  kind?: 'ballista' | 'heavy_ballista' | 'arrow' | 'javelin';
+  fromYOffset?: number;
 }
 
 export interface TradeCity {

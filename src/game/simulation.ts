@@ -73,6 +73,7 @@ export const FIREPROOF_BUILDINGS: ReadonlySet<BuildingType> = new Set([
   'triumphal_arch',
   'wall',
   'gatehouse',
+  'ballista_tower',
   'bridge',
   'covered_bridge',
   'roadblock',
@@ -407,6 +408,10 @@ export function generateWalkerThought(
 
   if (activeRaiders && role !== 'raider') {
     if (role === 'legionary') return 'Hold the line! For Rome and the Eagle!';
+    if (role === 'veles') return 'Loosing javelins—keep them off our flanks!';
+    if (role === 'sagittarius') return 'Draw to the cheek! Rain arrows on the invaders!';
+    if (role === 'eques') return 'Lower lances! Ride down their flank!';
+    if (role === 'sentinel') return 'Enemies at the wall! Loose javelins from the battlements!';
     return 'Barbarians at the gates! May Mars guide our legions!';
   }
 
@@ -478,6 +483,14 @@ export function generateWalkerThought(
       return 'Down with harsh taxes and empty bellies! Catch us if your Vigiles can!';
     case 'legionary':
       return 'Gladius sharp, scutum ready. The frontier remains secure.';
+    case 'veles':
+      return 'Light on our feet with a bundle of javelins—no weaponsmith required!';
+    case 'sagittarius':
+      return 'Bowstrings waxed and quivers full. None approach unchallenged.';
+    case 'eques':
+      return 'Warhorse rested, lance balanced. Ready to sweep the open ground.';
+    case 'sentinel':
+      return 'Eyes on the horizon—nothing slips past the city ramparts!';
     case 'siege_ram':
       return 'Smash their stone gatehouse to splinters!';
     case 'imperial_legion':
@@ -491,6 +504,14 @@ export function generateWalkerThought(
 
 export function isHostileRole(role: WalkerRole): boolean {
   return role === 'raider' || role === 'siege_ram' || role === 'imperial_legion';
+}
+
+export function isCohortSoldierRole(role: WalkerRole): boolean {
+  return role === 'legionary' || role === 'veles' || role === 'sagittarius' || role === 'eques';
+}
+
+export function isRampartBuildingType(type: BuildingType): boolean {
+  return type === 'wall' || type === 'gatehouse' || type === 'ballista_tower';
 }
 
 export function getWarehouseTotalUnits(b: BuildingEntity): number {
@@ -1397,6 +1418,19 @@ export function canPlaceBuilding(
         existing.type === 'aqueduct' &&
         !tile.hasAqueduct;
 
+      if (type === 'ballista_tower') {
+        if (!existing || existing.type !== 'wall') {
+          return { ok: false, reason: 'Must be built on a 2×2 Wall section' };
+        }
+        if (tile.hasAqueduct || tile.terrain === 'ramp') {
+          return { ok: false, reason: 'Cannot build over aqueduct' };
+        }
+        if (Math.abs(tile.elevation - baseElev) > 0.08) {
+          return { ok: false, reason: 'Wall section must be level' };
+        }
+        continue;
+      }
+
       if (
         tile.buildingId &&
         !canUpgradeRoad &&
@@ -1737,6 +1771,72 @@ export function placeBuilding(
     tile.buildingId = null;
   }
 
+  // Consume underlying 2×2 wall section for a Wall-Mounted Ballista Tower, splitting any overlapping neighbor walls
+  if (type === 'ballista_tower') {
+    const touchedIds = new Set<string>();
+    for (let dz = 0; dz < footprint; dz++) {
+      for (let dx = 0; dx < footprint; dx++) {
+        const t = state.tiles[tileIndex(x + dx, z + dz, state.gridSize)];
+        if (t.buildingId) touchedIds.add(t.buildingId);
+      }
+    }
+    const wallDef = BUILDINGS.wall;
+    const wallMaxHp = wallDef.maxHp ?? 260;
+    for (const wid of touchedIds) {
+      const idx = state.buildings.findIndex((b) => b.id === wid);
+      if (idx === -1) continue;
+      const wb = state.buildings[idx];
+      const wsz = wb.size ?? 1;
+      state.buildings.splice(idx, 1);
+      for (let wdz = 0; wdz < wsz; wdz++) {
+        for (let wdx = 0; wdx < wsz; wdx++) {
+          const wx = wb.x + wdx;
+          const wz = wb.z + wdz;
+          const wt = state.tiles[tileIndex(wx, wz, state.gridSize)];
+          const insideTower = wx >= x && wx < x + footprint && wz >= z && wz < z + footprint;
+          if (insideTower) {
+            if (wt.buildingId === wid) wt.buildingId = null;
+          } else if (wt.buildingId === wid) {
+            const subWall: BuildingEntity = {
+              id: `b_${state.nextEntitySeq++}`,
+              type: 'wall',
+              x: wx,
+              z: wz,
+              size: 1,
+              rotation: 0,
+              hp: wallMaxHp,
+              maxHp: wallMaxHp,
+              fireRisk: 0,
+              collapseRisk: 0,
+              crimeRisk: 0,
+              onFire: false,
+              workers: 0,
+              roadConnected: true,
+              hasLaborAccess: true,
+              houseTier: 1,
+              residents: 0,
+              foodStock: 0,
+              foodTypes: [],
+              potteryStock: 0,
+              furnitureStock: 0,
+              oilStock: 0,
+              wineStock: 0,
+              happiness: 75,
+              taxPaidLastCycle: 0,
+              plagueSeverity: 0,
+              productionProgress: 0,
+              inputBuffer: 0,
+              outputBuffer: 0,
+              walkerCooldown: 0,
+            };
+            wt.buildingId = subWall.id;
+            state.buildings.push(subWall);
+          }
+        }
+      }
+    }
+  }
+
   state.denarii -= def.cost;
 
   // Choose least-served god automatically for temples if unspecified
@@ -1877,6 +1977,8 @@ export function placeBuilding(
 
   if (type === 'garden' || type === 'plaza') {
     tryMergeGardensAndPlazas(state);
+  } else if (type === 'wall' || type === 'ballista_tower') {
+    tryMergeWalls(state);
   }
   const resultBuilding = getBuildingAt(state, x, z) ?? building;
 
@@ -2105,12 +2207,15 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
     spawnEmigrantsFromBuilding(state, b, b.residents, 40);
   }
   const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
-  const refundMult = b.type === 'garden' || b.type === 'plaza' ? sz * sz : 1;
+  const refundMult = b.type === 'garden' || b.type === 'plaza' || b.type === 'wall' ? sz * sz : 1;
   let refund = Math.round(BUILDINGS[b.type].cost * 0.4 * refundMult);
   state.denarii += refund;
   state.buildings.splice(idx, 1);
   deductBuildingStorageFromStockpile(state, b);
   removeBoatsForWharf(state, b);
+  if (b.type === 'ballista_tower') {
+    state.walkers = state.walkers.filter((w) => !(w.role === 'sentinel' && w.homeBuildingId === b.id));
+  }
   for (let dz = 0; dz < sz; dz++) {
     for (let dx = 0; dx < sz; dx++) {
       if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
@@ -2121,6 +2226,50 @@ export function demolishTile(state: GameState, x: number, z: number): { ok: bool
           const aqRefund = Math.round(BUILDINGS.aqueduct.cost * 0.4);
           refund += aqRefund;
           state.denarii += aqRefund;
+        }
+      }
+    }
+  }
+
+  // Clearing a wall-mounted Ballista Tower restores its underlying 2×2 Thick Wall
+  if (b.type === 'ballista_tower') {
+    const restoredWall: BuildingEntity = {
+      id: `b_${state.nextEntitySeq++}`,
+      type: 'wall',
+      x: b.x,
+      z: b.z,
+      size: 2,
+      rotation: 0,
+      hp: 620,
+      maxHp: 620,
+      fireRisk: 0,
+      collapseRisk: 0,
+      crimeRisk: 0,
+      onFire: false,
+      workers: 0,
+      roadConnected: true,
+      hasLaborAccess: true,
+      houseTier: 1,
+      residents: 0,
+      foodStock: 0,
+      foodTypes: [],
+      potteryStock: 0,
+      furnitureStock: 0,
+      oilStock: 0,
+      wineStock: 0,
+      happiness: 75,
+      taxPaidLastCycle: 0,
+      plagueSeverity: 0,
+      productionProgress: 0,
+      inputBuffer: 0,
+      outputBuffer: 0,
+      walkerCooldown: 0,
+    };
+    state.buildings.push(restoredWall);
+    for (let dz = 0; dz < 2; dz++) {
+      for (let dx = 0; dx < 2; dx++) {
+        if (inBounds(b.x + dx, b.z + dz, state.gridSize)) {
+          state.tiles[tileIndex(b.x + dx, b.z + dz, state.gridSize)].buildingId = restoredWall.id;
         }
       }
     }
@@ -2663,6 +2812,16 @@ function spawnWalker(
   homeBuildingId: string | null,
   extra?: Partial<WalkerEntity>,
 ): WalkerEntity {
+  const cohortSpec =
+    role === 'legionary'
+      ? COHORT_SPECS.hastati
+      : role === 'veles'
+        ? COHORT_SPECS.velites
+        : role === 'sagittarius'
+          ? COHORT_SPECS.sagittarii
+          : role === 'eques'
+            ? COHORT_SPECS.equites
+            : null;
   const walker: WalkerEntity = {
     id: `w_${state.nextEntitySeq++}`,
     role,
@@ -2674,24 +2833,26 @@ function spawnWalker(
     prevZ: startZ,
     homeBuildingId,
     speed:
-      role === 'schoolchild'
-        ? 2.85
-        : role === 'labor_seeker'
-          ? 2.4
-          : role === 'raider'
-            ? 1.55
-            : role === 'legionary'
-              ? 2.15
-              : role === 'market_trader' || role === 'market_buyer'
-                ? 2.25
-                : role === 'cart_pusher' || role === 'merchant'
-                  ? 1.45
-                  : 1.8,
-    stepsRemaining: role === 'legionary' ? 24 : role === 'merchant' ? 22 : 18,
+      cohortSpec
+        ? cohortSpec.baseSpeed
+        : role === 'sentinel'
+          ? 1.75
+          : role === 'schoolchild'
+            ? 2.85
+            : role === 'labor_seeker'
+              ? 2.4
+              : role === 'raider'
+                ? 1.55
+                : role === 'market_trader' || role === 'market_buyer'
+                  ? 2.25
+                  : role === 'cart_pusher' || role === 'merchant'
+                    ? 1.45
+                    : 1.8,
+    stepsRemaining: cohortSpec ? 24 : role === 'sentinel' ? 28 : role === 'merchant' ? 22 : 18,
     visitedTiles: [tileIndex(startX, startZ, state.gridSize)],
-    hp: role === 'legionary' ? 120 : role === 'raider' ? 85 : 40,
-    maxHp: role === 'legionary' ? 120 : role === 'raider' ? 85 : 40,
-    attack: role === 'legionary' ? 24 : role === 'raider' ? 16 : 0,
+    hp: cohortSpec ? cohortSpec.baseHp : role === 'sentinel' ? 95 : role === 'raider' ? 85 : 40,
+    maxHp: cohortSpec ? cohortSpec.baseHp : role === 'sentinel' ? 95 : role === 'raider' ? 85 : 40,
+    attack: cohortSpec ? cohortSpec.baseAttack : role === 'sentinel' ? 14 : role === 'raider' ? 16 : 0,
     attackCooldown: 0,
     state: 'roaming',
     thought: generateWalkerThought(state, role, homeBuildingId),
@@ -4338,10 +4499,18 @@ function findRoadReachableBuilding(
 }
 
 function stepWalkers(state: GameState, dt: number): void {
-  // Advance flying Watchtower ballista projectiles
+  // Advance flying Watchtower/Ballista bolts, archer arrows, and javelins
   for (let i = state.combatProjectiles.length - 1; i >= 0; i--) {
-    state.combatProjectiles[i].progress += dt * 3.2;
-    if (state.combatProjectiles[i].progress >= 1) {
+    const p = state.combatProjectiles[i];
+    p.progress +=
+      p.kind === 'arrow'
+        ? dt * 3.8
+        : p.kind === 'heavy_ballista'
+          ? dt * 3.5
+          : p.kind === 'javelin'
+            ? dt * 3.3
+            : dt * 3.2;
+    if (p.progress >= 1) {
       state.combatProjectiles.splice(i, 1);
     }
   }
@@ -4379,7 +4548,7 @@ function stepWalkers(state: GameState, dt: number): void {
   if (activeCount < 140) {
     for (const b of state.buildings) {
       const def = BUILDINGS[b.type];
-      if (b.onFire || b.type === 'watchtower') continue;
+      if (b.onFire || b.type === 'watchtower' || b.type === 'ballista_tower') continue;
 
       // Authentic Caesar III: Market Buyer dispatch runs on its own buyerCooldown so an empty or food-starved
       // stall sends a buyer immediately instead of waiting on a patrolling Market Trader's walkerCooldown.
@@ -4814,80 +4983,136 @@ function stepWalkers(state: GameState, dt: number): void {
     }
   }
 
-  // Ensure garrisoned cohorts have visible patrolling legionaries near their fort or assigned target
+  // Ensure garrisoned cohorts have visible patrolling soldiers matching their unit type
   const levyBonus = hasEdict(state, 'legion_levy') ? 1.18 : 1.0;
   for (const cohort of state.cohorts) {
     if (cohort.status === 'campaign' || cohort.soldiers <= 0) continue;
     const fort = state.buildings.find((b) => b.id === cohort.fortId);
     if (!fort) continue;
+    const spec = COHORT_SPECS[cohort.type];
     const existing = state.walkers.filter((w) => w.cohortId === cohort.id && !w.koTimer);
+    // Migrate legacy saves where all cohorts spawned as 'legionary'
+    for (const ew of existing) {
+      if (ew.role !== spec.walkerRole) {
+        ew.role = spec.walkerRole;
+      }
+    }
     const desiredVisualSoldiers = Math.min(3, Math.ceil(cohort.soldiers / 5));
     if (existing.length < desiredVisualSoldiers) {
       const offset = existing.length * 0.7 - 0.7;
       const marsMult = state.gods.mars.mood >= 70 ? 1.15 : state.gods.mars.mood < 30 ? 0.88 : 1;
-      const formationSpd = cohort.formation === 'skirmish' ? 2.55 : 2.15;
+      const formationSpd =
+        spec.baseSpeed *
+        (cohort.formation === 'skirmish'
+          ? 1.18
+          : cohort.formation === 'wedge'
+            ? cohort.type === 'equites'
+              ? 1.15
+              : 1.05
+            : 0.85);
       spawnWalker(
         state,
-        'legionary',
+        spec.walkerRole,
         Math.min(state.gridSize - 1, Math.max(0, fort.x + offset)),
         Math.min(state.gridSize - 1, Math.max(0, fort.z + 1)),
         fort.id,
         {
           cohortId: cohort.id,
           speed: formationSpd,
-          hp: 115 + cohort.experience,
-          maxHp: 115 + cohort.experience,
-          attack:
-            (cohort.type === 'equites' ? 28 : cohort.type === 'sagittarii' ? 22 : 24) *
-            marsMult *
-            levyBonus,
+          hp: spec.baseHp + cohort.experience,
+          maxHp: spec.baseHp + cohort.experience,
+          attack: spec.baseAttack * marsMult * levyBonus,
+          chargeReady: 0,
         },
       );
     }
   }
 
-  // Watchtower ballista defense against land raiders, siege rams, imperial legions, and naval pirate galleys!
+  // Watchtower (1×1 light) & Ballista Tower (2×2 heavy) defense against land raiders, siege rams, imperial legions, and naval pirate galleys
   const activeHostiles = state.walkers.filter((w) => isHostileRole(w.role) && !w.koTimer);
   const activePirates = (state.maritime ?? []).filter((m) => m.kind === 'pirate_galley' && (m.hp ?? 100) > 0);
   if (activeHostiles.length > 0 || activePirates.length > 0) {
     for (const b of state.buildings) {
-      if (b.type !== 'watchtower' || b.workers < 2 || b.onFire) continue;
+      if ((b.type !== 'watchtower' && b.type !== 'ballista_tower') || b.workers < 2 || b.onFire) continue;
       b.walkerCooldown -= dt;
       if (b.walkerCooldown > 0) continue;
+      const isHeavy = b.type === 'ballista_tower';
       const towerStaff = Math.max(0.35, getBuildingStaffRatio(b));
-      const target = activeHostiles.find((r) => !r.koTimer && r.hp > 0 && Math.hypot(r.x - b.x, r.z - b.z) <= 6.8);
+      const originX = isHeavy ? b.x + 0.5 : b.x;
+      const originZ = isHeavy ? b.z + 0.5 : b.z;
+      const landRange = isHeavy ? 9.5 : 6.2;
+      const pirateRange = isHeavy ? 10.5 : 7.2;
+      const landDmg = isHeavy ? 44 : 20;
+      const pirateDmg = isHeavy ? 48 : 22;
+      const baseCd = isHeavy ? 1.15 : 1.65;
+      const projKind = isHeavy ? 'heavy_ballista' : 'ballista';
+      const target = activeHostiles.find(
+        (r) => !r.koTimer && r.hp > 0 && Math.hypot(r.x - originX, r.z - originZ) <= landRange,
+      );
       if (target) {
-        target.hp -= 26;
-        b.walkerCooldown = 1.45 / towerStaff;
+        target.hp -= landDmg;
+        b.walkerCooldown = baseCd / towerStaff;
+        if (isHeavy) b.ballistaYaw = Math.atan2(target.x - originX, target.z - originZ);
         state.combatProjectiles.push({
           id: `proj_${state.nextEntitySeq++}`,
-          fromX: b.x,
-          fromZ: b.z,
+          fromX: originX,
+          fromZ: originZ,
           toX: target.x,
           toZ: target.z,
           progress: 0,
+          kind: projKind,
         });
         if (target.hp <= 0) target.koTimer = 0.45;
       } else if (activePirates.length > 0) {
-        const pirate = activePirates.find((p) => (p.hp ?? 100) > 0 && Math.hypot(p.x - b.x, p.z - b.z) <= 7.8);
+        const pirate = activePirates.find(
+          (p) => (p.hp ?? 100) > 0 && Math.hypot(p.x - originX, p.z - originZ) <= pirateRange,
+        );
         if (pirate) {
-          pirate.hp = (pirate.hp ?? 100) - 28;
-          b.walkerCooldown = 1.5 / towerStaff;
+          pirate.hp = (pirate.hp ?? 100) - pirateDmg;
+          b.walkerCooldown = baseCd / towerStaff;
+          if (isHeavy) b.ballistaYaw = Math.atan2(pirate.x - originX, pirate.z - originZ);
           state.combatProjectiles.push({
             id: `proj_${state.nextEntitySeq++}`,
-            fromX: b.x,
-            fromZ: b.z,
+            fromX: originX,
+            fromZ: originZ,
             toX: pirate.x,
             toZ: pirate.z,
             progress: 0,
+            kind: projKind,
           });
           if (pirate.hp <= 0) {
             state.denarii += 90;
             state.ratings.peace = Math.min(100, state.ratings.peace + 6);
-            pushChronicle(state, 'military', 'Coastal Watchtower sank a Pirate Galley! +90 Dn salvage & +6 Peace.');
+            pushChronicle(
+              state,
+              'military',
+              `${isHeavy ? 'Ballista Tower' : 'Coastal Watchtower'} sank a Pirate Galley! +90 Dn salvage & +6 Peace.`,
+            );
           }
         }
       }
+    }
+  }
+
+  // Ensure staffed 2×2 Ballista Towers deploy patrolling Rampart Sentinels along connected walls
+  for (const b of state.buildings) {
+    if (b.type !== 'ballista_tower' || b.workers < 2 || b.onFire) continue;
+    const desiredSentinels = b.workers >= 6 ? 2 : 1;
+    const existingSentinels = state.walkers.filter(
+      (w) => w.role === 'sentinel' && w.homeBuildingId === b.id && !w.koTimer,
+    );
+    if (existingSentinels.length < desiredSentinels) {
+      const idx = existingSentinels.length;
+      const sx = idx === 0 ? b.x : b.x + 1;
+      const sz = idx === 0 ? b.z : b.z + 1;
+      spawnWalker(state, 'sentinel', sx, sz, b.id, {
+        stepsRemaining: 24,
+      });
+    } else if (existingSentinels.length > desiredSentinels) {
+      const excessIds = new Set(
+        existingSentinels.slice(desiredSentinels).map((w) => w.id),
+      );
+      state.walkers = state.walkers.filter((w) => !excessIds.has(w.id));
     }
   }
 
@@ -4947,10 +5172,10 @@ function stepWalkers(state: GameState, dt: number): void {
     }
 
     if (isHostileRole(w.role)) {
-      // 1. Engage nearby legionaries or brave Prefects first!
+      // 1. Engage nearby cohort soldiers or brave Prefects first!
       const nearbyDefender =
         state.walkers.find(
-          (other) => other.role === 'legionary' && !other.koTimer && Math.hypot(other.x - w.x, other.z - w.z) < 1.25,
+          (other) => isCohortSoldierRole(other.role) && !other.koTimer && Math.hypot(other.x - w.x, other.z - w.z) < 1.25,
         ) ??
         state.walkers.find(
           (other) => other.role === 'prefect' && !other.koTimer && Math.hypot(other.x - w.x, other.z - w.z) < 1.25,
@@ -4958,10 +5183,17 @@ function stepWalkers(state: GameState, dt: number): void {
       if (nearbyDefender) {
         w.state = 'fighting';
         if (w.attackCooldown <= 0) {
-          const coh = nearbyDefender.role === 'legionary'
+          const coh = isCohortSoldierRole(nearbyDefender.role)
             ? state.cohorts.find((c) => c.id === nearbyDefender.cohortId)
             : undefined;
-          const dmgReduction = coh?.formation === 'testudo' ? 0.7 : 1.0;
+          const dmgReduction =
+            coh?.formation === 'testudo'
+              ? coh.type === 'hastati'
+                ? 0.7
+                : 0.85
+              : coh?.type === 'velites' && coh.formation === 'skirmish'
+                ? 0.9
+                : 1.0;
           nearbyDefender.hp -= w.attack * dmgReduction;
           w.attackCooldown = 1.1;
           if (nearbyDefender.hp <= 0) {
@@ -4986,7 +5218,10 @@ function stepWalkers(state: GameState, dt: number): void {
       const stepX = w.x + (dx / Math.max(0.01, dist)) * Math.min(dist, 0.85);
       const stepZ = w.z + (dz / Math.max(0.01, dist)) * Math.min(dist, 0.85);
       const blockingWall = getBuildingAt(state, Math.round(stepX), Math.round(stepZ));
-      if (blockingWall && (blockingWall.type === 'wall' || blockingWall.type === 'gatehouse')) {
+      if (
+        blockingWall &&
+        (blockingWall.type === 'wall' || blockingWall.type === 'gatehouse' || blockingWall.type === 'ballista_tower')
+      ) {
         w.state = 'fighting';
         if (w.attackCooldown <= 0) {
           const siegeDmg = w.role === 'siege_ram' ? w.attack * 2.1 : w.attack;
@@ -5024,8 +5259,20 @@ function stepWalkers(state: GameState, dt: number): void {
       continue;
     }
 
-    if (w.role === 'legionary') {
+    if (isCohortSoldierRole(w.role)) {
       const coh = state.cohorts.find((c) => c.id === w.cohortId);
+      const cohortType: CohortType =
+        coh?.type ??
+        (w.role === 'eques'
+          ? 'equites'
+          : w.role === 'sagittarius'
+            ? 'sagittarii'
+            : w.role === 'veles'
+              ? 'velites'
+              : 'hastati');
+      const spec = COHORT_SPECS[cohortType];
+      const detectRange = cohortType === 'equites' ? 13 : cohortType === 'sagittarii' ? 11.5 : 10;
+
       let nearestEnemy: WalkerEntity | null = null;
       let bestDist = Infinity;
       for (const r of state.walkers) {
@@ -5037,45 +5284,124 @@ function stepWalkers(state: GameState, dt: number): void {
         }
       }
 
-      const moveSpd = coh?.formation === 'skirmish' ? 2.55 : w.speed;
-      if (nearestEnemy && bestDist < 10) {
-        if (bestDist < 1.25) {
-          w.state = 'fighting';
-          if (w.attackCooldown <= 0) {
-            const wedgeMult = coh?.formation === 'wedge' ? 1.25 : 1.0;
-            // Flanking bonus (+25%) if another defender (legionary or prefect) also engages this enemy!
-            const isFlanked = state.walkers.some(
-              (ally) =>
-                ally.id !== w.id &&
-                !ally.koTimer &&
-                (ally.role === 'legionary' || ally.role === 'prefect') &&
-                Math.hypot(ally.x - nearestEnemy!.x, ally.z - nearestEnemy!.z) < 1.85,
-            );
-            const flankMult = isFlanked ? 1.25 : 1.0;
-            nearestEnemy.hp -= w.attack * wedgeMult * flankMult;
-            w.attackCooldown = 0.9;
-            if (nearestEnemy.hp <= 0) {
-              nearestEnemy.koTimer = 0.45;
-              state.ratings.peace = Math.min(100, state.ratings.peace + 3);
-              if (coh) coh.experience = Math.min(100, coh.experience + 4);
+      const moveSpd = coh
+        ? spec.baseSpeed *
+          (coh.formation === 'skirmish'
+            ? 1.18
+            : coh.formation === 'wedge'
+              ? cohortType === 'equites'
+                ? 1.15
+                : 1.05
+              : 0.85)
+        : w.speed;
+
+      if (nearestEnemy && bestDist < detectRange) {
+        if (spec.projectileKind) {
+          // Ranged units: Sagittarii (long bow) & Velites (mid-range javelin)
+          const effectiveRange = spec.attackRange + (coh?.formation === 'skirmish' ? 0.6 : 0);
+          const kiteDist = cohortType === 'sagittarii' ? 2.6 : 1.8;
+          if (coh?.formation === 'skirmish' && bestDist < kiteDist && w.attackCooldown > 0.25) {
+            const safeDist = Math.max(0.01, bestDist);
+            const rx = (w.x - nearestEnemy.x) / safeDist;
+            const rz = (w.z - nearestEnemy.z) / safeDist;
+            const nextX = Math.max(1, Math.min(state.gridSize - 2, w.x + rx * moveSpd * dt));
+            const nextZ = Math.max(1, Math.min(state.gridSize - 2, w.z + rz * moveSpd * dt));
+            w.state = 'rallying';
+            w.targetX = nextX;
+            w.targetZ = nextZ;
+            w.x = nextX;
+            w.z = nextZ;
+          } else if (bestDist <= effectiveRange) {
+            w.state = 'fighting';
+            w.targetX = nearestEnemy.x;
+            w.targetZ = nearestEnemy.z;
+            if (w.attackCooldown <= 0) {
+              if (bestDist > 1.35) {
+                state.combatProjectiles.push({
+                  id: `proj_${state.nextEntitySeq++}`,
+                  fromX: w.x,
+                  fromZ: w.z,
+                  toX: nearestEnemy.x,
+                  toZ: nearestEnemy.z,
+                  progress: 0,
+                  kind: spec.projectileKind,
+                });
+                const formMult =
+                  coh?.formation === 'skirmish' ? 1.12 : coh?.formation === 'wedge' ? 1.08 : 1.0;
+                const ramMult =
+                  nearestEnemy.role === 'siege_ram' && cohortType === 'sagittarii' ? 1.2 : 1.0;
+                nearestEnemy.hp -= w.attack * formMult * ramMult;
+                w.attackCooldown = spec.attackCooldown;
+              } else {
+                // Point-blank melee fallback
+                nearestEnemy.hp -= w.attack * 0.72;
+                w.attackCooldown = 1.05;
+              }
+              if (nearestEnemy.hp <= 0) {
+                nearestEnemy.koTimer = 0.45;
+                state.ratings.peace = Math.min(100, state.ratings.peace + 3);
+                if (coh) coh.experience = Math.min(100, coh.experience + 4);
+              }
             }
+          } else {
+            w.state = 'rallying';
+            w.targetX = nearestEnemy.x;
+            w.targetZ = nearestEnemy.z;
+            const dx = nearestEnemy.x - w.x;
+            const dz = nearestEnemy.z - w.z;
+            w.x += (dx / bestDist) * moveSpd * dt;
+            w.z += (dz / bestDist) * moveSpd * dt;
           }
         } else {
-          w.state = 'rallying';
-          w.targetX = nearestEnemy.x;
-          w.targetZ = nearestEnemy.z;
-          const dx = nearestEnemy.x - w.x;
-          const dz = nearestEnemy.z - w.z;
-          w.x += (dx / bestDist) * moveSpd * dt;
-          w.z += (dz / bestDist) * moveSpd * dt;
+          // Melee units: Hastati heavy shield line & Equites shock cavalry
+          if (bestDist < spec.attackRange) {
+            w.state = 'fighting';
+            w.targetX = nearestEnemy.x;
+            w.targetZ = nearestEnemy.z;
+            if (w.attackCooldown <= 0) {
+              const wedgeMult = coh?.formation === 'wedge' ? 1.25 : 1.0;
+              // Flanking bonus (+40% for Equites, +25% for infantry) when another defender engages this enemy
+              const isFlanked = state.walkers.some(
+                (ally) =>
+                  ally.id !== w.id &&
+                  !ally.koTimer &&
+                  (isCohortSoldierRole(ally.role) || ally.role === 'prefect') &&
+                  Math.hypot(ally.x - nearestEnemy!.x, ally.z - nearestEnemy!.z) < 1.85,
+              );
+              const flankMult = isFlanked ? (cohortType === 'equites' ? 1.4 : 1.25) : 1.0;
+              const chargeMult =
+                cohortType === 'equites' && (w.chargeReady ?? 0) >= 2.2 ? 1.5 : 1.0;
+              if (chargeMult > 1) w.chargeReady = 0;
+              nearestEnemy.hp -= w.attack * wedgeMult * flankMult * chargeMult;
+              w.attackCooldown = spec.attackCooldown;
+              if (nearestEnemy.hp <= 0) {
+                nearestEnemy.koTimer = 0.45;
+                state.ratings.peace = Math.min(100, state.ratings.peace + 3);
+                if (coh) coh.experience = Math.min(100, coh.experience + 4);
+              }
+            }
+          } else {
+            w.state = 'rallying';
+            w.targetX = nearestEnemy.x;
+            w.targetZ = nearestEnemy.z;
+            const dx = nearestEnemy.x - w.x;
+            const dz = nearestEnemy.z - w.z;
+            w.x += (dx / bestDist) * moveSpd * dt;
+            w.z += (dz / bestDist) * moveSpd * dt;
+            if (cohortType === 'equites') {
+              w.chargeReady = Math.min(4, (w.chargeReady ?? 0) + moveSpd * dt);
+            }
+          }
         }
       } else {
+        w.chargeReady = 0;
         const anchor = coh?.targetPos ?? state.rallyPoint ?? {
           x: state.buildings.find((b) => b.id === w.homeBuildingId)?.x ?? 15,
           z: (state.buildings.find((b) => b.id === w.homeBuildingId)?.z ?? 10) + 1,
         };
         const slotIdx = (parseInt(w.id.replace(/\D/g, ''), 10) || 0) % 3;
-        const goalX = anchor.x + (slotIdx - 1) * 0.75;
+        const slotSpacing = cohortType === 'equites' ? 1.05 : 0.75;
+        const goalX = anchor.x + (slotIdx - 1) * slotSpacing;
         const goalZ = anchor.z + ((slotIdx % 2) * 0.5 - 0.25);
         const dx = goalX - w.x;
         const dz = goalZ - w.z;
@@ -5090,6 +5416,116 @@ function stepWalkers(state: GameState, dt: number): void {
           w.state = 'roaming';
         }
       }
+      continue;
+    }
+
+    // Rampart Sentinels patrol connected walls, gatehouses, and 2×2 Ballista Towers & hurl elevated javelins
+    if (w.role === 'sentinel') {
+      const n = state.gridSize;
+      const home = w.homeBuildingId ? byId.get(w.homeBuildingId) : null;
+      const isRampartTile = (gx: number, gz: number): boolean => {
+        if (!inBounds(gx, gz, n)) return false;
+        const bid = state.tiles[tileIndex(gx, gz, n)].buildingId;
+        if (!bid) return false;
+        const nb = byId.get(bid);
+        return Boolean(nb && isRampartBuildingType(nb.type));
+      };
+      const curX = Math.round(w.x);
+      const curZ = Math.round(w.z);
+      if (!home || home.onFire || home.workers < 2 || !isRampartTile(curX, curZ)) {
+        removeWalker(w);
+        continue;
+      }
+
+      let nearestEnemy: WalkerEntity | null = null;
+      let bestDist = Infinity;
+      for (const r of state.walkers) {
+        if ((!isHostileRole(r.role) && r.role !== 'rioter') || r.koTimer) continue;
+        const d = Math.hypot(r.x - w.x, r.z - w.z);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestEnemy = r;
+        }
+      }
+
+      if (nearestEnemy && bestDist <= 5.2) {
+        w.state = 'fighting';
+        w.targetX = nearestEnemy.x;
+        w.targetZ = nearestEnemy.z;
+        if (w.attackCooldown <= 0) {
+          state.combatProjectiles.push({
+            id: `proj_${state.nextEntitySeq++}`,
+            fromX: w.x,
+            fromZ: w.z,
+            toX: nearestEnemy.x,
+            toZ: nearestEnemy.z,
+            progress: 0,
+            kind: 'javelin',
+            fromYOffset: 1.88 + 0.68,
+          });
+          nearestEnemy.hp -= w.attack;
+          w.attackCooldown = 1.15;
+          if (nearestEnemy.hp <= 0) {
+            nearestEnemy.koTimer = 0.45;
+            state.ratings.peace = Math.min(100, state.ratings.peace + 2);
+          }
+        }
+        continue;
+      }
+
+      w.state = 'roaming';
+      const tx = Math.round(w.targetX);
+      const tz = Math.round(w.targetZ);
+      const dxS = w.targetX - w.x;
+      const dzS = w.targetZ - w.z;
+      const distS = Math.hypot(dxS, dzS);
+      if (distS > 0.08 && isRampartTile(tx, tz)) {
+        const step = Math.min(distS, w.speed * dt);
+        w.x += (dxS / distS) * step;
+        w.z += (dzS / distS) * step;
+        continue;
+      }
+      if (!isRampartTile(tx, tz)) {
+        w.targetX = curX;
+        w.targetZ = curZ;
+      }
+
+      w.x = curX;
+      w.z = curZ;
+      const curIdx = tileIndex(curX, curZ, n);
+      w.visitedTiles ??= [];
+      if (!w.visitedTiles.includes(curIdx)) w.visitedTiles.push(curIdx);
+      w.stepsRemaining -= 1;
+
+      const dirs4: [number, number][] = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+      const homeCx = home.x + 0.5;
+      const homeCz = home.z + 0.5;
+      let neighbors = dirs4
+        .map(([adx, adz]) => ({ x: curX + adx, z: curZ + adz }))
+        .filter((p) => isRampartTile(p.x, p.z) && Math.abs(p.x - homeCx) + Math.abs(p.z - homeCz) <= 26);
+      if (neighbors.length === 0) {
+        w.targetX = curX;
+        w.targetZ = curZ;
+        continue;
+      }
+      let unvisited = neighbors.filter((p) => !w.visitedTiles!.includes(tileIndex(p.x, p.z, n)));
+      if (w.stepsRemaining <= 0 || unvisited.length === 0) {
+        w.visitedTiles = [curIdx];
+        w.stepsRemaining = 24;
+        unvisited = neighbors;
+      }
+      let pool = unvisited.filter((p) => !(p.x === w.prevX && p.z === w.prevZ));
+      if (pool.length === 0) pool = unvisited;
+      const pick = pool[(Math.abs(state.nextEntitySeq + curX * 7 + curZ * 13 + w.stepsRemaining)) % pool.length];
+      w.prevX = curX;
+      w.prevZ = curZ;
+      w.targetX = pick.x;
+      w.targetZ = pick.z;
       continue;
     }
 
@@ -5225,6 +5661,47 @@ function stepStorageTransfers(state: GameState): void {
  * Authentic Caesar III: 4 adjacent 1×1 Gardens merge into a 2×2 Grand Peristyle Garden,
  * and 4 adjacent 1×1 Plazas (same elevation, no aqueduct/bridge ramp) merge into a 2×2 Grand Forum Plaza!
  */
+/**
+ * Classic Caesar III: 4 adjacent 1×1 Walls at matching elevation (no aqueduct/ramp)
+ * merge into a single 2×2 Thick Wall Bastion eligible for 2×2 Ballista Towers!
+ */
+export function tryMergeWalls(state: GameState): boolean {
+  let mergedAny = false;
+  const n = state.gridSize;
+  for (let z = 0; z < n - 1; z++) {
+    for (let x = 0; x < n - 1; x++) {
+      const b00 = getBuildingAt(state, x, z);
+      const b10 = getBuildingAt(state, x + 1, z);
+      const b01 = getBuildingAt(state, x, z + 1);
+      const b11 = getBuildingAt(state, x + 1, z + 1);
+      if (!b00 || !b10 || !b01 || !b11) continue;
+      const group = [b00, b10, b01, b11];
+      if (new Set(group.map((b) => b.id)).size !== 4) continue;
+      if (!group.every((b) => b.type === 'wall' && (b.size ?? 1) === 1)) continue;
+
+      const t00 = state.tiles[tileIndex(x, z, n)];
+      const t10 = state.tiles[tileIndex(x + 1, z, n)];
+      const t01 = state.tiles[tileIndex(x, z + 1, n)];
+      const t11 = state.tiles[tileIndex(x + 1, z + 1, n)];
+      const baseElev = t00.elevation;
+      if (![t00, t10, t01, t11].every((t) => Math.abs(t.elevation - baseElev) <= 0.08 && !t.hasAqueduct && t.terrain !== 'ramp')) {
+        continue;
+      }
+
+      b00.size = 2;
+      b00.maxHp = 620;
+      b00.hp = Math.min(620, Math.round((b00.hp + b10.hp + b01.hp + b11.hp) * 0.65));
+      const removeIds = new Set([b10.id, b01.id, b11.id]);
+      state.buildings = state.buildings.filter((b) => !removeIds.has(b.id));
+      t10.buildingId = b00.id;
+      t01.buildingId = b00.id;
+      t11.buildingId = b00.id;
+      mergedAny = true;
+    }
+  }
+  return mergedAny;
+}
+
 export function tryMergeGardensAndPlazas(state: GameState): boolean {
   let mergedAny = false;
   const n = state.gridSize;
@@ -6959,6 +7436,7 @@ function stepCampaignsAndRaids(state: GameState, dt: number): void {
       let postureBonus = 1.0;
       if (camp.posture === 'flank' && c.type === 'equites') postureBonus = 1.3;
       if (camp.posture === 'siege' && c.type === 'sagittarii') postureBonus = 1.25;
+      if ((camp.posture === 'flank' || camp.posture === 'siege') && c.type === 'velites') postureBonus = 1.15;
       if (camp.posture === 'assault' && c.type === 'hastati') postureBonus = 1.22;
       const marsBonus = state.gods.mars.mood >= 70 ? 1.18 : state.gods.mars.mood < 30 ? 0.86 : 1.0;
       romanPower +=
@@ -7005,11 +7483,15 @@ function stepCampaignsAndRaids(state: GameState, dt: number): void {
     camp.assignedCohortIds = [];
   }
 
-  // Garrison cohort recovery when weapons are available
+  // Garrison cohort recovery when weapons are available (zero-weapons auxiliaries recover from population)
   const recoveryMod = hasEdict(state, 'legion_levy') ? 35 : 60;
   for (const c of state.cohorts) {
     if (c.status === 'garrison' && c.soldiers < c.maxSoldiers && Math.floor(state.simTime * 10) % recoveryMod === 0) {
-      if (withdrawFromStorage(state, 'weapons', 1) >= 1) {
+      if (COHORT_SPECS[c.type].weaponsCost === 0) {
+        if (state.ratings.population >= 20) {
+          c.soldiers = Math.min(c.maxSoldiers, c.soldiers + 1);
+        }
+      } else if (withdrawFromStorage(state, 'weapons', 1) >= 1) {
         c.soldiers = Math.min(c.maxSoldiers, c.soldiers + 2);
       }
     }
@@ -8065,12 +8547,14 @@ export function recruitCohort(
   if (state.denarii - spec.costDenarii < getDebtLimit(state)) {
     return { ok: false, reason: `Debt limit (${getDebtLimit(state)} Dn)` };
   }
-  if (state.stockpile.weapons < spec.weaponsCost) {
+  if (spec.weaponsCost > 0 && state.stockpile.weapons < spec.weaponsCost) {
     return { ok: false, reason: `Need ${spec.weaponsCost} Gladii & Armor` };
   }
 
   state.denarii -= spec.costDenarii;
-  withdrawFromStorage(state, 'weapons', spec.weaponsCost);
+  if (spec.weaponsCost > 0) {
+    withdrawFromStorage(state, 'weapons', spec.weaponsCost);
+  }
 
   const numerals = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
   const name = `Legio ${numerals[state.cohorts.length % numerals.length]} ${spec.name.split(' ')[0]}`;
@@ -8078,7 +8562,12 @@ export function recruitCohort(
     id: `c_${state.nextEntitySeq++}`,
     name,
     type: cohortType,
-    formation: cohortType === 'equites' ? 'wedge' : cohortType === 'sagittarii' ? 'skirmish' : 'testudo',
+    formation:
+      cohortType === 'equites'
+        ? 'wedge'
+        : cohortType === 'sagittarii' || cohortType === 'velites'
+          ? 'skirmish'
+          : 'testudo',
     soldiers: spec.maxSoldiers,
     maxSoldiers: spec.maxSoldiers,
     morale: 86,

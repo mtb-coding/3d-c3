@@ -1569,7 +1569,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     collapseRiskRate: 0.1,
     footprint: 1,
     maxHp: 260,
-    shortDesc: 'City defense wall (1×1).',
+    shortDesc: 'City defense wall (1×1; 2×2 merges into thick bastion).',
   },
   gatehouse: {
     type: 'gatehouse',
@@ -1623,20 +1623,37 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
   },
   watchtower: {
     type: 'watchtower',
-    name: 'Tower',
+    name: 'Watchtower',
     latinName: 'Turris',
     category: 'military',
-    cost: 150,
-    upkeep: 6,
-    workersRequired: 6,
+    cost: 95,
+    upkeep: 4,
+    workersRequired: 4,
     desirability: -2,
     desirabilityRadius: 2,
-    serviceRadius: 8,
+    serviceRadius: 6,
     fireRiskRate: 0.2,
     collapseRiskRate: 0.2,
     footprint: 1,
-    maxHp: 180,
-    shortDesc: 'Ballista defense (1×1).',
+    maxHp: 160,
+    shortDesc: 'Light ballista lookout (1×1).',
+  },
+  ballista_tower: {
+    type: 'ballista_tower',
+    name: 'Ballista Tower',
+    latinName: 'Turris Ballistaria',
+    category: 'military',
+    cost: 240,
+    upkeep: 8,
+    workersRequired: 8,
+    desirability: -2,
+    desirabilityRadius: 2,
+    serviceRadius: 10,
+    fireRiskRate: 0,
+    collapseRiskRate: 0.12,
+    footprint: 2,
+    maxHp: 460,
+    shortDesc: 'Heavy wall-mounted ballista & sentinels (2×2 on wall).',
   },
 };
 
@@ -1650,33 +1667,90 @@ export const BUILDING_CATEGORIES: { id: BuildingDef['category']; label: string }
   { id: 'military', label: 'Defense & Legions' },
 ];
 
-export const COHORT_SPECS: Record<
-  CohortType,
-  { name: string; costDenarii: number; weaponsCost: number; maxSoldiers: number; power: number; desc: string }
-> = {
+export interface CohortSpec {
+  name: string;
+  shortTag: string;
+  roleLabel: string;
+  walkerRole: 'legionary' | 'veles' | 'sagittarius' | 'eques';
+  costDenarii: number;
+  weaponsCost: number;
+  maxSoldiers: number;
+  power: number;
+  baseHp: number;
+  baseAttack: number;
+  baseSpeed: number;
+  attackRange: number;
+  attackCooldown: number;
+  projectileKind?: 'arrow' | 'javelin';
+  desc: string;
+}
+
+export const COHORT_SPECS: Record<CohortType, CohortSpec> = {
   hastati: {
     name: 'Hastati Infantry',
+    shortTag: 'INF',
+    roleLabel: 'Heavy Melee',
+    walkerRole: 'legionary',
     costDenarii: 140,
     weaponsCost: 8,
     maxSoldiers: 16,
     power: 18,
-    desc: 'Heavy scutum shield line; excels in Testudo defense.',
+    baseHp: 145,
+    baseAttack: 24,
+    baseSpeed: 1.95,
+    attackRange: 1.25,
+    attackCooldown: 0.9,
+    desc: 'Heavy scutum shield line; highest HP & full 30% Testudo armor.',
+  },
+  velites: {
+    name: 'Velites Javelins',
+    shortTag: 'JAV',
+    roleLabel: 'Javelin · 0 Wpn',
+    walkerRole: 'veles',
+    costDenarii: 85,
+    weaponsCost: 0,
+    maxSoldiers: 16,
+    power: 13,
+    baseHp: 95,
+    baseAttack: 16,
+    baseSpeed: 2.55,
+    attackRange: 3.6,
+    attackCooldown: 1.05,
+    projectileKind: 'javelin',
+    desc: 'Zero-weapons light auxiliaries; hurl mid-range javelins & screen flanks.',
   },
   sagittarii: {
     name: 'Sagittarii Archers',
+    shortTag: 'ARC',
+    roleLabel: 'Long Ranged',
+    walkerRole: 'sagittarius',
     costDenarii: 130,
     weaponsCost: 6,
     maxSoldiers: 16,
     power: 16,
-    desc: 'Ranged volley troops; strong in Siege & Skirmish.',
+    baseHp: 82,
+    baseAttack: 19,
+    baseSpeed: 2.2,
+    attackRange: 5.8,
+    attackCooldown: 0.85,
+    projectileKind: 'arrow',
+    desc: 'Long-range composite bow volleys; kite foes in Skirmish & excel in Siege.',
   },
   equites: {
     name: 'Equites Cavalry',
+    shortTag: 'CAV',
+    roleLabel: 'Shock Cavalry',
+    walkerRole: 'eques',
     costDenarii: 210,
     weaponsCost: 10,
     maxSoldiers: 12,
     power: 24,
-    desc: 'Rapid shock horsemen; devastating in Flanking Maneuvers.',
+    baseHp: 130,
+    baseAttack: 28,
+    baseSpeed: 3.35,
+    attackRange: 1.35,
+    attackCooldown: 0.95,
+    desc: 'Mounted warhorse lancers; 1.5× charge shock & +40% flanking bonus.',
   },
 };
 

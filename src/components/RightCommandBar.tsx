@@ -24,8 +24,8 @@ import {
   Waypoints,
 } from 'lucide-react';
 import type { CameraViewportInfo, DragPreviewSummary } from '../engine/RomanScene';
-import { BUILDINGS, GOD_TEMPLATES } from '../game/catalog';
-import type { BuildingType, GameState, GodId, OverlayMode } from '../game/types';
+import { BUILDINGS, COHORT_SPECS, GOD_TEMPLATES } from '../game/catalog';
+import type { BuildingType, CohortType, GameState, GodId, OverlayMode } from '../game/types';
 import { Minimap } from './Minimap';
 
 export type ActiveTool = BuildingType | 'inspect' | 'demolish' | 'rally' | 'pipette';
@@ -57,7 +57,7 @@ interface RightCommandBarProps {
   selectedTempleGod: GodId;
   dragPreview: DragPreviewSummary | null;
   canUndo: boolean;
-  garrisonCohorts: { id: string; name: string; soldiers: number; maxSoldiers: number }[];
+  garrisonCohorts: { id: string; name: string; type: CohortType; soldiers: number; maxSoldiers: number }[];
   selectedCohortId: string | null;
   onSelectTool: (tool: ActiveTool) => void;
   onSetOverlay: (mode: OverlayMode) => void;
@@ -235,7 +235,7 @@ const BUILD_GROUPS: {
         kind: 'submenu',
         id: 'fortifications',
         label: 'Fortifications',
-        items: [b('wall'), b('gatehouse'), b('watchtower')],
+        items: [b('wall'), b('gatehouse'), b('watchtower'), b('ballista_tower')],
       },
       {
         kind: 'submenu',
@@ -848,7 +848,7 @@ export const RightCommandBar: React.FC<RightCommandBarProps> = ({
                   selectedCohortId === c.id ? 'bg-[#8e2424] text-[#f7ebd4]' : 'text-[#d7cab4]'
                 }`}
               >
-                {c.name} ({c.soldiers})
+                [{COHORT_SPECS[c.type].shortTag}] {c.name} ({c.soldiers})
               </button>
             ))}
           </div>

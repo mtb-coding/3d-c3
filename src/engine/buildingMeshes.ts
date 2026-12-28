@@ -44,6 +44,7 @@ export const AUTHORED_BASE_SIZE: Partial<Record<BuildingType, number>> = {
   chariot_maker: 2,
   triumphal_arch: 2,
   forum: 2,
+  ballista_tower: 2,
 
   // 3×3 Native Buildings
   wheat_farm: 3,
@@ -84,6 +85,7 @@ const NO_SHADOW_APRON_TYPES = new Set<BuildingType>([
   'ruins',
   'roadblock',
   'wall',
+  'ballista_tower',
   'wheat_farm',
   'olive_grove',
   'vineyard',
@@ -172,8 +174,8 @@ export function createBuildingMesh(
     governorRank,
     extra,
   );
-  // House, garden, and plaza handle 1x1 and merged 2x2 natively without extra scaling
-  if (type === 'house' || type === 'garden' || type === 'plaza') {
+  // House, garden, plaza, and wall handle 1x1 and merged 2x2 natively without extra scaling
+  if (type === 'house' || type === 'garden' || type === 'plaza' || type === 'wall') {
     attachBuildingShadowApron(inner, type, mat, size, houseTier);
     return inner;
   }

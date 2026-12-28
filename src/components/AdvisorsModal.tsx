@@ -735,7 +735,12 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                                 className="accent-[#c89d4a]"
                               />
                               <div>
-                                <div className="text-xs font-semibold text-[#f5ebd6]">{c.name}</div>
+                                <div className="text-xs font-semibold text-[#f5ebd6] flex items-center gap-1.5">
+                                  <span className="px-1 py-0 rounded-[2px] bg-[#c89d4a]/25 text-[#f3d48c] font-mono-num text-[9px] font-bold">
+                                    {COHORT_SPECS[c.type].shortTag}
+                                  </span>
+                                  <span>{c.name}</span>
+                                </div>
                                 <div className="text-[11px] font-mono-num text-[#c2b298]">
                                   {COHORT_SPECS[c.type].name} · {c.soldiers}/{c.maxSoldiers} · Morale {Math.round(c.morale)}% · {c.status}
                                 </div>
@@ -785,7 +790,7 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                   {forts.length === 0 ? (
                     <div className="c3-recess rounded-[2px] p-3 text-xs text-[#c2b298]">Build a Legion Fort first.</div>
                   ) : (
-                    (['hastati', 'sagittarii', 'equites'] as CohortType[]).map((ct) => {
+                    (['hastati', 'velites', 'sagittarii', 'equites'] as CohortType[]).map((ct) => {
                       const spec = COHORT_SPECS[ct];
                       const openFort = forts.find(
                         (f) => state.cohorts.filter((c) => c.fortId === f.id).length < 2,
@@ -795,11 +800,22 @@ export const AdvisorsModal: React.FC<AdvisorsModalProps> = ({
                           key={ct}
                           className="c3-recess rounded-[2px] p-2.5 flex items-center justify-between gap-2"
                         >
-                          <div>
-                            <div className="text-xs font-semibold text-[#f5ebd6]">{spec.name}</div>
-                            <div className="text-[11px] font-mono-num text-[#e4bc69]">
-                              {spec.costDenarii} Dn · {spec.weaponsCost} Wpn · Pwr {spec.power}
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-[#f5ebd6] flex items-center gap-1.5 flex-wrap">
+                              <span className="px-1 py-0 rounded-[2px] bg-[#c89d4a]/25 text-[#f3d48c] font-mono-num text-[9px] font-bold">
+                                {spec.shortTag}
+                              </span>
+                              <span>{spec.name}</span>
+                              <span className="text-[10px] font-normal text-[#c2b298]">· {spec.roleLabel}</span>
                             </div>
+                            <div className="text-[11px] font-mono-num text-[#e4bc69]">
+                              {spec.costDenarii} Dn ·{' '}
+                              <span className={spec.weaponsCost === 0 ? 'text-[#7ac479] font-semibold' : ''}>
+                                {spec.weaponsCost === 0 ? '0 Wpn' : `${spec.weaponsCost} Wpn`}
+                              </span>{' '}
+                              · Pwr {spec.power}
+                            </div>
+                            <div className="text-[10px] text-[#b7aa94] leading-snug mt-0.5">{spec.desc}</div>
                           </div>
                           <button
                             type="button"

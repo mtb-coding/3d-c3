@@ -72,6 +72,10 @@ const ALL_ROLES: WalkerRole[] = [
   'tax_collector',
   'priest',
   'legionary',
+  'veles',
+  'sagittarius',
+  'eques',
+  'sentinel',
   'raider',
   'rioter',
   'siege_ram',
@@ -96,8 +100,8 @@ function assertFinitePositions(root: THREE.Object3D, label: string) {
 describe('Procedural 3D walker meshes', () => {
   const mat = createHeadlessPalette();
 
-  it('builds valid non-NaN groups with expected limbs and shadow disc scales for all 25 WalkerRoles', () => {
-    assert.equal(ALL_ROLES.length, 25);
+  it('builds valid non-NaN groups with expected limbs and shadow disc scales for all 29 WalkerRoles', () => {
+    assert.equal(ALL_ROLES.length, 29);
 
     for (const role of ALL_ROLES) {
       const g = createWalkerMesh(role, mat);
@@ -114,6 +118,14 @@ describe('Procedural 3D walker meshes', () => {
         assert.ok(g.getObjectByName('rightArm'), `${role} must include rightArm`);
       }
 
+      if (role === 'eques') {
+        for (const name of ['horseMount', 'horseLegFL', 'horseLegFR', 'horseLegBL', 'horseLegBR', 'horseHead', 'horseTail']) {
+          assert.ok(g.getObjectByName(name), `eques must include ${name}`);
+        }
+        const shadow = g.getObjectByName('contactShadow') as THREE.Mesh;
+        assert.ok(shadow.scale.z >= 1.8, `eques contactShadow scale.z must be >= 1.8, got ${shadow.scale.z}`);
+      }
+
       if (role === 'cart_pusher' || role === 'merchant') {
         assert.ok(g.getObjectByName('walkerCart'), `${role} must include walkerCart`);
         assert.ok(g.getObjectByName('cartWheelL'), `${role} must include cartWheelL`);
@@ -124,6 +136,12 @@ describe('Procedural 3D walker meshes', () => {
         for (const name of ['lionCompanion', 'lionLegFL', 'lionLegFR', 'lionLegBL', 'lionLegBR', 'lionHead', 'lionTail']) {
           assert.ok(g.getObjectByName(name), `lion_tamer must include ${name}`);
         }
+        const lionComp = g.getObjectByName('lionCompanion')!;
+        let lionMeshCount = 0;
+        lionComp.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) lionMeshCount++;
+        });
+        assert.ok(lionMeshCount >= 18, `lion_tamer lionCompanion must be sculpted (>=18 meshes, got ${lionMeshCount})`);
       }
 
       if (role === 'schoolchild') {
@@ -152,6 +170,7 @@ describe('Procedural 3D walker meshes', () => {
 
       if (
         role === 'siege_ram' ||
+        role === 'eques' ||
         role === 'cart_pusher' ||
         role === 'merchant' ||
         role === 'lion_tamer' ||

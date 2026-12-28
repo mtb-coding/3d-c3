@@ -59,9 +59,9 @@ function createHeadlessPalette(): MaterialPalette {
 describe('Spatial chunk mesh optimizer', () => {
   const mat = createHeadlessPalette();
 
-  it('extracts static geometry buckets cleanly for all 63 building types', () => {
+  it('extracts static geometry buckets cleanly for all 64 building types', () => {
     const types = Object.keys(BUILDINGS) as BuildingType[];
-    assert.equal(types.length, 63);
+    assert.equal(types.length, 64);
 
     for (const type of types) {
       const fp = BUILDINGS[type].footprint ?? 1;

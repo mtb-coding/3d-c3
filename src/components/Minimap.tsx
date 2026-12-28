@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import type { CameraViewportInfo } from '../engine/RomanScene';
+import { isCohortSoldierRole } from '../game/simulation';
 import type { GameState } from '../game/types';
 
 interface MinimapProps {
@@ -66,6 +67,7 @@ function getBuildingFill(
     case 'wall':
     case 'gatehouse':
     case 'watchtower':
+    case 'ballista_tower':
     case 'fort':
       return '#b3aa9c';
     case 'reservoir':
@@ -218,9 +220,13 @@ export const Minimap: React.FC<MinimapProps> = ({ state, viewport, onPanTo }) =>
       } else if (wk.role === 'rioter') {
         ctx.fillStyle = '#ff9924';
         ctx.fillRect(wk.x * cellW - 1, wk.z * cellH - 1, 3, 3);
-      } else if (wk.role === 'legionary') {
+      } else if (isCohortSoldierRole(wk.role) || wk.role === 'sentinel') {
         ctx.fillStyle = '#ffe47a';
-        ctx.fillRect(wk.x * cellW - 1, wk.z * cellH - 1, 2.5, 2.5);
+        if (wk.role === 'eques') {
+          ctx.fillRect(wk.x * cellW - 1.5, wk.z * cellH - 1.5, 3, 3);
+        } else {
+          ctx.fillRect(wk.x * cellW - 1, wk.z * cellH - 1, 2.5, 2.5);
+        }
       }
     }
 

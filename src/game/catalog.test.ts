@@ -17,9 +17,9 @@ import { FIREPROOF_BUILDINGS } from './simulation';
 import type { BuildingType, ResourceId } from './types';
 
 describe('Game catalog invariants', () => {
-  it('defines valid catalog entries for all 63 BuildingTypes and aligns FIREPROOF_BUILDINGS with fireRiskRate === 0', () => {
+  it('defines valid catalog entries for all 64 BuildingTypes and aligns FIREPROOF_BUILDINGS with fireRiskRate === 0', () => {
     const keys = Object.keys(BUILDINGS) as BuildingType[];
-    assert.equal(keys.length, 63);
+    assert.equal(keys.length, 64);
     const validCategories = new Set(BUILDING_CATEGORIES.map((c) => c.id));
 
     for (const type of keys) {
@@ -34,6 +34,12 @@ describe('Game catalog invariants', () => {
       }
     }
     assert.equal(BUILDINGS.gatehouse.fireRiskRate, 0, 'gatehouse must have fireRiskRate === 0');
+    assert.equal(BUILDINGS.ballista_tower.fireRiskRate, 0, 'ballista_tower must have fireRiskRate === 0');
+    assert.equal(BUILDINGS.ballista_tower.footprint, 2, 'ballista_tower must have footprint 2');
+    assert.ok(
+      BUILDINGS.watchtower.cost < BUILDINGS.ballista_tower.cost,
+      '1×1 watchtower must cost less than 2×2 ballista_tower',
+    );
     assert.equal(BUILDINGS.granary.storageCapacity, 240, 'granary storageCapacity must be 240');
     assert.equal(BUILDINGS.warehouse.storageCapacity, 270, 'warehouse storageCapacity must be 270');
   });

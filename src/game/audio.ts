@@ -107,6 +107,7 @@ export function getBuildingAmbienceVoice(b: BuildingEntity): BuildingAmbienceVoi
     case 'fort':
     case 'barracks':
     case 'prefecture':
+    case 'ballista_tower':
       return 'fort';
     case 'market':
     case 'forum':

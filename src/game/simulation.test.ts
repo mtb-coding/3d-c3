@@ -6155,8 +6155,429 @@ test('Market walkers avoid single-tile oscillation, partial-staffing empty buyer
   }
 });
 
+test('Cohort variety: zero-weapons velites, distinct roles/stats, arrows/javelins, cavalry charge/flank, save round-trip', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 20000;
+  const rz = s.entryPoint.z;
+  clearGrassPatch(s, 14, rz - 12, 24, 12);
 
+  const fortA = placeBuilding(s, 'fort', 16, rz - 6).building!;
+  const fortB = placeBuilding(s, 'fort', 22, rz - 6).building!;
+  const fortC = placeBuilding(s, 'fort', 28, rz - 6).building!;
 
+  // Velites recruit cleanly with 0 weapons in storage (each fort starts with 1 starter hastati cohort)
+  s.stockpile.weapons = 0;
+  const vRes = recruitCohort(s, fortA.id, 'velites');
+  assert.equal(vRes.ok, true, 'Velites must recruit with 0 weapons');
+  const velRec = s.cohorts.find((c) => c.type === 'velites')!;
+  assert.equal(velRec.formation, 'skirmish', 'Velites should default to skirmish formation');
 
+  // Armed cohorts require weapons
+  assert.equal(recruitCohort(s, fortB.id, 'hastati').ok, false, 'Hastati must require weapons');
 
+  s.stockpile.weapons = 30;
+  assert.equal(recruitCohort(s, fortB.id, 'sagittarii').ok, true);
+  assert.equal(recruitCohort(s, fortC.id, 'equites').ok, true);
 
+  stepSimulation(s, 0.05);
+
+  const velW = s.walkers.find((w) => w.role === 'veles')!;
+  const hasW = s.walkers.find((w) => w.role === 'legionary')!;
+  const sagW = s.walkers.find((w) => w.role === 'sagittarius')!;
+  const equW = s.walkers.find((w) => w.role === 'eques')!;
+  assert.ok(velW && hasW && sagW && equW, 'All 4 cohort types must spawn distinct walker roles');
+  assert.ok(hasW.maxHp > equW.maxHp && equW.maxHp > velW.maxHp && velW.maxHp > sagW.maxHp, 'Cohort base HP hierarchy must be hastati > equites > velites > sagittarii');
+  assert.ok(equW.speed > hasW.speed, 'Equites must move faster than Hastati');
+
+  // Ranged archery test: sagittarii fires arrow projectile from ~5 tiles
+  const archState = createInitialGameState('tarraco');
+  archState.screen = 'playing';
+  archState.denarii = 20000;
+  clearGrassPatch(archState, 14, 14, 16, 16);
+  archState.stockpile.weapons = 20;
+  const f1 = placeBuilding(archState, 'fort', 16, 16).building!;
+  recruitCohort(archState, f1.id, 'sagittarii');
+  const sagCoh = archState.cohorts.find((c) => c.type === 'sagittarii')!;
+  archState.walkers.push(
+    {
+      id: 'sag_rng',
+      role: 'sagittarius',
+      x: 20,
+      z: 20,
+      prevX: 20,
+      prevZ: 20,
+      targetX: 20,
+      targetZ: 20,
+      speed: 2.2,
+      hp: 97,
+      maxHp: 97,
+      attack: 20,
+      attackCooldown: 0,
+      homeBuildingId: f1.id,
+      cohortId: sagCoh.id,
+      stepsRemaining: 24,
+      state: 'roaming',
+      thought: '',
+    },
+    {
+      id: 'raid_far',
+      role: 'raider',
+      x: 25,
+      z: 20,
+      prevX: 25,
+      prevZ: 20,
+      targetX: 25,
+      targetZ: 20,
+      speed: 0,
+      hp: 200,
+      maxHp: 200,
+      attack: 10,
+      attackCooldown: 5,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+  );
+  stepSimulation(archState, 0.05);
+  const arrowProj = archState.combatProjectiles.find((p) => p.kind === 'arrow');
+  assert.ok(arrowProj, 'Sagittarii must fire a visible arrow projectile from ~5 tiles');
+  const raidFar = archState.walkers.find((w) => w.id === 'raid_far')!;
+  assert.ok(raidFar.hp < 200, 'Arrow shot must damage the distant raider');
+  const sagRng = archState.walkers.find((w) => w.id === 'sag_rng')!;
+  assert.ok(Math.abs(sagRng.x - 20) < 0.01, 'Sagittarii must shoot from range without closing to melee');
+
+  // Ranged javelin test: velites throws javelin projectile from ~3 tiles
+  const velCohFort = placeBuilding(archState, 'fort', 24, 24).building!;
+  recruitCohort(archState, velCohFort.id, 'velites');
+  const velCoh = archState.cohorts.find((c) => c.type === 'velites')!;
+  archState.walkers.push(
+    {
+      id: 'vel_rng',
+      role: 'veles',
+      x: 20,
+      z: 28,
+      prevX: 20,
+      prevZ: 28,
+      targetX: 20,
+      targetZ: 28,
+      speed: 2.55,
+      hp: 110,
+      maxHp: 110,
+      attack: 16,
+      attackCooldown: 0,
+      homeBuildingId: velCohFort.id,
+      cohortId: velCoh.id,
+      stepsRemaining: 24,
+      state: 'roaming',
+      thought: '',
+    },
+    {
+      id: 'raid_mid',
+      role: 'raider',
+      x: 23,
+      z: 28,
+      prevX: 23,
+      prevZ: 28,
+      targetX: 23,
+      targetZ: 28,
+      speed: 0,
+      hp: 200,
+      maxHp: 200,
+      attack: 10,
+      attackCooldown: 5,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+  );
+  stepSimulation(archState, 0.05);
+  assert.ok(archState.combatProjectiles.some((p) => p.kind === 'javelin'), 'Velites must throw a visible javelin projectile from ~3 tiles');
+  assert.ok(archState.walkers.find((w) => w.id === 'raid_mid')!.hp < 200, 'Javelin throw must damage the raider');
+
+  // Equites charge shock (1.5x) and flanking (+40%) test
+  const cavState = createInitialGameState('tarraco');
+  cavState.screen = 'playing';
+  cavState.denarii = 20000;
+  clearGrassPatch(cavState, 14, 14, 16, 16);
+  cavState.stockpile.weapons = 20;
+  const cf = placeBuilding(cavState, 'fort', 16, 16).building!;
+  recruitCohort(cavState, cf.id, 'equites');
+  const eqCoh = cavState.cohorts.find((c) => c.type === 'equites')!;
+  setCohortFormation(cavState, eqCoh.id, 'testudo'); // isolate charge & flank multipliers from wedge
+  cavState.walkers.push(
+    {
+      id: 'eq_chg',
+      role: 'eques',
+      x: 20,
+      z: 20,
+      prevX: 20,
+      prevZ: 20,
+      targetX: 20,
+      targetZ: 20,
+      speed: 3.35,
+      hp: 145,
+      maxHp: 145,
+      attack: 20,
+      attackCooldown: 0,
+      chargeReady: 2.5,
+      homeBuildingId: cf.id,
+      cohortId: eqCoh.id,
+      stepsRemaining: 24,
+      state: 'fighting',
+      thought: '',
+    },
+    {
+      id: 'ally_flank',
+      role: 'prefect',
+      x: 21.8,
+      z: 20,
+      prevX: 21.8,
+      prevZ: 20,
+      targetX: 21.8,
+      targetZ: 20,
+      speed: 0,
+      hp: 100,
+      maxHp: 100,
+      attack: 0,
+      attackCooldown: 5,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+    {
+      id: 'raid_cav',
+      role: 'raider',
+      x: 21,
+      z: 20,
+      prevX: 21,
+      prevZ: 20,
+      targetX: 21,
+      targetZ: 20,
+      speed: 0,
+      hp: 200,
+      maxHp: 200,
+      attack: 10,
+      attackCooldown: 5,
+      homeBuildingId: null,
+      stepsRemaining: 20,
+      state: 'roaming',
+      thought: '',
+    },
+  );
+  stepSimulation(cavState, 0.05);
+  const raidCav = cavState.walkers.find((w) => w.id === 'raid_cav')!;
+  // 20 * 1.4 (flank) * 1.5 (charge) = 42 damage -> 200 - 42 = 158
+  assert.equal(raidCav.hp, 158, 'Equites charge (1.5x) + flanking (1.4x) must deal 42 damage on 20 base attack');
+  assert.equal(cavState.walkers.find((w) => w.id === 'eq_chg')!.chargeReady, 0, 'Charge shock must reset after impact');
+
+  // Save/load round-trip preserves all 4 cohort types, walker roles, and projectile kind
+  const { json } = exportSaveFileJson(archState, 'cohort-variety');
+  const loaded = importSaveFileJson(json)!;
+  assert.ok(loaded, 'Save round-trip must succeed');
+  assert.ok(loaded.cohorts.some((c) => c.type === 'sagittarii'));
+  assert.ok(loaded.cohorts.some((c) => c.type === 'velites'));
+  assert.ok(loaded.walkers.some((w) => w.role === 'sagittarius'));
+  assert.ok(loaded.walkers.some((w) => w.role === 'veles'));
+  assert.ok(loaded.combatProjectiles.some((p) => p.kind === 'arrow'));
+  assert.ok(loaded.combatProjectiles.some((p) => p.kind === 'javelin'));
+});
+
+test('2×2 Thick Walls auto-merge, support wall-mounted 2×2 Ballista Towers with stronger heavy bolts, and deploy patrolling Wall Sentinels', () => {
+  const s = createInitialGameState('tarraco');
+  s.screen = 'playing';
+  s.denarii = 50000;
+  const ez = s.entryPoint.z;
+  clearGrassPatch(s, 14, ez - 10, 20, 10);
+
+  // 1. Place 4 adjacent 1×1 walls -> auto-merge into 1 size=2 Thick Wall (maxHp 620)
+  const wx = 18;
+  const wz = ez - 4;
+  assert.equal(placeBuilding(s, 'wall', wx, wz).ok, true);
+  assert.equal(placeBuilding(s, 'wall', wx + 1, wz).ok, true);
+  assert.equal(placeBuilding(s, 'wall', wx, wz + 1).ok, true);
+  assert.equal(placeBuilding(s, 'wall', wx + 1, wz + 1).ok, true);
+  const thickId = s.tiles[tileIndex(wx, wz, s.gridSize)].buildingId!;
+  const thickWall = s.buildings.find((b) => b.id === thickId)!;
+  assert.equal(thickWall.type, 'wall');
+  assert.equal(thickWall.size, 2);
+  assert.equal(thickWall.maxHp, 620);
+  assert.equal(s.tiles[tileIndex(wx + 1, wz + 1, s.gridSize)].buildingId, thickId);
+
+  // Demolishing a 2×2 Thick Wall refunds 4× the single-wall refund
+  const denBeforeDemo = s.denarii;
+  const demo = demolishTile(s, wx, wz);
+  assert.equal(demo.ok, true);
+  const expectedWallRefund = Math.round(BUILDINGS.wall.cost * 0.4 * 4);
+  assert.equal(demo.refund, expectedWallRefund, 'Thick Wall demolish must refund 4× wall refund');
+  assert.equal(s.denarii - denBeforeDemo, expectedWallRefund);
+  assert.equal(s.tiles[tileIndex(wx, wz, s.gridSize)].buildingId, null);
+
+  // 2. Ballista Tower placement rules: fails on bare grass, succeeds on 2×2 wall AND 2×3 wall (splitting leftovers)
+  assert.equal(canPlaceBuilding(s, 'ballista_tower', wx, wz).ok, false, 'Cannot place ballista_tower on bare grass');
+
+  // Build a 2×3 wall strip (wx..wx+2, wz..wz+1)
+  for (let dx = 0; dx < 3; dx++) {
+    assert.equal(placeBuilding(s, 'wall', wx + dx, wz).ok, true);
+    assert.equal(placeBuilding(s, 'wall', wx + dx, wz + 1).ok, true);
+  }
+  assert.equal(canPlaceBuilding(s, 'ballista_tower', wx, wz).ok, true);
+  const towerRes = placeBuilding(s, 'ballista_tower', wx, wz);
+  assert.equal(towerRes.ok, true);
+  const tower = towerRes.building!;
+  assert.equal(tower.size, 2);
+  // Leftover column at wx+2 must stay intact as wall tiles
+  const remTop = s.buildings.find((b) => b.id === s.tiles[tileIndex(wx + 2, wz, s.gridSize)].buildingId);
+  const remBot = s.buildings.find((b) => b.id === s.tiles[tileIndex(wx + 2, wz + 1, s.gridSize)].buildingId);
+  assert.equal(remTop?.type, 'wall');
+  assert.equal(remBot?.type, 'wall');
+
+  // Place a connected 1×1 gatehouse south of the leftover wall for patrol reachability
+  placeBuilding(s, 'wall', wx + 3, wz);
+
+  // 3. Standalone 1×1 watchtower for side-by-side bolt/range/damage comparison
+  const wt = placeBuilding(s, 'watchtower', 26, wz - 3).building!;
+  wt.hasLaborAccess = true;
+  wt.laborAccessTimer = 120;
+  wt.workers = BUILDINGS.watchtower.workersRequired;
+  wt.walkerCooldown = 0;
+
+  tower.hasLaborAccess = true;
+  tower.laborAccessTimer = 120;
+  tower.workers = BUILDINGS.ballista_tower.workersRequired; // 8 -> 2 sentinels
+  tower.walkerCooldown = 0;
+
+  // 4. Raider at ~8.5 tiles from ballista_tower center (18.5, wz+0.5) -> out of watchtower range (6.2)
+  const farRaiderX = tower.x + 0.5;
+  const farRaiderZ = tower.z + 0.5 - 8.5; // wait: check ez-4-8.5 is in bounds (ez ~ 24-30 on tarraco)
+  s.walkers.push({
+    id: 'raider_far',
+    role: 'raider',
+    x: farRaiderX,
+    z: Math.max(2, farRaiderZ),
+    prevX: farRaiderX,
+    prevZ: Math.max(2, farRaiderZ),
+    targetX: farRaiderX,
+    targetZ: Math.max(2, farRaiderZ),
+    speed: 0,
+    hp: 200,
+    maxHp: 200,
+    attack: 10,
+    attackCooldown: 5,
+    homeBuildingId: null,
+    stepsRemaining: 20,
+    state: 'roaming',
+    thought: '',
+  });
+  stepSimulation(s, 0.05);
+  const farRaider = s.walkers.find((w) => w.id === 'raider_far')!;
+  assert.equal(farRaider.hp, 156, '2×2 Ballista Tower must deal 44 damage at ~8.5 tiles');
+  assert.ok(tower.ballistaYaw !== undefined, 'Ballista Tower must aim ballistaYaw toward its target');
+  assert.ok(
+    s.combatProjectiles.some((p) => p.kind === 'heavy_ballista'),
+    '2×2 Ballista Tower must fire heavy_ballista bolts',
+  );
+
+  // Also test 1×1 watchtower deals 20 damage with light 'ballista' bolt within 6.2 tiles
+  s.combatProjectiles = [];
+  tower.walkerCooldown = 5;
+  s.walkers.push({
+    id: 'raider_wt',
+    role: 'raider',
+    x: wt.x + 4.0,
+    z: wt.z,
+    prevX: wt.x + 4.0,
+    prevZ: wt.z,
+    targetX: wt.x + 4.0,
+    targetZ: wt.z,
+    speed: 0,
+    hp: 100,
+    maxHp: 100,
+    attack: 10,
+    attackCooldown: 5,
+    homeBuildingId: null,
+    stepsRemaining: 20,
+    state: 'roaming',
+    thought: '',
+  });
+  stepSimulation(s, 0.05);
+  assert.equal(s.walkers.find((w) => w.id === 'raider_wt')!.hp, 80, '1×1 Watchtower must deal 20 damage');
+  assert.ok(
+    s.combatProjectiles.some((p) => p.kind === 'ballista'),
+    '1×1 Watchtower must fire light ballista bolts',
+  );
+
+  // 5. Sentinel deployment scales with staffing (2 at workers=8, trimmed to 1 at workers=4) & throws elevated javelins
+  // Note: clear raiders first so sentinels stay spawned cleanly
+  s.walkers = s.walkers.filter((w) => w.role !== 'raider');
+  tower.workers = 8;
+  tower.hasLaborAccess = true;
+  tower.laborAccessTimer = 120;
+  stepSimulation(s, 0.05);
+  stepSimulation(s, 0.05);
+  const sentinelsFull = s.walkers.filter((w) => w.role === 'sentinel' && w.homeBuildingId === tower.id && !w.koTimer);
+  assert.equal(sentinelsFull.length, 2, 'Ballista Tower with >=6 workers must deploy 2 sentinels');
+
+  // Drop staffing to 4 -> trims back to 1 sentinel
+  tower.workers = 4;
+  stepSimulation(s, 0.05);
+  const sentinelsHalf = s.walkers.filter((w) => w.role === 'sentinel' && w.homeBuildingId === tower.id && !w.koTimer);
+  assert.equal(sentinelsHalf.length, 1, 'Ballista Tower with 2..5 workers must keep 1 sentinel');
+
+  // Sentinel patrolling connected rampart tiles throws elevated javelin at raider within 5.2 tiles
+  const activeSent = sentinelsHalf[0];
+  activeSent.attackCooldown = 0;
+  s.combatProjectiles = [];
+  s.walkers.push({
+    id: 'raider_near',
+    role: 'raider',
+    x: activeSent.x,
+    z: activeSent.z + 3.5,
+    prevX: activeSent.x,
+    prevZ: activeSent.z + 3.5,
+    targetX: activeSent.x,
+    targetZ: activeSent.z + 3.5,
+    speed: 0,
+    hp: 100,
+    maxHp: 100,
+    attack: 10,
+    attackCooldown: 5,
+    homeBuildingId: null,
+    stepsRemaining: 20,
+    state: 'roaming',
+    thought: '',
+  });
+  stepSimulation(s, 0.05);
+  const elevatedJav = s.combatProjectiles.find((p) => p.kind === 'javelin');
+  assert.ok(elevatedJav && (elevatedJav.fromYOffset ?? 0) > 2, 'Sentinel must throw elevated javelin (fromYOffset > 2)');
+  assert.equal(s.walkers.find((w) => w.id === 'raider_near')!.hp, 86, 'Sentinel javelin must deal 14 damage');
+
+  // 6. Raiders are blocked by Ballista Tower and attack it like a wall
+  assert.equal(placeBuilding(s, 'house', tower.x, ez - 1).ok, true);
+  tower.walkerCooldown = 5;
+  wt.walkerCooldown = 5;
+  const towerHpBefore = tower.hp;
+  const wallBreaker = s.walkers.find((w) => w.id === 'raider_near')!;
+  wallBreaker.x = tower.x;
+  wallBreaker.z = tower.z - 1;
+  wallBreaker.attackCooldown = 0;
+  wallBreaker.speed = 2;
+  stepSimulation(s, 0.05);
+  assert.ok(tower.hp < towerHpBefore && wallBreaker.state === 'fighting', 'Raiders must be blocked by Ballista Tower');
+
+  // 7. Demolishing Ballista Tower removes its home sentinels and restores intact 2×2 Thick Wall
+  const demoTower = demolishTile(s, tower.x, tower.z);
+  assert.equal(demoTower.ok, true);
+  assert.equal(
+    s.walkers.filter((w) => w.role === 'sentinel' && w.homeBuildingId === tower.id).length,
+    0,
+    'Demolishing Ballista Tower must remove its home sentinels',
+  );
+  const restored = s.buildings.find((b) => b.id === s.tiles[tileIndex(tower.x, tower.z, s.gridSize)].buildingId)!;
+  assert.equal(restored.type, 'wall');
+  assert.equal(restored.size, 2);
+  assert.equal(restored.maxHp, 620);
+});

@@ -322,3 +322,34 @@ export function sampleOffsetWalkableElevation(
   }
   return y;
 }
+
+export const WALL_RAMPART_Y = 1.88;
+export const GATEHOUSE_RAMPART_Y = 1.98;
+
+/**
+ * Returns the exact rampart deck Y for a Wall Sentinel at continuous grid coordinates (wx, wz).
+ * Stands atop walls, 2×2 ballista_tower terraces, and gatehouse parapet bridges.
+ */
+export function sampleRampartElevation(
+  state: GameState,
+  wx: number,
+  wz: number,
+  byIdArg?: Map<string, BuildingEntity>,
+): number {
+  const n = state.gridSize;
+  const gx = Math.max(0, Math.min(n - 1, Math.round(wx)));
+  const gz = Math.max(0, Math.min(n - 1, Math.round(wz)));
+  const tile = state.tiles[tileIndex(gx, gz, n)];
+  if (!tile) return 0.09;
+  const byId = byIdArg ?? new Map(state.buildings.map((b) => [b.id, b]));
+  const b = tile.buildingId ? byId.get(tile.buildingId) : null;
+  const groundY = Math.max(0, tile.elevation ?? 0);
+  if (b && (b.type === 'wall' || b.type === 'ballista_tower')) {
+    return groundY + WALL_RAMPART_Y;
+  }
+  if (b && b.type === 'gatehouse') {
+    return groundY + GATEHOUSE_RAMPART_Y;
+  }
+  return sampleWalkableElevation(state, wx, wz, byId);
+}
+

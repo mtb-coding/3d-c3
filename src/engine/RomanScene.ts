@@ -23,7 +23,9 @@ import {
   getBridgeSpanAxis,
   getRoadBridgeRampInfo,
   sampleOffsetWalkableElevation,
+  sampleRampartElevation,
   sampleWalkableElevation,
+  WALL_RAMPART_Y,
 } from './bridgeElevation';
 import { createAlertBeacon, createBuildingMesh, createFireIndicator, createShipMesh } from './buildingMeshes';
 import { createMaterialPalette, type MaterialPalette } from './materials';
@@ -216,7 +218,12 @@ const ROAD_CONNECT_SET: ReadonlySet<BuildingType> = new Set([
   'gatehouse',
   'roadblock',
 ]);
-const WALL_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['wall', 'gatehouse', 'watchtower']);
+const WALL_CONNECT_SET: ReadonlySet<BuildingType> = new Set([
+  'wall',
+  'gatehouse',
+  'watchtower',
+  'ballista_tower',
+]);
 export const AQUEDUCT_CONNECT_SET: ReadonlySet<BuildingType> = new Set(['aqueduct', 'reservoir']);
 
 const AQUEDUCT_LINK_SET: ReadonlySet<BuildingType> = new Set(['aqueduct', 'reservoir']);
@@ -251,14 +258,36 @@ export function computeConnMask(state: GameState, b: BuildingEntity, byId: Map<s
     return getBridgeSpanAxis(state, b, byId) === 'EW' ? 10 : 5;
   }
 
+  // 2×2 Thick Wall Bastion & 2×2 Ballista Tower: 8-bit perimeter mask (bits 0..1 N, 2..3 E, 4..5 S, 6..7 W)
+  const sz = b.size ?? BUILDINGS[b.type].footprint ?? 1;
+  if ((b.type === 'wall' || b.type === 'ballista_tower') && sz === 2) {
+    const hasWallAt = (nx: number, nz: number): boolean => {
+      if (!inBounds(nx, nz, state.gridSize)) return false;
+      const bid = state.tiles[tileIndex(nx, nz, state.gridSize)].buildingId;
+      if (!bid) return false;
+      const nb = byId.get(bid);
+      return Boolean(nb && WALL_CONNECT_SET.has(nb.type));
+    };
+    let mask = 0;
+    if (hasWallAt(b.x, b.z - 1)) mask |= 1; // NW
+    if (hasWallAt(b.x + 1, b.z - 1)) mask |= 2; // NE
+    if (hasWallAt(b.x + 2, b.z)) mask |= 4; // EN
+    if (hasWallAt(b.x + 2, b.z + 1)) mask |= 8; // ES
+    if (hasWallAt(b.x, b.z + 2)) mask |= 16; // SW
+    if (hasWallAt(b.x + 1, b.z + 2)) mask |= 32; // SE
+    if (hasWallAt(b.x - 1, b.z)) mask |= 64; // WN
+    if (hasWallAt(b.x - 1, b.z + 1)) mask |= 128; // WS
+    return mask;
+  }
+
   // 3x3 Reservoir: 12-bit sluice mask (bits 0..2 N, 3..5 E, 6..8 S, 9..11 W)
   if (b.type === 'reservoir') {
-    const sz = b.size ?? 3;
+    const rSz = b.size ?? 3;
     let mask = 0;
-    for (let i = 0; i < sz; i++) {
+    for (let i = 0; i < rSz; i++) {
       if (hasAqueductLinkAt(state, b.x + i, b.z - 1, byId)) mask |= 1 << i;
-      if (hasAqueductLinkAt(state, b.x + sz, b.z + i, byId)) mask |= 1 << (3 + i);
-      if (hasAqueductLinkAt(state, b.x + i, b.z + sz, byId)) mask |= 1 << (6 + i);
+      if (hasAqueductLinkAt(state, b.x + rSz, b.z + i, byId)) mask |= 1 << (3 + i);
+      if (hasAqueductLinkAt(state, b.x + i, b.z + rSz, byId)) mask |= 1 << (6 + i);
       if (hasAqueductLinkAt(state, b.x - 1, b.z + i, byId)) mask |= 1 << (9 + i);
     }
     return mask;
@@ -357,10 +386,19 @@ export class RomanSceneController {
         venueShow: THREE.Object3D | null;
         venueActors: { obj: THREE.Object3D; armL: THREE.Object3D | null; armR: THREE.Object3D | null }[];
         venueGladiators: { obj: THREE.Object3D; weapon: THREE.Object3D | null; armR: THREE.Object3D | null }[];
-        venueLions: THREE.Object3D[];
+        venueLions: {
+          obj: THREE.Object3D;
+          legFL: THREE.Object3D | null;
+          legFR: THREE.Object3D | null;
+          legBL: THREE.Object3D | null;
+          legBR: THREE.Object3D | null;
+          head: THREE.Object3D | null;
+          tail: THREE.Object3D | null;
+        }[];
         venueChariots: THREE.Object3D[];
         venueCrowd: THREE.Object3D[];
         roadblockArms: THREE.Object3D[];
+        ballistaTurret: THREE.Object3D | null;
       };
       type: BuildingType;
       x: number;
@@ -403,6 +441,13 @@ export class RomanSceneController {
       walkerCart: THREE.Object3D | null;
       cartWheelL: THREE.Object3D | null;
       cartWheelR: THREE.Object3D | null;
+      horseMount: THREE.Object3D | null;
+      horseLegFL: THREE.Object3D | null;
+      horseLegFR: THREE.Object3D | null;
+      horseLegBL: THREE.Object3D | null;
+      horseLegBR: THREE.Object3D | null;
+      horseHead: THREE.Object3D | null;
+      horseTail: THREE.Object3D | null;
       lionCompanion: THREE.Object3D | null;
       lionLegFL: THREE.Object3D | null;
       lionLegFR: THREE.Object3D | null;
@@ -426,11 +471,13 @@ export class RomanSceneController {
     string,
     {
       group: THREE.Group;
+      body: THREE.Object3D | null;
       legFL: THREE.Object3D | null;
       legFR: THREE.Object3D | null;
       legBL: THREE.Object3D | null;
       legBR: THREE.Object3D | null;
       head: THREE.Object3D | null;
+      tail: THREE.Object3D | null;
     }
   >();
   private shipMeshes = new Map<string, THREE.Group>();
@@ -449,8 +496,14 @@ export class RomanSceneController {
   private lastViewportCz = -1;
   private lastViewportSpan = -1;
   private boltGeo: THREE.CylinderGeometry;
+  private heavyBoltGeo: THREE.CylinderGeometry;
+  private arrowGeo: THREE.CylinderGeometry;
+  private javelinGeo: THREE.CylinderGeometry;
   private paletteMaterials = new Set<THREE.Material>();
   private boltMat: THREE.MeshBasicMaterial;
+  private heavyBoltMat: THREE.MeshBasicMaterial;
+  private arrowMat: THREE.MeshBasicMaterial;
+  private javelinMat: THREE.MeshBasicMaterial;
   private terrainGroup: THREE.Group;
   private staticPropsGroup: THREE.Group | null = null;
   private propsGroup: THREE.Group | null = null;
@@ -588,6 +641,15 @@ export class RomanSceneController {
     this.boltGeo = new THREE.CylinderGeometry(0.035, 0.055, 0.95, 5);
     this.boltGeo.rotateX(Math.PI / 2);
     this.boltMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
+    this.heavyBoltGeo = new THREE.CylinderGeometry(0.05, 0.075, 1.35, 6);
+    this.heavyBoltGeo.rotateX(Math.PI / 2);
+    this.heavyBoltMat = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+    this.arrowGeo = new THREE.CylinderGeometry(0.015, 0.022, 0.62, 5);
+    this.arrowGeo.rotateX(Math.PI / 2);
+    this.arrowMat = new THREE.MeshBasicMaterial({ color: 0xf4dfba });
+    this.javelinGeo = new THREE.CylinderGeometry(0.022, 0.03, 0.86, 5);
+    this.javelinGeo.rotateX(Math.PI / 2);
+    this.javelinMat = new THREE.MeshBasicMaterial({ color: 0xd0a26a });
 
     this.walkerDetailGroup = new THREE.Group();
     this.scene.add(this.walkerDetailGroup);
@@ -2487,6 +2549,7 @@ export class RomanSceneController {
           b.type === 'gatehouse' ||
           b.type === 'roadblock' ||
           b.type === 'wall' ||
+          b.type === 'ballista_tower' ||
           b.type === 'aqueduct' ||
           b.type === 'reservoir' ||
           isBridge;
@@ -2504,7 +2567,15 @@ export class RomanSceneController {
         let venueShow: THREE.Object3D | null = null;
         let venueActors: { obj: THREE.Object3D; armL: THREE.Object3D | null; armR: THREE.Object3D | null }[] = [];
         let venueGladiators: { obj: THREE.Object3D; weapon: THREE.Object3D | null; armR: THREE.Object3D | null }[] = [];
-        let venueLions: THREE.Object3D[] = [];
+        let venueLions: {
+          obj: THREE.Object3D;
+          legFL: THREE.Object3D | null;
+          legFR: THREE.Object3D | null;
+          legBL: THREE.Object3D | null;
+          legBR: THREE.Object3D | null;
+          head: THREE.Object3D | null;
+          tail: THREE.Object3D | null;
+        }[] = [];
         let venueChariots: THREE.Object3D[] = [];
         let venueCrowd: THREE.Object3D[] = [];
 
@@ -2531,7 +2602,17 @@ export class RomanSceneController {
               }));
             }
             const lionsGroup = venueShow.getObjectByName('venueLions');
-            if (lionsGroup) venueLions = lionsGroup.children.slice();
+            if (lionsGroup) {
+              venueLions = lionsGroup.children.map((obj) => ({
+                obj,
+                legFL: obj.getObjectByName('lionLegFL') ?? null,
+                legFR: obj.getObjectByName('lionLegFR') ?? null,
+                legBL: obj.getObjectByName('lionLegBL') ?? null,
+                legBR: obj.getObjectByName('lionLegBR') ?? null,
+                head: obj.getObjectByName('lionHead') ?? null,
+                tail: obj.getObjectByName('lionTail') ?? null,
+              }));
+            }
             const chariotsGroup = venueShow.getObjectByName('venueChariots');
             if (chariotsGroup) venueChariots = chariotsGroup.children.slice();
             const crowdGroup = venueShow.getObjectByName('venueCrowd');
@@ -2575,6 +2656,7 @@ export class RomanSceneController {
           venueChariots,
           venueCrowd,
           roadblockArms,
+          ballistaTurret: dynamicGroup?.getObjectByName('ballistaTurret') ?? null,
         };
 
         let chunk = this.staticChunks.get(chunkKey);
@@ -2732,7 +2814,10 @@ export class RomanSceneController {
       for (let i = 0; i < count; i++) {
         const w = state.walkers[i];
         const pos = gridToWorld(w.x, w.z, state.gridSize);
-        const wy = sampleWalkableElevation(state, w.x, w.z, byId);
+        const wy =
+          w.role === 'sentinel'
+            ? sampleRampartElevation(state, w.x, w.z, byId)
+            : sampleWalkableElevation(state, w.x, w.z, byId);
         const scale =
           (w.koTimer !== undefined ? 0.5 + Math.max(0, w.koTimer / 0.45) * 0.5 : 1) *
           (w.role === 'schoolchild' ? 0.68 : 1);
@@ -2822,6 +2907,13 @@ export class RomanSceneController {
           walkerCart: body?.getObjectByName('walkerCart') ?? null,
           cartWheelL: body?.getObjectByName('cartWheelL') ?? null,
           cartWheelR: body?.getObjectByName('cartWheelR') ?? null,
+          horseMount: body?.getObjectByName('horseMount') ?? null,
+          horseLegFL: body?.getObjectByName('horseLegFL') ?? null,
+          horseLegFR: body?.getObjectByName('horseLegFR') ?? null,
+          horseLegBL: body?.getObjectByName('horseLegBL') ?? null,
+          horseLegBR: body?.getObjectByName('horseLegBR') ?? null,
+          horseHead: body?.getObjectByName('horseHead') ?? null,
+          horseTail: body?.getObjectByName('horseTail') ?? null,
           lionCompanion: group.getObjectByName('lionCompanion') ?? null,
           lionLegFL: group.getObjectByName('lionLegFL') ?? null,
           lionLegFR: group.getObjectByName('lionLegFR') ?? null,
@@ -2835,7 +2927,10 @@ export class RomanSceneController {
         this.walkerMeshes.set(w.id, rec);
       }
       const pos = gridToWorld(w.x, w.z, state.gridSize);
-      const wy = sampleWalkableElevation(state, w.x, w.z, byId);
+      const wy =
+        w.role === 'sentinel'
+          ? sampleRampartElevation(state, w.x, w.z, byId)
+          : sampleWalkableElevation(state, w.x, w.z, byId);
       rec.group.position.set(pos.x, wy, pos.z);
 
       const dx = w.targetX - w.x;
@@ -2847,11 +2942,16 @@ export class RomanSceneController {
       const yaw = rec.group.rotation.y;
 
       if (rec.contactShadow) {
-        const sz = rec.contactShadow.position.z;
-        const shFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, sz + 0.25, byId, wy);
-        const shBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, sz - 0.25, byId, wy);
-        rec.contactShadow.position.y = (shFrontY + shBackY) * 0.5 - wy + 0.03;
-        rec.contactShadow.rotation.x = Math.max(-0.65, Math.min(0.65, -Math.atan2(shFrontY - shBackY, 0.5)));
+        if (w.role === 'sentinel') {
+          rec.contactShadow.position.y = 0.03;
+          rec.contactShadow.rotation.x = 0;
+        } else {
+          const sz = rec.contactShadow.position.z;
+          const shFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, sz + 0.25, byId, wy);
+          const shBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, sz - 0.25, byId, wy);
+          rec.contactShadow.position.y = (shFrontY + shBackY) * 0.5 - wy + 0.03;
+          rec.contactShadow.rotation.x = Math.max(-0.65, Math.min(0.65, -Math.atan2(shFrontY - shBackY, 0.5)));
+        }
       }
 
       if (rec.body) {
@@ -2865,6 +2965,43 @@ export class RomanSceneController {
           rec.body.position.y = (ramFrontY + ramBackY) * 0.5 - wy;
           rec.body.rotation.x = Math.max(-0.65, Math.min(0.65, -Math.atan2(ramFrontY - ramBackY, 0.6)));
           rec.group.scale.setScalar(1);
+        } else if (w.role === 'eques') {
+          rec.group.scale.setScalar(1);
+          const gallopPhase =
+            elapsed * (w.state === 'rallying' ? 13.5 : 10.5) + w.x * 2.1 + w.z * 1.7;
+          const hFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, 0.34, byId, wy);
+          const hBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.34, byId, wy);
+          const hCenterY = (hFrontY + hBackY) * 0.5;
+          const hSlopePitch = Math.max(-0.65, Math.min(0.65, -Math.atan2(hFrontY - hBackY, 0.68)));
+          const gallopBob = moving ? Math.abs(Math.sin(gallopPhase)) * 0.065 : 0;
+          const gallopPitch = moving ? Math.sin(gallopPhase * 2) * 0.055 : 0;
+          rec.body.position.y = hCenterY - wy + gallopBob;
+          rec.body.rotation.x = hSlopePitch + gallopPitch;
+
+          // 4-beat warhorse gallop/canter cycle
+          if (rec.horseLegFL) rec.horseLegFL.rotation.x = moving ? Math.sin(gallopPhase) * 0.62 : 0;
+          if (rec.horseLegFR) rec.horseLegFR.rotation.x = moving ? Math.sin(gallopPhase + 0.8) * 0.62 : 0;
+          if (rec.horseLegBL) rec.horseLegBL.rotation.x = moving ? Math.sin(gallopPhase + Math.PI) * 0.58 : 0;
+          if (rec.horseLegBR) rec.horseLegBR.rotation.x = moving ? Math.sin(gallopPhase + Math.PI + 0.8) * 0.58 : 0;
+          if (rec.horseHead) {
+            rec.horseHead.rotation.x = moving ? Math.sin(gallopPhase - 0.5) * 0.14 : Math.sin(elapsed * 1.8 + w.x) * 0.05;
+          }
+          if (rec.horseTail) {
+            rec.horseTail.rotation.x = moving ? 0.32 + Math.sin(gallopPhase) * 0.16 : 0;
+            rec.horseTail.rotation.y = Math.sin(elapsed * 3.8 + w.z) * 0.2;
+          }
+          // Rider stays seated astride the saddle while bracing shield & couching lance
+          if (rec.leftLeg) rec.leftLeg.rotation.x = -0.25;
+          if (rec.rightLeg) rec.rightLeg.rotation.x = -0.25;
+          if (rec.leftArm) rec.leftArm.rotation.x = w.state === 'fighting' ? -0.58 : -0.18;
+          if (rec.rightArm) {
+            rec.rightArm.rotation.x =
+              w.state === 'fighting'
+                ? -0.35 + Math.sin(elapsed * 14) * 0.42
+                : moving && w.state === 'rallying'
+                  ? 0.25
+                  : -0.1;
+          }
         } else {
           const isChild = w.role === 'schoolchild';
           rec.body.rotation.x = isChild && moving ? 0.16 : 0;
@@ -2884,6 +3021,12 @@ export class RomanSceneController {
             const carryBob = moving ? Math.sin(phase * 2) * 0.05 : 0;
             if (rec.leftArm) rec.leftArm.rotation.x = -0.65 + carryBob;
             if (rec.rightArm) rec.rightArm.rotation.x = -0.65 + carryBob;
+          } else if (w.role === 'sagittarius' && w.state === 'fighting') {
+            if (rec.leftArm) rec.leftArm.rotation.x = -1.35;
+            if (rec.rightArm) rec.rightArm.rotation.x = -1.25 + Math.sin(elapsed * 9) * 0.35;
+          } else if ((w.role === 'veles' || w.role === 'sentinel') && w.state === 'fighting') {
+            if (rec.leftArm) rec.leftArm.rotation.x = -0.65;
+            if (rec.rightArm) rec.rightArm.rotation.x = -1.85 + Math.sin(elapsed * 11) * 0.95;
           } else if (w.role !== 'cart_pusher' && w.role !== 'merchant') {
             const armFactor = isChild ? 0.95 : w.role === 'market_trader' ? 0.55 : 0.72;
             if (rec.leftArm) rec.leftArm.rotation.x = w.state === 'fighting' ? -0.6 : -swing * armFactor;
@@ -2911,10 +3054,10 @@ export class RomanSceneController {
             if (rec.lionLegBR) rec.lionLegBR.rotation.x = lionStride;
             if (rec.lionLegFR) rec.lionLegFR.rotation.x = -lionStride;
             if (rec.lionLegBL) rec.lionLegBL.rotation.x = -lionStride;
-            const lionFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.33, byId, wy);
-            const lionBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.55, byId, wy);
+            const lionFrontY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.48, byId, wy);
+            const lionBackY = sampleOffsetWalkableElevation(state, w.x, w.z, yaw, 0, -0.74, byId, wy);
             const lionCenterY = (lionFrontY + lionBackY) * 0.5;
-            const lionSlopePitch = Math.max(-0.65, Math.min(0.65, -Math.atan2(lionFrontY - lionBackY, 0.22)));
+            const lionSlopePitch = Math.max(-0.65, Math.min(0.65, -Math.atan2(lionFrontY - lionBackY, 0.26)));
             rec.lionCompanion.position.y = (lionCenterY - wy) + (moving ? Math.abs(Math.sin(lionPhase)) * 0.032 : 0);
             rec.lionCompanion.rotation.x = lionSlopePitch + (moving ? Math.sin(lionPhase * 2) * 0.04 : 0);
             if (rec.lionHead) {
@@ -2997,11 +3140,13 @@ export class RomanSceneController {
         const group = createAnimalMesh(a.kind);
         rec = {
           group,
+          body: group.getObjectByName('animalBody') ?? null,
           legFL: group.getObjectByName('legFL') ?? null,
           legFR: group.getObjectByName('legFR') ?? null,
           legBL: group.getObjectByName('legBL') ?? null,
           legBR: group.getObjectByName('legBR') ?? null,
           head: group.getObjectByName('headGroup') ?? null,
+          tail: group.getObjectByName('tailGroup') ?? null,
         };
         this.animalDetailGroup.add(group);
         this.animalMeshes.set(a.id, rec);
@@ -3015,7 +3160,11 @@ export class RomanSceneController {
       rec.group.rotation.y = a.facing;
 
       const walking = a.state === 'walk';
-      const stride = walking ? Math.sin(elapsed * 8.5 + a.x * 3.1 + a.z * 2.2) * 0.45 : 0;
+      const animalPhase = elapsed * 8.5 + a.x * 3.1 + a.z * 2.2;
+      const stride = walking ? Math.sin(animalPhase) * 0.45 : 0;
+      if (rec.body) {
+        rec.body.position.y = walking ? Math.abs(Math.sin(animalPhase)) * 0.025 : 0;
+      }
       if (rec.legFL) rec.legFL.rotation.x = stride;
       if (rec.legBR) rec.legBR.rotation.x = stride;
       if (rec.legFR) rec.legFR.rotation.x = -stride;
@@ -3025,6 +3174,10 @@ export class RomanSceneController {
         rec.head.rotation.x = walking
           ? Math.sin(elapsed * 4.2 + a.x) * 0.06
           : 0.46 + Math.sin(elapsed * 2.4 + a.x * 2.3) * 0.14;
+      }
+      if (rec.tail) {
+        rec.tail.rotation.y = Math.sin(elapsed * (walking ? 7.2 : 2.8) + a.z * 2.5) * (walking ? 0.34 : 0.18);
+        rec.tail.rotation.x = walking ? Math.sin(animalPhase * 0.5) * 0.08 : 0.04;
       }
     }
     for (const [id, rec] of this.animalMeshes.entries()) {
@@ -3040,31 +3193,80 @@ export class RomanSceneController {
     const gs = state.gridSize;
     for (const p of state.combatProjectiles) {
       seen.add(p.id);
+      const kind = p.kind ?? 'ballista';
       let bolt = this.projectileMeshes.get(p.id);
       if (!bolt) {
-        bolt = new THREE.Mesh(this.boltGeo, this.boltMat);
+        const geo =
+          kind === 'arrow'
+            ? this.arrowGeo
+            : kind === 'javelin'
+              ? this.javelinGeo
+              : kind === 'heavy_ballista'
+                ? this.heavyBoltGeo
+                : this.boltGeo;
+        const pMat =
+          kind === 'arrow'
+            ? this.arrowMat
+            : kind === 'javelin'
+              ? this.javelinMat
+              : kind === 'heavy_ballista'
+                ? this.heavyBoltMat
+                : this.boltMat;
+        bolt = new THREE.Mesh(geo, pMat);
         this.scene.add(bolt);
         this.projectileMeshes.set(p.id, bolt);
       }
       const from = gridToWorld(p.fromX, p.fromZ, gs);
       const to = gridToWorld(p.toX, p.toZ, gs);
-      const fgx = Math.max(0, Math.min(gs - 1, Math.round(p.fromX)));
-      const fgz = Math.max(0, Math.min(gs - 1, Math.round(p.fromZ)));
-      const tgx = Math.max(0, Math.min(gs - 1, Math.round(p.toX)));
-      const tgz = Math.max(0, Math.min(gs - 1, Math.round(p.toZ)));
-      const fromElev = Math.max(0, state.tiles[tileIndex(fgx, fgz, gs)]?.elevation ?? 0);
-      const toElev = Math.max(0, state.tiles[tileIndex(tgx, tgz, gs)]?.elevation ?? 0);
-      const fromY = fromElev + 2.45;
-      const toY = toElev + 0.55;
+      const isTowerBolt = kind === 'ballista' || kind === 'heavy_ballista';
+      const fromElev =
+        isTowerBolt || p.fromYOffset !== undefined
+          ? Math.max(
+              0,
+              state.tiles[
+                tileIndex(
+                  Math.max(0, Math.min(gs - 1, Math.round(p.fromX))),
+                  Math.max(0, Math.min(gs - 1, Math.round(p.fromZ))),
+                  gs,
+                )
+              ]?.elevation ?? 0,
+            )
+          : sampleWalkableElevation(state, p.fromX, p.fromZ, this.buildingStateMap);
+      const toElev = isTowerBolt
+        ? Math.max(
+            0,
+            state.tiles[
+              tileIndex(
+                Math.max(0, Math.min(gs - 1, Math.round(p.toX))),
+                Math.max(0, Math.min(gs - 1, Math.round(p.toZ))),
+                gs,
+              )
+            ]?.elevation ?? 0,
+          )
+        : sampleWalkableElevation(state, p.toX, p.toZ, this.buildingStateMap);
+      const fromY =
+        fromElev +
+        (p.fromYOffset !== undefined
+          ? p.fromYOffset
+          : kind === 'heavy_ballista'
+            ? 4.26
+            : kind === 'arrow'
+              ? 0.68
+              : kind === 'javelin'
+                ? 0.72
+                : 2.45);
+      const toY = toElev + (isTowerBolt ? 0.55 : 0.52);
+      const arcH =
+        kind === 'heavy_ballista' ? 1.35 : kind === 'arrow' ? 0.85 : kind === 'javelin' ? 0.62 : 1.15;
       const t = Math.min(1, Math.max(0, p.progress));
       const nextT = Math.min(1, t + 0.08);
       const cx = from.x + (to.x - from.x) * t;
       const cz = from.z + (to.z - from.z) * t;
-      const cy = fromY * (1 - t) + toY * t + Math.sin(t * Math.PI) * 1.15;
+      const cy = fromY * (1 - t) + toY * t + Math.sin(t * Math.PI) * arcH;
 
       const nx = from.x + (to.x - from.x) * nextT;
       const nz = from.z + (to.z - from.z) * nextT;
-      const ny = fromY * (1 - nextT) + toY * nextT + Math.sin(nextT * Math.PI) * 1.15;
+      const ny = fromY * (1 - nextT) + toY * nextT + Math.sin(nextT * Math.PI) * arcH;
 
       bolt.position.set(cx, cy, cz);
       _v3c.set(nx, ny, nz);
@@ -3358,10 +3560,11 @@ export class RomanSceneController {
     const y = Math.max(0, tile?.elevation ?? 0) + 0.08;
 
     this.hoverRing.visible = !this.isLeftPainting;
-    this.hoverRing.position.set(pos.x, y, pos.z);
+    const placeValid = isBuildTool ? canPlaceBuilding(state, tool, x, z).ok : false;
+    const ringY = tool === 'ballista_tower' && placeValid ? y + WALL_RAMPART_Y : y;
+    this.hoverRing.position.set(pos.x, ringY, pos.z);
     this.hoverRing.scale.set(fp, 1, fp);
     const ringMat = this.hoverRing.material as THREE.MeshBasicMaterial;
-    const placeValid = isBuildTool ? canPlaceBuilding(state, tool, x, z).ok : false;
 
     if (tool === 'demolish') ringMat.color.setHex(0xd9483b);
     else if (tool === 'rally') ringMat.color.setHex(0xc89d4a);
@@ -3452,7 +3655,7 @@ export class RomanSceneController {
         const previewRot = manualRot
           ? this.callbacks.getRotation()
           : (computeRoadFacingRotation(state, x, z, fp) ?? this.callbacks.getRotation());
-        this.ghostGroup.rotation.y = (previewRot * Math.PI) / 2;
+        this.ghostGroup.rotation.y = tool === 'ballista_tower' ? 0 : (previewRot * Math.PI) / 2;
       }
     } else if (this.ghostGroup) {
       this.ghostGroup.visible = false;
@@ -3926,6 +4129,20 @@ export class RomanSceneController {
           ar.spinRotor.rotation.y = (elapsed * 1.45 + b.x * 0.7) % (Math.PI * 2);
         }
 
+        if (ar.ballistaTurret && b.workers >= 2 && !b.onFire) {
+          const targetYaw =
+            b.ballistaYaw !== undefined
+              ? b.ballistaYaw
+              : simRunning
+                ? Math.sin(elapsed * 0.45 + b.x * 0.7) * 0.85
+                : ar.ballistaTurret.rotation.y;
+          const diff = Math.atan2(
+            Math.sin(targetYaw - ar.ballistaTurret.rotation.y),
+            Math.cos(targetYaw - ar.ballistaTurret.rotation.y),
+          );
+          ar.ballistaTurret.rotation.y += diff * Math.min(1, wallDt * 7.5);
+        }
+
         if (ar.cropGrowth) {
           const cropMat = ar.cropGrowth.userData?.cropMat as THREE.MeshStandardMaterial | undefined;
           if (employed) {
@@ -4053,15 +4270,29 @@ export class RomanSceneController {
             }
 
             for (let li = 0; li < ar.venueLions.length; li++) {
-              const lion = ar.venueLions[li];
+              const lionRec = ar.venueLions[li];
+              const lion = lionRec.obj;
               const phase = (lion.userData.phase as number) ?? li * Math.PI;
               const rx = (lion.userData.rx as number) ?? 2.3;
               const rz = (lion.userData.rz as number) ?? 1.7;
               const a = elapsed * 0.72 + phase + b.x * 0.15;
               const lx = Math.cos(a) * rx;
               const lz = Math.sin(a) * rz;
-              lion.position.set(lx, 0.46 + Math.abs(Math.sin(a * 8)) * 0.045, lz);
+              const gaitPhase = a * 8;
+              lion.position.set(lx, 0.46 + Math.abs(Math.sin(gaitPhase)) * 0.045, lz);
               lion.rotation.y = Math.atan2(-Math.sin(a) * rx, Math.cos(a) * rz);
+              const stride = Math.sin(gaitPhase) * 0.48;
+              if (lionRec.legFL) lionRec.legFL.rotation.x = stride;
+              if (lionRec.legBR) lionRec.legBR.rotation.x = stride;
+              if (lionRec.legFR) lionRec.legFR.rotation.x = -stride;
+              if (lionRec.legBL) lionRec.legBL.rotation.x = -stride;
+              if (lionRec.head) {
+                lionRec.head.rotation.y = Math.sin(elapsed * 2.4 + phase) * 0.18;
+                lionRec.head.rotation.x = Math.sin(gaitPhase) * 0.06;
+              }
+              if (lionRec.tail) {
+                lionRec.tail.rotation.y = Math.sin(elapsed * 5.8 + phase) * 0.36;
+              }
             }
 
             for (let ci = 0; ci < ar.venueChariots.length; ci++) {
@@ -4375,6 +4606,12 @@ export class RomanSceneController {
     (this.skyDome.material as THREE.Material).dispose();
     this.boltGeo.dispose();
     this.boltMat.dispose();
+    this.heavyBoltGeo.dispose();
+    this.heavyBoltMat.dispose();
+    this.arrowGeo.dispose();
+    this.arrowMat.dispose();
+    this.javelinGeo.dispose();
+    this.javelinMat.dispose();
     this.coverageRingMat.dispose();
     this.coverageFillMat.dispose();
     this.weatherPoints.geometry.dispose();

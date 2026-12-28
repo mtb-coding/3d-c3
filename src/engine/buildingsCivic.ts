@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PATRICIAN_MIN_TIER } from '../game/catalog';
 import type { BuildingType } from '../game/types';
 import type { MaterialPalette } from './materials';
+import { createSculptedLionMesh, type LionMaterialSet } from './animalMeshes';
 import {
   addAmphora,
   addBanner,
@@ -84,16 +85,162 @@ function buildVenuePerformer(
   return fig;
 }
 
-/** Builds a compact prowling golden arena lion for the Colosseum show */
+function getPaletteLionMats(mat: MaterialPalette): LionMaterialSet {
+  return {
+    coat: mat.wheatGold,
+    belly: mat.clothCream,
+    mane: mat.clayEarth,
+    maneDark: mat.timberDark,
+    nose: mat.coalDark,
+    eye: mat.gold,
+    paw: mat.timberDark,
+  };
+}
+
+/** Builds a sculpted prowling Roman arena lion for the Colosseum show */
 function buildArenaLion(mat: MaterialPalette): THREE.Group {
-  const lion = new THREE.Group();
-  lion.add(box(0.24, 0.2, 0.48, mat.canvasGold, 0, 0.18, 0));
-  lion.add(box(0.28, 0.26, 0.22, mat.plasterOchre, 0, 0.24, 0.2));
-  lion.add(box(0.17, 0.15, 0.17, mat.canvasGold, 0, 0.23, 0.33));
-  for (const [lx, lz] of [[-0.08, 0.14], [0.08, 0.14], [-0.08, -0.15], [0.08, -0.15]]) {
-    lion.add(cyl(0.035, 0.035, 0.18, 5, mat.canvasGold, lx, 0.09, lz));
+  return createSculptedLionMesh({
+    scale: 0.88,
+    sharedGeos: false,
+    materials: getPaletteLionMats(mat),
+  });
+}
+
+/**
+ * Shared 2×2 Thick Roman Fortress Wall Bastion (4×4 world units, rampart deck flush at y = 1.88).
+ * Uses an 8-bit perimeter mask (bits 0..1 N, 2..3 E, 4..5 S, 6..7 W) so connected edges stay open
+ * for patrolling sentinels while exposed outer edges get stone parapets, merlons, and crimson legion shields.
+ */
+function addThickBastionBase(g: THREE.Group, mat: MaterialPalette, connMask: number): void {
+  const n0 = (connMask & 1) !== 0; // NW half-edge
+  const n1 = (connMask & 2) !== 0; // NE half-edge
+  const e0 = (connMask & 4) !== 0; // EN half-edge
+  const e1 = (connMask & 8) !== 0; // ES half-edge
+  const s0 = (connMask & 16) !== 0; // SW half-edge
+  const s1 = (connMask & 32) !== 0; // SE half-edge
+  const w0 = (connMask & 64) !== 0; // WN half-edge
+  const w1 = (connMask & 128) !== 0; // WS half-edge
+  const sub = S * 0.5; // 1.2 world units (half-edge center on a 2*S = 4.8 bastion)
+
+  // Battered dark stone plinth, thick travertine ashlar fortress core & flush rampart promenade deck (top = 1.88)
+  g.add(box(4.74, 0.24, 4.74, mat.stoneDark, 0, 0.12, 0));
+  g.add(box(4.66, 1.56, 4.66, mat.travertine, 0, 1.02, 0));
+  g.add(box(4.72, 0.08, 4.72, mat.stoneDark, 0, 1.84, 0));
+  g.add(box(4.22, 0.016, 4.22, mat.timberPlank, 0, 1.874, 0, false));
+
+  // Corner buttress pilasters only when at least one adjacent half-edge is exposed (keeps welded corners flush)
+  const pilasterSpecs: [boolean, number, number][] = [
+    [!n0 || !w0, -2.24, -2.24],
+    [!n1 || !e0, 2.24, -2.24],
+    [!s0 || !w1, -2.24, 2.24],
+    [!s1 || !e1, 2.24, 2.24],
+  ];
+  for (const [show, cx, cz] of pilasterSpecs) {
+    if (show) {
+      g.add(box(0.28, 1.82, 0.28, mat.stoneDark, cx, 0.91, cz));
+    }
   }
-  return lion;
+
+  const addHalfEdge = (connected: boolean, isNS: boolean, outerSign: -1 | 1, shift: number) => {
+    if (connected) {
+      // Seamless flush bridge lip right up to tile edge ±2.40 (zero gap, zero coplanar overlap)
+      g.add(
+        box(
+          isNS ? S - 0.02 : 0.14,
+          1.56,
+          isNS ? 0.14 : S - 0.02,
+          mat.travertine,
+          isNS ? shift : outerSign * 2.33,
+          1.02,
+          isNS ? outerSign * 2.33 : shift,
+        ),
+      );
+      g.add(
+        box(
+          isNS ? S - 0.02 : 0.12,
+          0.24,
+          isNS ? 0.12 : S - 0.02,
+          mat.stoneDark,
+          isNS ? shift : outerSign * 2.34,
+          0.12,
+          isNS ? outerSign * 2.34 : shift,
+        ),
+      );
+      g.add(
+        box(
+          isNS ? S - 0.02 : 0.12,
+          0.08,
+          isNS ? 0.12 : S - 0.02,
+          mat.stoneDark,
+          isNS ? shift : outerSign * 2.34,
+          1.84,
+          isNS ? outerSign * 2.34 : shift,
+        ),
+      );
+      g.add(
+        box(
+          isNS ? S - 0.06 : 0.3,
+          0.016,
+          isNS ? 0.3 : S - 0.06,
+          mat.timberPlank,
+          isNS ? shift : outerSign * 2.25,
+          1.874,
+          isNS ? outerSign * 2.25 : shift,
+          false,
+        ),
+      );
+      return;
+    }
+
+    // Exposed outer parapet curb + 2 bold merlons + mounted Roman legion shield
+    const px = isNS ? shift : outerSign * 2.24;
+    const pz = isNS ? outerSign * 2.24 : shift;
+    g.add(box(isNS ? S - 0.06 : 0.2, 0.22, isNS ? 0.2 : S - 0.06, mat.travertine, px, 1.99, pz));
+    for (const mShift of [-0.56, 0.56]) {
+      const mx = isNS ? shift + mShift : outerSign * 2.24;
+      const mz = isNS ? outerSign * 2.24 : shift + mShift;
+      g.add(box(isNS ? 0.48 : 0.24, 0.28, isNS ? 0.24 : 0.48, mat.travertine, mx, 2.24, mz));
+    }
+
+    const sx = isNS ? shift : outerSign * 2.36;
+    const sz = isNS ? outerSign * 2.36 : shift;
+    const sh = cyl(0.32, 0.32, 0.06, 8, mat.crimson, sx, 1.24, sz);
+    sh.rotation.set(isNS ? Math.PI / 2 : 0, 0, isNS ? 0 : Math.PI / 2);
+    g.add(sh);
+    const boss = box(
+      isNS ? 0.1 : 0.08,
+      0.1,
+      isNS ? 0.08 : 0.1,
+      mat.gold,
+      isNS ? shift : outerSign * 2.4,
+      1.24,
+      isNS ? outerSign * 2.4 : shift,
+      false,
+    );
+    g.add(boss);
+  };
+
+  addHalfEdge(n0, true, -1, -sub);
+  addHalfEdge(n1, true, -1, sub);
+  addHalfEdge(s0, true, 1, -sub);
+  addHalfEdge(s1, true, 1, sub);
+  addHalfEdge(w0, false, -1, -sub);
+  addHalfEdge(w1, false, -1, sub);
+  addHalfEdge(e0, false, 1, -sub);
+  addHalfEdge(e1, false, 1, sub);
+
+  // Corner merlon capstones on exposed outer corners
+  const corners: [boolean, number, number][] = [
+    [!n0 && !w0, -2.24, -2.24],
+    [!n1 && !e0, 2.24, -2.24],
+    [!s0 && !w1, -2.24, 2.24],
+    [!s1 && !e1, 2.24, 2.24],
+  ];
+  for (const [open, cx, cz] of corners) {
+    if (open) {
+      g.add(box(0.32, 0.3, 0.32, mat.stoneDark, cx, 2.25, cz));
+    }
+  }
 }
 
 /** Builds a racing faction chariot + twin horses facing +Z for the animated Hippodrome track */
@@ -2908,18 +3055,20 @@ export function buildCivicBuildingMesh(
       // Rocky sandstone sunning mound inside paddock
       g.add(box(1.16, 0.42, 0.88, mat.travertine, -0.86, 0.42, 0.76));
       g.add(box(0.74, 0.34, 0.62, mat.stoneDark, -0.92, 0.74, 0.72));
-      // Two sculpted African Lions (golden bodies, dark ochre manes, heads & tails)
-      for (const [lx, ly, lz, rot] of [[-0.86, 0.92, 0.74, 0.35], [0.76, 0.26, 0.94, -0.55]] as [number, number, number, number][]) {
-        const lion = new THREE.Group();
+      // Two sculpted African Lions (one lounging on the sunning mound, one prowling the paddock)
+      const lionSpecs: [number, number, number, number, 'lounging' | 'standing'][] = [
+        [-0.86, 0.91, 0.74, 0.35, 'lounging'],
+        [0.76, 0.26, 0.94, -0.55, 'standing'],
+      ];
+      for (const [lx, ly, lz, rot, pose] of lionSpecs) {
+        const lion = createSculptedLionMesh({
+          scale: 1.05,
+          sharedGeos: false,
+          materials: getPaletteLionMats(mat),
+          pose,
+        });
         lion.position.set(lx, ly, lz);
         lion.rotation.y = rot;
-        lion.add(box(0.32, 0.26, 0.62, mat.canvasGold, 0, 0.22, 0));
-        lion.add(box(0.36, 0.34, 0.3, mat.plasterOchre, 0, 0.32, 0.28));
-        lion.add(box(0.22, 0.2, 0.22, mat.canvasGold, 0, 0.3, 0.44));
-        lion.add(cyl(0.045, 0.045, 0.22, 5, mat.canvasGold, -0.1, 0.11, 0.2));
-        lion.add(cyl(0.045, 0.045, 0.22, 5, mat.canvasGold, 0.1, 0.11, 0.2));
-        lion.add(cyl(0.045, 0.045, 0.22, 5, mat.canvasGold, -0.1, 0.11, -0.2));
-        lion.add(cyl(0.045, 0.045, 0.22, 5, mat.canvasGold, 0.1, 0.11, -0.2));
         g.add(lion);
       }
       addBanner(g, mat, -1.86, 0.18, 1.94, 1.62, mat.canvasGold);
@@ -3512,9 +3661,13 @@ export function buildCivicBuildingMesh(
     }
 
     // ═══════════════════════════════════════════════════════════════════════
-    // MILITARY FORTIFICATIONS (Wall 1×1, Gatehouse 1×1, Watchtower 1×1, Barracks 3×3, Fort 4×4)
+    // MILITARY FORTIFICATIONS (Wall 1×1 & 2×2 Bastion, Gatehouse 1×1, Watchtower 1×1, Ballista Tower 2×2, Barracks 3×3, Fort 4×4)
     // ═══════════════════════════════════════════════════════════════════════
     case 'wall': {
+      if (size === 2) {
+        addThickBastionBase(g, mat, connMask);
+        return g;
+      }
       // Auto-tiling Roman Battered Ashlar Wall with timber rampart walkway, merlons & parapet sconces
       const n = (connMask & 1) !== 0;
       const e = (connMask & 2) !== 0;
@@ -3560,6 +3713,73 @@ export function buildCivicBuildingMesh(
         addWallArm(1, 0);
         addWallArm(-1, 0);
       }
+      return g;
+    }
+
+    case 'ballista_tower': {
+      // 2×2 Wall-Mounted Fortress Keep with walk-around sentinel terrace (y=1.88), overhanging hoarding & rotating Heavy Torsion Ballista!
+      addThickBastionBase(g, mat, connMask);
+
+      // Central stone tower keep (1.56 wide on 4.0 bastion leaves clear 1.22u rampart walkway on all 4 sides)
+      g.add(box(1.56, 1.42, 1.56, mat.travertine, 0, 1.88 + 0.71, 0));
+      for (const [px, pz] of [[-0.72, -0.72], [0.72, -0.72], [-0.72, 0.72], [0.72, 0.72]]) {
+        g.add(box(0.24, 1.42, 0.24, mat.stoneDark, px, 1.88 + 0.71, pz));
+      }
+      // Rampart doorway arches & upper arrow slits on all 4 keep faces
+      addDoorway(g, mat, 0, 1.88, 0.78, 0.48, 0.72, 0, mat.stoneDark);
+      addDoorway(g, mat, 0, 1.88, -0.78, 0.48, 0.72, Math.PI, mat.stoneDark);
+      addDoorway(g, mat, 0.78, 1.88, 0, 0.48, 0.72, Math.PI / 2, mat.stoneDark);
+      addDoorway(g, mat, -0.78, 1.88, 0, 0.48, 0.72, -Math.PI / 2, mat.stoneDark);
+      addWindowRow(g, mat, 2, 0.56, 2.9, 0.78, 'z+', 0.11, 0.36);
+      addWindowRow(g, mat, 2, 0.56, 2.9, -0.78, 'z-', 0.11, 0.36);
+      addWindowRow(g, mat, 2, 0.56, 2.9, 0.78, 'x+', 0.11, 0.36);
+      addWindowRow(g, mat, 2, 0.56, 2.9, -0.78, 'x-', 0.11, 0.36);
+
+      // Corbel collar, overhanging timber hoarding gallery & fighting deck
+      g.add(box(1.92, 0.18, 1.92, mat.stoneDark, 0, 3.24, 0));
+      g.add(box(2.56, 0.34, 2.56, mat.timberDark, 0, 3.49, 0));
+      g.add(box(2.68, 0.08, 2.68, mat.timberPlank, 0, 3.68, 0));
+      // Merlons along mid-edges of gallery (leaving corners open for braziers & banners)
+      for (const [mx, mz, isEW] of [
+        [-0.48, -1.24, true], [0.48, -1.24, true],
+        [-0.48, 1.24, true], [0.48, 1.24, true],
+        [-1.24, -0.48, false], [-1.24, 0.48, false],
+        [1.24, -0.48, false], [1.24, 0.48, false],
+      ] as [number, number, boolean][]) {
+        g.add(box(isEW ? 0.38 : 0.2, 0.28, isEW ? 0.2 : 0.38, mat.travertine, mx, 3.86, mz));
+      }
+      addBrazier(g, mat, -1.04, 3.72, -1.04, 0.72);
+      addBrazier(g, mat, 1.04, 3.72, 1.04, 0.72);
+      addBanner(g, mat, -1.1, 3.72, 1.06, 1.15, mat.crimson);
+      addBanner(g, mat, 1.1, 3.72, -1.06, 1.15, mat.crimson);
+
+      // Dynamic rotating Heavy Torsion Ballista turret
+      const turret = new THREE.Group();
+      turret.name = 'ballistaTurret';
+      turret.position.set(0, 3.72, 0);
+      turret.add(cyl(0.56, 0.62, 0.14, 10, mat.bronze, 0, 0.07, 0));
+      turret.add(box(0.54, 0.26, 0.48, mat.timberDark, 0, 0.24, 0));
+      turret.add(box(0.24, 0.18, 1.62, mat.timber, 0, 0.42, 0.14));
+      turret.add(box(1.18, 0.18, 0.24, mat.bronze, 0, 0.42, 0.46));
+      turret.add(cyl(0.13, 0.13, 0.42, 8, mat.ironMetal, -0.42, 0.42, 0.46));
+      turret.add(cyl(0.13, 0.13, 0.42, 8, mat.ironMetal, 0.42, 0.42, 0.46));
+      const armL = box(0.46, 0.1, 0.1, mat.timberDark, -0.62, 0.42, 0.3);
+      armL.rotation.y = 0.55;
+      const armR = box(0.46, 0.1, 0.1, mat.timberDark, 0.62, 0.42, 0.3);
+      armR.rotation.y = -0.55;
+      turret.add(armL, armR);
+      turret.add(box(1.48, 0.025, 0.025, mat.clothCream, 0, 0.43, 0.16, false));
+      const winch = cyl(0.2, 0.2, 0.06, 8, mat.ironMetal, 0.2, 0.44, -0.56);
+      winch.rotation.z = Math.PI / 2;
+      turret.add(winch);
+      // Heavy iron-and-gold siege bolt resting in the launch groove
+      const boltShaft = cyl(0.045, 0.06, 1.48, 6, mat.ironMetal, 0, 0.54, 0.34);
+      boltShaft.rotation.x = Math.PI / 2;
+      const boltHead = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.24, 5), mat.gold);
+      boltHead.rotation.x = Math.PI / 2;
+      boltHead.position.set(0, 0.54, 1.15);
+      turret.add(boltShaft, boltHead);
+      g.add(turret);
       return g;
     }
 
