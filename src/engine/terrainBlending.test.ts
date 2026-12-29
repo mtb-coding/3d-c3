@@ -130,3 +130,46 @@ test('updateTerrainGridBufferTile + paintBlendedTerrainRegion matches full repai
 
   assert.deepEqual(incPixels, fullPixels, 'Regional repaint with +-2.2 tile margin must match full repaint byte-for-byte');
 });
+
+test('pavedPad flattens cliff-adjacent and water-adjacent road tiles reversibly without mutating tile elevation', () => {
+  const gs = 12;
+  const tiles = makeTestGrid(gs);
+  // Put a cliff wall at (5, 4) with elevation 1.15 directly North of flat road tile (5, 5)
+  tiles[4 * gs + 5] = { terrain: 'cliff', elevation: 1.15, buildingId: null };
+  tiles[5 * gs + 5] = { terrain: 'grass', elevation: 0.02, buildingId: null };
+  // Also test riverfront tile (5, 9) directly North of water row z=10
+  tiles[9 * gs + 5] = { terrain: 'grass', elevation: 0.02, buildingId: null };
+
+  const buffers = prepareTerrainGridBuffers(tiles, gs, 'mediterranean');
+
+  // Record natural un-cut elevations before placing roads
+  const naturalNearCliff = sampleBlendedElevation(buffers, 5.5, 5.15);
+  const naturalNearWater = sampleBlendedElevation(buffers, 5.5, 9.85);
+  assert.ok(naturalNearCliff > 0.25, `Natural slope near cliff should spill onto tile (5,5), got ${naturalNearCliff}`);
+
+  // Place paved roads at (5,5) and (5,9) via reversible pavedPad flag
+  tiles[5 * gs + 5].buildingId = 'b_road_cliff';
+  tiles[9 * gs + 5].buildingId = 'b_road_river';
+  updateTerrainGridBufferTile(buffers, tiles[5 * gs + 5], 5 * gs + 5, 'mediterranean', 'temperate', true);
+  updateTerrainGridBufferTile(buffers, tiles[9 * gs + 5], 9 * gs + 5, 'mediterranean', 'temperate', true);
+
+  // Entire road interior stays level right up to the cliff seam and waterfront edge
+  const cutCliffNearEdge = sampleBlendedElevation(buffers, 5.5, 5.05);
+  const cutCliffCenter = sampleBlendedElevation(buffers, 5.5, 5.5);
+  const cutRiverEdge = sampleBlendedElevation(buffers, 5.5, 9.92);
+  const cutRiverWater = sampleBlendedElevation(buffers, 5.5, 10.12);
+  assert.ok(Math.abs(cutCliffNearEdge - 0.006) < 0.005, `Road near cliff should stay flat, got ${cutCliffNearEdge}`);
+  assert.ok(Math.abs(cutCliffCenter - 0.006) < 0.005, `Road center should stay flat, got ${cutCliffCenter}`);
+  assert.ok(Math.abs(cutRiverEdge - 0.006) < 0.005, `Riverside road should stay flat, got ${cutRiverEdge}`);
+  assert.equal(cutRiverWater, WATER_BED_ELEVATION, 'Water immediately outside quay should drop cleanly to riverbed');
+
+  // Demolish roads -> pavedPad cleared -> exact original natural slopes restored!
+  tiles[5 * gs + 5].buildingId = null;
+  tiles[9 * gs + 5].buildingId = null;
+  updateTerrainGridBufferTile(buffers, tiles[5 * gs + 5], 5 * gs + 5, 'mediterranean', 'temperate', false);
+  updateTerrainGridBufferTile(buffers, tiles[9 * gs + 5], 9 * gs + 5, 'mediterranean', 'temperate', false);
+
+  assert.equal(sampleBlendedElevation(buffers, 5.5, 5.15), naturalNearCliff);
+  assert.equal(sampleBlendedElevation(buffers, 5.5, 9.85), naturalNearWater);
+});
+

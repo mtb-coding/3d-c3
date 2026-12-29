@@ -5,6 +5,7 @@ import { box, cyl, S } from './archHelpers';
 import { buildIndustryBuildingMesh } from './buildingsIndustry';
 import { buildCivicBuildingMesh } from './buildingsCivic';
 import type { BridgeRampInfo, PairedRampApronInfo } from './bridgeElevation';
+import type { RoadEdgeWallsInfo } from './roadEdgeWalls';
 
 export interface BuildingMeshExtra {
   watered?: boolean;
@@ -13,6 +14,7 @@ export interface BuildingMeshExtra {
   inventory?: Partial<Record<ResourceId, number>>;
   bridgeRamp?: BridgeRampInfo | null;
   pairedRampApron?: PairedRampApronInfo | null;
+  edgeWalls?: RoadEdgeWallsInfo | null;
   onPlaza?: boolean;
   sizeX?: number;
   sizeZ?: number;

@@ -16,6 +16,7 @@ export interface TerrainGridBuffers {
   glacier: Float32Array;
   dune: Float32Array;
   maquis: Float32Array;
+  pavedPad: Float32Array;
 }
 
 export const WATER_BED_ELEVATION = -0.23;
@@ -176,6 +177,7 @@ export function updateTerrainGridBufferTile(
   index: number,
   biome: ProvinceBiome,
   alpineSubtype: AlpineSubtype = 'temperate',
+  isPavedPad = false,
 ): void {
   // Cleared forest or maquis tiles under buildings/roads render as natural grass ground
   const visualTerrain: TerrainType =
@@ -197,6 +199,7 @@ export function updateTerrainGridBufferTile(
   buffers.glacier[index] = visualTerrain === 'glacier' ? 1 : 0;
   buffers.dune[index] = visualTerrain === 'dune' ? 1 : 0;
   buffers.maquis[index] = visualTerrain === 'maquis' ? 1 : 0;
+  buffers.pavedPad[index] = isPavedPad && !isWater && tile.terrain !== 'ramp' ? 1 : 0;
 }
 
 /** Pre-pack tile terrain attributes into flat typed arrays for fast bilinear sampling. */
@@ -205,6 +208,7 @@ export function prepareTerrainGridBuffers(
   gridSize: number,
   biome: ProvinceBiome,
   alpineSubtype: AlpineSubtype = 'temperate',
+  pavedPadMask?: Readonly<Uint8Array | Float32Array>,
 ): TerrainGridBuffers {
   const count = gridSize * gridSize;
   const buffers: TerrainGridBuffers = {
@@ -223,10 +227,18 @@ export function prepareTerrainGridBuffers(
     glacier: new Float32Array(count),
     dune: new Float32Array(count),
     maquis: new Float32Array(count),
+    pavedPad: new Float32Array(count),
   };
 
   for (let i = 0; i < count; i++) {
-    updateTerrainGridBufferTile(buffers, tiles[i], i, biome, alpineSubtype);
+    updateTerrainGridBufferTile(
+      buffers,
+      tiles[i],
+      i,
+      biome,
+      alpineSubtype,
+      Boolean(pavedPadMask && pavedPadMask[i] > 0),
+    );
   }
 
   return buffers;
@@ -251,12 +263,83 @@ export function sampleBlendedElevation(
   const gs = buffers.gridSize;
   const maxIdx = gs - 1;
 
-  // Check nearby cliff/ramp/plateau presence so hill escarpments & staircases stay geometrically crisp
+  // Check nearby cliff/ramp/plateau and paved-pad presence so hill escarpments, staircases & road cuts stay crisp
   const gxNear = Math.max(0, Math.min(maxIdx, Math.floor(fx)));
   const gzNear = Math.max(0, Math.min(maxIdx, Math.floor(fz)));
   const nearIdx = gzNear * gs + gxNear;
+
+  // 1. Inside a paved road/plaza/roadblock tile: level terrain cleanly flush beneath the pavement (100% reversible!)
+  if (buffers.pavedPad[nearIdx] > 0) {
+    return Math.max(0.02, buffers.elev[nearIdx]) - 0.014;
+  }
+
+  // 2. Inspect immediate 3×3 neighborhood for adjacent paved pads so cliffs cut back inside retaining walls
+  //    and river/sea beds drop cleanly behind waterfront stone quays
+  const lx = fx - gxNear;
+  const lz = fz - gzNear;
+  const isWaterTile = buffers.water[nearIdx] > 0.5;
+  const isRampTile = buffers.ramp[nearIdx] > 0.5;
+  const thisLandElev = Math.max(0.02, buffers.elev[nearIdx]);
+
+  let nearPavedPad = false;
+  let minRetainingDist = 99;
+  let retainingPadElev = thisLandElev;
+  let minDropoffDist = 99;
+  let minWaterPadDist = 99;
+
+  for (let dz = -1; dz <= 1; dz++) {
+    const nz = gzNear + dz;
+    if (nz < 0 || nz > maxIdx) continue;
+    const ez = dz < 0 ? lz : dz > 0 ? 1 - lz : 0;
+    const rowOff = nz * gs;
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dz === 0) continue;
+      const nx = gxNear + dx;
+      if (nx < 0 || nx > maxIdx) continue;
+      const nIdx = rowOff + nx;
+      if (buffers.pavedPad[nIdx] <= 0) continue;
+
+      nearPavedPad = true;
+      const ex = dx < 0 ? lx : dx > 0 ? 1 - lx : 0;
+      const d = Math.hypot(ex, ez);
+
+      if (isWaterTile) {
+        if (d < minWaterPadDist) minWaterPadDist = d;
+      } else if (!isRampTile) {
+        const padElev = Math.max(0.02, buffers.elev[nIdx]);
+        const drop = padElev - thisLandElev;
+        if (drop > 0.25 || (buffers.cliff[nearIdx] > 0 && drop > 0.12)) {
+          if (d < minDropoffDist) {
+            minDropoffDist = d;
+          }
+        } else if (
+          (buffers.cliff[nearIdx] > 0 && drop <= 0.12) ||
+          (buffers.rock[nearIdx] <= 0 && thisLandElev > padElev + 0.48)
+        ) {
+          if (d < minRetainingDist) {
+            minRetainingDist = d;
+            retainingPadElev = padElev;
+          }
+        }
+      }
+    }
+  }
+
+  // Water bordering a stone quay drops cleanly into the riverbed behind the quay face
+  if (isWaterTile && minWaterPadDist <= 0.62) {
+    return WATER_BED_ELEVATION;
+  }
+
+  // Cut back the front lip of elevated cliffs/rocks right inside the retaining wall stone footprint
+  if (minRetainingDist <= 0.06) {
+    return retainingPadElev - 0.014;
+  }
+
   const isHillZone =
-    buffers.cliff[nearIdx] > 0 || buffers.ramp[nearIdx] > 0 || buffers.elev[nearIdx] > 0.35;
+    nearPavedPad ||
+    buffers.cliff[nearIdx] > 0 ||
+    buffers.ramp[nearIdx] > 0 ||
+    buffers.elev[nearIdx] > 0.35;
 
   const [swx, swz] = isHillZone ? [0, 0] : computeShoreWarp(fx, fz);
   const cx = fx + swx - 0.5;
@@ -294,10 +377,30 @@ export function sampleBlendedElevation(
     Math.max(0.02, buffers.elev[i01]) * w01 +
     Math.max(0.02, buffers.elev[i11]) * w11;
 
-  if (waterW <= 0.08) return landElev;
-  if (waterW >= 0.88) return WATER_BED_ELEVATION;
-  const bankT = smoothstep01((waterW - 0.08) / 0.8);
-  return landElev + (WATER_BED_ELEVATION - landElev) * bankT;
+  let blended: number;
+  if (waterW <= 0.08) {
+    blended = landElev;
+  } else if (waterW >= 0.88) {
+    blended = WATER_BED_ELEVATION;
+  } else {
+    const bankT = smoothstep01((waterW - 0.08) / 0.8);
+    blended = landElev + (WATER_BED_ELEVATION - landElev) * bankT;
+  }
+
+  // Smoothly ramp cliff/rock cutback inside the wall's rear earth-seal backing [0.06 .. 0.28]
+  if (minRetainingDist < 0.28) {
+    const cutFloor = retainingPadElev - 0.014;
+    const cutT = smoothstep01((minRetainingDist - 0.06) / 0.22);
+    return cutFloor + (blended - cutFloor) * cutT;
+  }
+
+  // Drop lower slope cleanly below cliff-top drop-off substructions so earth doesn't jut past the wall face
+  if (minDropoffDist < 0.36 && blended > thisLandElev) {
+    const dropT = smoothstep01((minDropoffDist - 0.08) / 0.28);
+    return thisLandElev + (blended - thisLandElev) * dropT;
+  }
+
+  return blended;
 }
 
 /**

@@ -38,6 +38,11 @@ import {
   type StaticGeometryBucket,
 } from './meshOptimizer';
 import {
+  computeRoadEdgeWalls,
+  getRoadEdgeWallsSignature,
+  isPavedEdgeWallHost,
+} from './roadEdgeWalls';
+import {
   paintBlendedTerrainPixels,
   paintBlendedTerrainRegion,
   prepareTerrainGridBuffers,
@@ -420,6 +425,7 @@ export class RomanSceneController {
       onPlaza: boolean;
       invSig: string;
       rampSig: string;
+      edgeWallSig: string;
       alertKind: 'none' | 'crime' | 'workers' | 'plague' | 'blocked';
     }
   >();
@@ -511,6 +517,8 @@ export class RomanSceneController {
   private staticPropsGroup: THREE.Group | null = null;
   private propsGroup: THREE.Group | null = null;
   private terrainMesh: THREE.Mesh | null = null;
+  private terrainMeshSegs = 260;
+  private terrainBorderRatio = 0.2;
   private terrainBlendCanvas: HTMLCanvasElement | null = null;
   private terrainBlendImageData: ImageData | null = null;
   private terrainBlendTex: THREE.CanvasTexture | null = null;
@@ -539,6 +547,18 @@ export class RomanSceneController {
     r: Float32Array;
     sh: Float32Array;
   } | null = null;
+  private interiorCliffMeshes: {
+    cInst: THREE.InstancedMesh;
+    rimInst: THREE.InstancedMesh;
+    screeInst: THREE.InstancedMesh;
+  } | null = null;
+  private interiorCliffTileSlots = new Map<number, number>();
+  private interiorCliffMatrices: {
+    c: Float32Array;
+    rim: Float32Array;
+    scree: Float32Array;
+  } | null = null;
+  private interiorCliffBaseMeta: { x: number; y: number; z: number; s: number; yaw: number }[] = [];
   private interiorMaquisMeshes: {
     shrubInst: THREE.InstancedMesh;
     tuftInst: THREE.InstancedMesh;
@@ -869,6 +889,10 @@ export class RomanSceneController {
     this.interiorRockMeshes = null;
     this.interiorRockTileSlots.clear();
     this.interiorRockMatrices = null;
+    this.interiorCliffMeshes = null;
+    this.interiorCliffTileSlots.clear();
+    this.interiorCliffMatrices = null;
+    this.interiorCliffBaseMeta = [];
     this.interiorMaquisMeshes = null;
     this.interiorMaquisTileSlots.clear();
     this.interiorMaquisMatrices = null;
@@ -898,7 +922,21 @@ export class RomanSceneController {
     this.currentMapSignature = `${state.scenarioId}_${state.gridSize}_${this.currentBiome}_${alpineSubtype}_${state.provinceCityId ?? ''}_${state.sandboxConfig?.seed ?? 0}`;
 
     const biome = this.currentBiome;
-    const buffers = prepareTerrainGridBuffers(state.tiles, this.gridSize, biome, alpineSubtype);
+    this.buildingStateMap.clear();
+    for (let i = 0; i < state.buildings.length; i++) {
+      const b = state.buildings[i];
+      this.buildingStateMap.set(b.id, b);
+    }
+    const pavedPadMask = new Uint8Array(state.tiles.length);
+    for (let i = 0; i < state.tiles.length; i++) {
+      const bid = state.tiles[i].buildingId;
+      if (!bid) continue;
+      const b = this.buildingStateMap.get(bid);
+      if (b && isPavedEdgeWallHost(b.type)) {
+        pavedPadMask[i] = 1;
+      }
+    }
+    const buffers = prepareTerrainGridBuffers(state.tiles, this.gridSize, biome, alpineSubtype, pavedPadMask);
     const borderSpan = Math.max(82, this.worldSpan * 0.62);
     const totalSpan = this.worldSpan + borderSpan * 2;
     let southWaterCount = 0;
@@ -924,8 +962,10 @@ export class RomanSceneController {
 
     // ONE seamless continuous high-resolution unified terrain mesh (playable map + rolling foothills + alpine mountains)
     // Shared edge vertices guarantee zero seams, zero color step, and zero water gaps at the map border!
-    const segs = 210;
-    const borderRatio = 0.2; // 42 border segs per side + 126 uniform segs across playable map
+    const segs = 260;
+    const borderRatio = 0.2; // 52 border segs per side + 156 uniform segs across playable map
+    this.terrainMeshSegs = segs;
+    this.terrainBorderRatio = borderRatio;
     const terrainGeo = new THREE.PlaneGeometry(1, 1, segs, segs);
     terrainGeo.rotateX(-Math.PI / 2);
 
@@ -1455,7 +1495,7 @@ export class RomanSceneController {
     this.terrainGroup.add(roadInst, curbNInst, curbSInst);
   }
 
-  private static encodeTerrainState(terrain: string, hasBuilding: boolean): number {
+  private static encodeTerrainState(terrain: string, buildingMode: 0 | 1 | 2): number {
     let code = 0;
     if (terrain === 'fertile') code = 1;
     else if (terrain === 'water') code = 2;
@@ -1467,7 +1507,225 @@ export class RomanSceneController {
     else if (terrain === 'glacier') code = 8;
     else if (terrain === 'dune') code = 9;
     else if (terrain === 'maquis') code = 10;
-    return (code << 1) | (hasBuilding ? 1 : 0);
+    return (code << 2) | buildingMode;
+  }
+
+  private getTileBuildingMode(buildingId: string | null): 0 | 1 | 2 {
+    if (!buildingId) return 0;
+    const b = this.buildingStateMap.get(buildingId);
+    return b && isPavedEdgeWallHost(b.type) ? 2 : 1;
+  }
+
+  private updateTerrainElevationRegion(minTx: number, maxTx: number, minTz: number, maxTz: number): void {
+    if (!this.terrainMesh || !this.boundaryBuffers || !this.boundaryCfg) return;
+    const geo = this.terrainMesh.geometry;
+    const posAttr = geo.attributes.position as THREE.BufferAttribute | undefined;
+    const normAttr = geo.attributes.normal as THREE.BufferAttribute | undefined;
+    if (!posAttr || !normAttr) return;
+
+    const segs = this.terrainMeshSegs;
+    const br = this.terrainBorderRatio;
+    const stride = segs + 1;
+    const gs = this.gridSize;
+    const innerSpan = 1 - 2 * br;
+
+    const fxMin = Math.max(0, minTx - 2.2);
+    const fxMax = Math.min(gs, maxTx + 3.2);
+    const fzMin = Math.max(0, minTz - 2.2);
+    const fzMax = Math.min(gs, maxTz + 3.2);
+
+    const ixMin = Math.max(0, Math.floor((br + (fxMin / gs) * innerSpan) * segs) - 1);
+    const ixMax = Math.min(segs, Math.ceil((br + (fxMax / gs) * innerSpan) * segs) + 1);
+    const izMin = Math.max(0, Math.floor((br + (fzMin / gs) * innerSpan) * segs) - 1);
+    const izMax = Math.min(segs, Math.ceil((br + (fzMax / gs) * innerSpan) * segs) + 1);
+
+    for (let iz = izMin; iz <= izMax; iz++) {
+      const rowOff = iz * stride;
+      for (let ix = ixMin; ix <= ixMax; ix++) {
+        const idx = rowOff + ix;
+        const wx = posAttr.getX(idx);
+        const wz = posAttr.getZ(idx);
+        const wy = sampleUnifiedWorldElevation(this.boundaryBuffers, wx, wz, this.boundaryCfg);
+        posAttr.setY(idx, wy);
+      }
+    }
+    posAttr.needsUpdate = true;
+
+    // Recompute smooth vertex normals only in the patched neighborhood
+    const nIxMin = Math.max(1, ixMin - 1);
+    const nIxMax = Math.min(segs - 1, ixMax + 1);
+    const nIzMin = Math.max(1, izMin - 1);
+    const nIzMax = Math.min(segs - 1, izMax + 1);
+    for (let iz = nIzMin; iz <= nIzMax; iz++) {
+      const rowOff = iz * stride;
+      for (let ix = nIxMin; ix <= nIxMax; ix++) {
+        const idx = rowOff + ix;
+        const iL = idx - 1;
+        const iR = idx + 1;
+        const iU = idx - stride;
+        const iD = idx + stride;
+        const dx = posAttr.getX(iR) - posAttr.getX(iL);
+        const dyX = posAttr.getY(iR) - posAttr.getY(iL);
+        const dz = posAttr.getZ(iD) - posAttr.getZ(iU);
+        const dyZ = posAttr.getY(iD) - posAttr.getY(iU);
+        // Cross product tz × tx = (-dz * dyX, dz * dx, -dyZ * dx) pointing +Y
+        const nx = -dz * dyX;
+        const ny = dz * dx;
+        const nz = -dyZ * dx;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        normAttr.setXYZ(idx, nx / len, ny / len, nz / len);
+      }
+    }
+    normAttr.needsUpdate = true;
+    this.shadowDirty = true;
+  }
+
+  /**
+   * Trims and pulls back oversized cliff buttresses, rims, and basal scree behind
+   * adjacent lower road/plaza/roadblock retaining walls so cliff geometry never clips
+   * through ashlar faces, while preserving untouched cliffs next to higher hilltop
+   * drop-off roads and restoring exact original matrices when lowland roads are demolished.
+   */
+  private updateAdjacentCliffOffsets(state: GameState, targetCliffIndices?: Iterable<number>): void {
+    if (!this.interiorCliffMeshes || !this.interiorCliffMatrices || !this.boundaryBuffers) return;
+    const cm = this.interiorCliffMeshes;
+    const base = this.interiorCliffMatrices;
+    const gs = this.gridSize;
+    const paved = this.boundaryBuffers.pavedPad;
+    const indices = targetCliffIndices ?? this.interiorCliffTileSlots.keys();
+    const mat = new THREE.Matrix4();
+    const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+    const dummy = new THREE.Object3D();
+    let dirty = false;
+
+    for (const cIdx of indices) {
+      const slot = this.interiorCliffTileSlots.get(cIdx);
+      if (slot === undefined) continue;
+      const t = state.tiles[cIdx];
+      const meta = this.interiorCliffBaseMeta[slot];
+      if (!t || !meta || t.terrain !== 'cliff') continue;
+
+      let cardCount = 0;
+      let diagCount = 0;
+      let cardPushX = 0;
+      let cardPushZ = 0;
+      let allPushX = 0;
+      let allPushZ = 0;
+
+      for (let dz = -1; dz <= 1; dz++) {
+        const nz = t.z + dz;
+        if (nz < 0 || nz >= gs) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dz === 0) continue;
+          const nx = t.x + dx;
+          if (nx < 0 || nx >= gs) continue;
+          const nIdx = nz * gs + nx;
+          if (paved[nIdx] <= 0) continue;
+          const nt = state.tiles[nIdx];
+          if (!nt) continue;
+          // Only lowland roads/plazas/roadblocks that trigger a retaining wall against this cliff
+          // (higher hilltop drop-off roads have roadElev - t.elevation > 0.12 and keep full cliff rock)
+          const roadElev = Math.max(0.02, nt.elevation);
+          if (roadElev - t.elevation > 0.12) continue;
+
+          if (dx === 0 || dz === 0) {
+            cardCount++;
+            cardPushX -= dx;
+            cardPushZ -= dz;
+            allPushX -= dx;
+            allPushZ -= dz;
+          } else {
+            diagCount++;
+            allPushX -= dx * 0.5;
+            allPushZ -= dz * 0.5;
+          }
+        }
+      }
+
+      if (cardCount === 0 && diagCount === 0) {
+        // Restore exact untouched cliff, rim, and scree matrices
+        mat.fromArray(base.c, slot * 16);
+        cm.cInst.setMatrixAt(slot, mat);
+        mat.fromArray(base.rim, slot * 16);
+        cm.rimInst.setMatrixAt(slot, mat);
+        for (let b = 0; b < 2; b++) {
+          const scIdx = slot * 2 + b;
+          mat.fromArray(base.scree, scIdx * 16);
+          cm.screeInst.setMatrixAt(scIdx, mat);
+        }
+        dirty = true;
+        continue;
+      }
+
+      const baseY = meta.y - 0.54;
+      let cOffX = 0;
+      let cOffZ = 0;
+      let rOffX = 0;
+      let rOffZ = 0;
+      let cScaleXZ = meta.s * 1.24;
+      let rScaleXZ = meta.s * 1.18;
+
+      if (cardCount === 1) {
+        // Straight retaining wall along one side: pull rock cleanly behind rear stone backing
+        const len = Math.hypot(cardPushX, cardPushZ);
+        const ux = len > 0.001 ? cardPushX / len : 0;
+        const uz = len > 0.001 ? cardPushZ / len : 0;
+        cOffX = ux * 0.36;
+        cOffZ = uz * 0.36;
+        rOffX = ux * 0.32;
+        rOffZ = uz * 0.32;
+        cScaleXZ = 0.62;
+        rScaleXZ = 0.8;
+      } else if (cardCount >= 2) {
+        // Wrapped 2-sided corner / 3-sided peninsula / opposite-sided cliff: shrink strictly behind cornice on all sides
+        const len = Math.hypot(cardPushX, cardPushZ);
+        if (len > 0.2) {
+          const ux = cardPushX / len;
+          const uz = cardPushZ / len;
+          cOffX = ux * 0.2;
+          cOffZ = uz * 0.2;
+          rOffX = ux * 0.18;
+          rOffZ = uz * 0.18;
+        }
+        cScaleXZ = 0.52;
+        rScaleXZ = 0.72;
+      } else {
+        // Diagonal-only lower paved neighbor: trim protrusion so cliff never clips adjacent corner piers
+        const len = Math.hypot(allPushX, allPushZ);
+        const ux = len > 0.001 ? allPushX / len : 0;
+        const uz = len > 0.001 ? allPushZ / len : 0;
+        cOffX = ux * 0.28;
+        cOffZ = uz * 0.28;
+        rOffX = ux * 0.24;
+        rOffZ = uz * 0.24;
+        cScaleXZ = Math.min(meta.s * 1.24, 0.84);
+        rScaleXZ = Math.min(meta.s * 1.18, 0.96);
+      }
+
+      dummy.position.set(meta.x + cOffX, baseY, meta.z + cOffZ);
+      dummy.scale.set(cScaleXZ, meta.s * 0.96, cScaleXZ);
+      dummy.rotation.set(0.02, meta.yaw, -0.02);
+      dummy.updateMatrix();
+      cm.cInst.setMatrixAt(slot, dummy.matrix);
+
+      dummy.position.set(meta.x + rOffX, baseY + 1.04 * meta.s * 0.96, meta.z + rOffZ);
+      dummy.scale.set(rScaleXZ, 1.0, rScaleXZ);
+      dummy.rotation.set(0, meta.yaw, 0);
+      dummy.updateMatrix();
+      cm.rimInst.setMatrixAt(slot, dummy.matrix);
+
+      // Suppress loose basal scree talus behind cut retaining walls
+      cm.screeInst.setMatrixAt(slot * 2, zeroMat);
+      cm.screeInst.setMatrixAt(slot * 2 + 1, zeroMat);
+      dirty = true;
+    }
+
+    if (dirty) {
+      cm.cInst.instanceMatrix.needsUpdate = true;
+      cm.rimInst.instanceMatrix.needsUpdate = true;
+      cm.screeInst.instanceMatrix.needsUpdate = true;
+      this.shadowDirty = true;
+    }
   }
 
   private updateBlendedTerrainRegion(state: GameState, changedIndices: number[]): void {
@@ -1482,16 +1740,48 @@ export class RomanSceneController {
     let maxTx = -1;
     let minTz = gs;
     let maxTz = -1;
+    let elevationDirty = false;
+    const affectedCliffs = new Set<number>();
+
     for (let i = 0; i < changedIndices.length; i++) {
       const idx = changedIndices[i];
       const t = state.tiles[idx];
-      updateTerrainGridBufferTile(this.boundaryBuffers, t, idx, this.currentBiome, this.currentAlpineSubtype);
+      const prevPad = this.boundaryBuffers.pavedPad[idx];
+      const nextPad = this.getTileBuildingMode(t.buildingId) === 2;
+      updateTerrainGridBufferTile(
+        this.boundaryBuffers,
+        t,
+        idx,
+        this.currentBiome,
+        this.currentAlpineSubtype,
+        nextPad,
+      );
+      if (prevPad !== this.boundaryBuffers.pavedPad[idx]) {
+        elevationDirty = true;
+        for (let dz = -1; dz <= 1; dz++) {
+          const nz = t.z + dz;
+          if (nz < 0 || nz >= gs) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = t.x + dx;
+            if (nx < 0 || nx >= gs) continue;
+            const nIdx = nz * gs + nx;
+            if (this.interiorCliffTileSlots.has(nIdx)) affectedCliffs.add(nIdx);
+          }
+        }
+      }
       if (t.x < minTx) minTx = t.x;
       if (t.x > maxTx) maxTx = t.x;
       if (t.z < minTz) minTz = t.z;
       if (t.z > maxTz) maxTz = t.z;
     }
     if (maxTx < 0) return;
+
+    if (elevationDirty) {
+      this.updateTerrainElevationRegion(minTx, maxTx, minTz, maxTz);
+    }
+    if (affectedCliffs.size > 0) {
+      this.updateAdjacentCliffOffsets(state, affectedCliffs);
+    }
 
     const minPx = Math.max(0, Math.floor(((minTx - 2.2) / gs) * texSize));
     const maxPx = Math.min(texSize - 1, Math.ceil(((maxTx + 1 + 2.2) / gs) * texSize));
@@ -1770,7 +2060,11 @@ export class RomanSceneController {
     const biome = this.currentBiome;
     const alpineSubtype = this.currentAlpineSubtype;
     const isIcyAlpine = biome === 'northern' && alpineSubtype === 'icy';
-    const cliffPositions: { x: number; y: number; z: number; s: number; jx: number; jz: number }[] = [];
+    this.interiorCliffMeshes = null;
+    this.interiorCliffTileSlots.clear();
+    this.interiorCliffMatrices = null;
+    this.interiorCliffBaseMeta = [];
+    const cliffPositions: { tileIdx: number; x: number; y: number; z: number; s: number; jx: number; jz: number }[] = [];
     const glacierPositions: { x: number; y: number; z: number; s: number; jx: number; jz: number; seed: number }[] = [];
     const rampTiles: { gx: number; gz: number; x: number; y: number; z: number; dir: 'n' | 's' | 'e' | 'w' }[] = [];
     const borderTrees: { x: number; y: number; z: number; s: number; variant: TreeVariant }[] = [];
@@ -1782,6 +2076,7 @@ export class RomanSceneController {
       const y = t.elevation;
       if (t.terrain === 'cliff') {
         cliffPositions.push({
+          tileIdx: i,
           x: pos.x,
           y,
           z: pos.z,
@@ -2025,6 +2320,8 @@ export class RomanSceneController {
       cliffPositions.forEach((p, idx) => {
         const yaw = idx * 0.97;
         const baseY = p.y - 0.54;
+        this.interiorCliffTileSlots.set(p.tileIdx, idx);
+        this.interiorCliffBaseMeta.push({ x: p.x, y: p.y, z: p.z, s: p.s, yaw });
         _dummy.position.set(p.x + p.jx, baseY, p.z + p.jz);
         _dummy.scale.set(p.s * 1.24, p.s * 0.96, p.s * 1.24);
         _dummy.rotation.set(0.02, yaw, -0.02);
@@ -2062,7 +2359,14 @@ export class RomanSceneController {
       cInst.computeBoundingSphere();
       rimInst.computeBoundingSphere();
       screeInst.computeBoundingSphere();
+      this.interiorCliffMeshes = { cInst, rimInst, screeInst };
+      this.interiorCliffMatrices = {
+        c: new Float32Array(cInst.instanceMatrix.array),
+        rim: new Float32Array(rimInst.instanceMatrix.array),
+        scree: new Float32Array(screeInst.instanceMatrix.array),
+      };
       this.staticPropsGroup.add(cInst, rimInst, screeInst);
+      this.updateAdjacentCliffOffsets(state);
     }
 
     // Monumental carved Roman travertine staircases with solid masonry foundation, 5 treads & outer flanking balustrades
@@ -2211,7 +2515,7 @@ export class RomanSceneController {
     const propState = new Uint8Array(state.tiles.length);
     for (let i = 0; i < state.tiles.length; i++) {
       const t = state.tiles[i];
-      propState[i] = RomanSceneController.encodeTerrainState(t.terrain, Boolean(t.buildingId));
+      propState[i] = RomanSceneController.encodeTerrainState(t.terrain, this.getTileBuildingMode(t.buildingId));
       if (t.buildingId) continue;
 
       const pos = gridToWorld(t.x, t.z, this.gridSize);
@@ -2415,7 +2719,7 @@ export class RomanSceneController {
     const changedIndices: number[] = [];
     for (let i = 0; i < state.tiles.length; i++) {
       const t = state.tiles[i];
-      const nextCode = RomanSceneController.encodeTerrainState(t.terrain, Boolean(t.buildingId));
+      const nextCode = RomanSceneController.encodeTerrainState(t.terrain, this.getTileBuildingMode(t.buildingId));
       if (this.tilePropState[i] !== nextCode) {
         this.tilePropState[i] = nextCode;
         changedIndices.push(i);
@@ -2770,15 +3074,15 @@ export class RomanSceneController {
     }
     this.lastSyncBuildingsMs = now;
 
-    this.syncTerrainProps(state);
-    const govRank = getGovernorRankIndex(state);
-    const seen = new Set<string>();
     this.buildingStateMap.clear();
     for (let i = 0; i < state.buildings.length; i++) {
       const b = state.buildings[i];
       this.buildingStateMap.set(b.id, b);
     }
     const byId = this.buildingStateMap;
+    this.syncTerrainProps(state);
+    const govRank = getGovernorRankIndex(state);
+    const seen = new Set<string>();
 
     for (const b of state.buildings) {
       seen.add(b.id);
@@ -2842,6 +3146,10 @@ export class RomanSceneController {
         : pairedRampApron
           ? `apron:${pairedRampApron.dir}:${pairedRampApron.pairedSide}`
           : '';
+      const edgeWalls = isPavedEdgeWallHost(b.type)
+        ? computeRoadEdgeWalls(state, b, byId, Boolean(bridgeRamp))
+        : null;
+      const edgeWallSig = getRoadEdgeWallsSignature(edgeWalls);
 
       const needsRebuild =
         !existing ||
@@ -2864,6 +3172,7 @@ export class RomanSceneController {
         existing.onPlaza !== onPlaza ||
         existing.invSig !== invSig ||
         existing.rampSig !== rampSig ||
+        existing.edgeWallSig !== edgeWallSig ||
         existing.alertKind !== alertKind;
 
       if (needsRebuild) {
@@ -2892,7 +3201,7 @@ export class RomanSceneController {
           stockLevel,
           size,
           rankKey,
-          { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp, pairedRampApron, onPlaza, sizeX, sizeZ },
+          { watered, hasAqueduct, aqueductConnMask, inventory: b.localInventory, bridgeRamp, pairedRampApron, edgeWalls, onPlaza, sizeX, sizeZ },
         );
         if (b.onFire) {
           rawGroup.add(createFireIndicator(this.palette, size));
@@ -3055,6 +3364,7 @@ export class RomanSceneController {
           onPlaza,
           invSig,
           rampSig,
+          edgeWallSig,
           alertKind,
         });
       }
@@ -4971,6 +5281,10 @@ export class RomanSceneController {
     this.interiorRockMeshes = null;
     this.interiorRockTileSlots.clear();
     this.interiorRockMatrices = null;
+    this.interiorCliffMeshes = null;
+    this.interiorCliffTileSlots.clear();
+    this.interiorCliffMatrices = null;
+    this.interiorCliffBaseMeta = [];
     this.interiorMaquisMeshes = null;
     this.interiorMaquisTileSlots.clear();
     this.interiorMaquisMatrices = null;

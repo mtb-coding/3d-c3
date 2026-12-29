@@ -49,6 +49,7 @@ import {
   buildStoneBridge2x1Mesh,
   buildStoneBridge2x2Mesh,
 } from './proposedModels';
+import { addRoadEdgeWalls, type RoadEdgeWallsInfo } from './roadEdgeWalls';
 
 export interface CivicMeshExtra {
   watered?: boolean;
@@ -56,6 +57,7 @@ export interface CivicMeshExtra {
   aqueductConnMask?: number;
   bridgeRamp?: BridgeRampInfo | null;
   pairedRampApron?: PairedRampApronInfo | null;
+  edgeWalls?: RoadEdgeWallsInfo | null;
   onPlaza?: boolean;
   sizeX?: number;
   sizeZ?: number;
@@ -1714,6 +1716,9 @@ export function buildCivicBuildingMesh(
       }
 
       addRoadPavingAndCurbs(g, mat, connMask, extra?.pairedRampApron);
+      if (extra?.edgeWalls) {
+        addRoadEdgeWalls(g, mat, extra.edgeWalls);
+      }
 
       if (hasAqueduct) {
         addAqueductArchOverRoad(g, mat, watered, connMask, extra?.aqueductConnMask);
@@ -1741,10 +1746,23 @@ export function buildCivicBuildingMesh(
         g.add(cyl(0.68, 0.72, 0.018, 16, mat.marble, 0, 0.193, 0, false));
         g.add(cyl(0.46, 0.48, 0.018, 12, mat.bronze, 0, 0.208, 0, false));
         g.add(cyl(0.22, 0.24, 0.02, 10, mat.gold, 0, 0.224, 0, false));
-        // 4 sculpted corner stone bollards with glowing bronze ceremonial braziers
-        for (const [bx, bz] of [[-2.04, -2.04], [2.04, -2.04], [-2.04, 2.04], [2.04, 2.04]]) {
+        // 4 sculpted corner stone bollards with glowing bronze ceremonial braziers (tuck gently inward beside edge walls)
+        const ew2 = extra?.edgeWalls;
+        const corners2: [number, number, boolean][] = [
+          [-1, -1, Boolean(ew2 && ((ew2.nSub ? ew2.nSub[0].kind : ew2.n.kind) !== 'none' || (ew2.wSub ? ew2.wSub[0].kind : ew2.w.kind) !== 'none' || ew2.diagNW))],
+          [1, -1, Boolean(ew2 && ((ew2.nSub ? ew2.nSub[1].kind : ew2.n.kind) !== 'none' || (ew2.eSub ? ew2.eSub[0].kind : ew2.e.kind) !== 'none' || ew2.diagNE))],
+          [-1, 1, Boolean(ew2 && ((ew2.sSub ? ew2.sSub[0].kind : ew2.s.kind) !== 'none' || (ew2.wSub ? ew2.wSub[1].kind : ew2.w.kind) !== 'none' || ew2.diagSW))],
+          [1, 1, Boolean(ew2 && ((ew2.sSub ? ew2.sSub[1].kind : ew2.s.kind) !== 'none' || (ew2.eSub ? ew2.eSub[1].kind : ew2.e.kind) !== 'none' || ew2.diagSE))],
+        ];
+        for (const [sx, sz, walledCorner] of corners2) {
+          const inset = walledCorner ? 1.84 : 2.04;
+          const bx = sx * inset;
+          const bz = sz * inset;
           g.add(box(0.32, 0.24, 0.32, mat.marble, bx, 0.23, bz));
           addBrazier(g, mat, bx, 0.35, bz, 0.62);
+        }
+        if (ew2) {
+          addRoadEdgeWalls(g, mat, ew2);
         }
         return g;
       }
@@ -1767,10 +1785,23 @@ export function buildCivicBuildingMesh(
       g.add(diamond);
       g.add(cyl(0.24, 0.25, 0.014, 12, mat.marble, 0, 0.165, 0, false));
       g.add(cyl(0.11, 0.11, 0.016, 10, mat.bronze, 0, 0.18, 0, false));
-      // Low carved travertine corner bollards with bronze finials
-      for (const [bx, bz] of [[-0.98, -0.98], [0.98, -0.98], [-0.98, 0.98], [0.98, 0.98]]) {
+      // Low carved travertine corner bollards with bronze finials (tuck gently inward beside edge walls)
+      const ew1 = extra?.edgeWalls;
+      const corners1: [number, number, boolean][] = [
+        [-1, -1, Boolean(ew1 && (ew1.n.kind !== 'none' || ew1.w.kind !== 'none' || ew1.diagNW))],
+        [1, -1, Boolean(ew1 && (ew1.n.kind !== 'none' || ew1.e.kind !== 'none' || ew1.diagNE))],
+        [-1, 1, Boolean(ew1 && (ew1.s.kind !== 'none' || ew1.w.kind !== 'none' || ew1.diagSW))],
+        [1, 1, Boolean(ew1 && (ew1.s.kind !== 'none' || ew1.e.kind !== 'none' || ew1.diagSE))],
+      ];
+      for (const [sx, sz, walledCorner] of corners1) {
+        const inset = walledCorner ? 0.82 : 0.98;
+        const bx = sx * inset;
+        const bz = sz * inset;
         g.add(cyl(0.05, 0.068, 0.22, 8, mat.travertine, bx, 0.22, bz));
         g.add(cyl(0.058, 0.05, 0.045, 8, mat.bronze, bx, 0.34, bz));
+      }
+      if (ew1) {
+        addRoadEdgeWalls(g, mat, ew1);
       }
       if (hasAqueduct) {
         addAqueductArchOverRoad(g, mat, watered, connMask, extra?.aqueductConnMask);
@@ -1971,6 +2002,9 @@ export function buildCivicBuildingMesh(
         g.add(diamond);
       } else {
         addRoadPavingAndCurbs(g, mat, connMask === 0 ? 5 : connMask);
+      }
+      if (extra?.edgeWalls) {
+        addRoadEdgeWalls(g, mat, extra.edgeWalls);
       }
 
       const n = (connMask & 1) !== 0;
